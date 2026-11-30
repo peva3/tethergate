@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-compatible-6f42c1.svg)](https://modelcontextprotocol.io)
 
-Tethergate is a local MCP server plus a systemd node agent for running allow-listed
+Tethergate is an OpenCode MCP server plus a systemd node agent for running allow-listed
 root commands on enrolled LAN or Tailscale machines over mutual TLS. Nodes connect
 outbound to the server, so there is no SSH daemon, inbound node port, or shared VPN
 credential to manage.
@@ -192,6 +192,13 @@ Use remote_node_exec on worker-1 to run `uname -a`.
 
 The web UI supports overview/health, node inventory and lifecycle actions, fleet
 installers, session grants, and audit verification.
+
+### Web and Desktop GUI
+
+The `/tethergate` slash command works in the OpenCode web and desktop clients today.
+We are targeting native Web and Desktop GUI panels as soon as OpenCode exposes a
+stable GUI plugin surface in those clients. Until then, the standalone web UI
+provides the full operator surface outside OpenCode.
 
 ## Node lifecycle
 
