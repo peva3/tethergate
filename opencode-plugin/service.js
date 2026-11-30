@@ -40,6 +40,7 @@ export class TethergateService {
       online: Boolean(node.online),
       status: String(node.status),
       quarantine_reason: String(node.quarantine_reason || ""),
+      connected_ip: String(node.connected_ip || ""),
       cert_days_left:
         typeof node.cert_days_left === "number" ? node.cert_days_left : null,
     }))
@@ -169,6 +170,7 @@ export class TethergateService {
         online: Boolean(node.online),
         status: String(node.status),
         quarantine_reason: String(node.quarantine_reason || ""),
+        connected_ip: String(node.connected_ip || ""),
         cert_days_left:
           typeof node.cert_days_left === "number" ? node.cert_days_left : null,
       })),

@@ -125,6 +125,15 @@ def test_fleet_token_revoke_and_expiry(store, monkeypatch):
     assert store.peek_fleet_token(live["token"]) is None
 
 
+def test_delete_fleet_token_removes_it_from_the_list(store):
+    fleet = store.add_fleet_token("delete-me", ttl_seconds=900, max_uses=5)
+    deleted = store.delete_fleet_token(fleet["id"])
+    assert deleted is not None
+    assert deleted["id"] == fleet["id"]
+    assert all(token["id"] != fleet["id"] for token in store.list_fleet_tokens())
+    assert store.delete_fleet_token(fleet["id"]) is None
+
+
 def test_quarantine_blocks_auth_until_operator_reactivates(store):
     info = store.add_enrollment_token("trip-node", 900)
     node = store.consume_enrollment_token(
@@ -302,6 +311,18 @@ def test_retire_node_frees_the_name_for_a_replacement(store):
     )
     assert replacement["name"] == "replace-me"
     assert store.get_node(node["id"])["status"] == "retired"
+
+
+def test_delete_node_removes_the_record_and_grants(store):
+    node = _node(store, "delete-me", "cccccccc-cccc-4ccc-8ccc-cccccccccccc")
+    store.grant_session("ses_delete", node_ids=[node["id"]])
+    deleted = store.delete_node(node["id"])
+    assert deleted is not None
+    assert deleted["id"] == node["id"]
+    assert store.get_node(node["id"]) is None
+    assert all(item["id"] != node["id"] for item in store.list_nodes())
+    assert store.get_session_grant("ses_delete")["node_ids"] == []
+    assert store.delete_node(node["id"]) is None
 
 
 def test_audit_retention_preserves_a_verifiable_anchor(store):

@@ -46,6 +46,7 @@ def _fake_control(payload):
                 "name": "node-a",
                 "status": "active",
                 "online": True,
+                "connected_ip": "100.64.0.11",
             }
         ],
         "fleet.list": [
@@ -66,6 +67,7 @@ def _fake_control(payload):
         "nodes.reactivate": {"node": "node-a"},
         "nodes.rename": {"node": "node-c"},
         "nodes.retire": {"node": "node-a"},
+        "nodes.delete": {"node": "node-a", "deleted": True},
         "nodes.update": {"output": "Updated node-a."},
         "nodes.rollback": {"output": "Rolled back node-a."},
         "nodes.uninstall": {"output": "Uninstalled node-a."},
@@ -75,6 +77,7 @@ def _fake_control(payload):
             "command": "curl https://example/fleet/install/token",
         },
         "fleet.revoke": {"id": "flt_test"},
+        "fleet.delete": {"id": "flt_test", "deleted": True},
         "sessions.grant": {"session_id": "ses_test"},
         "sessions.revoke": {"session_id": "ses_test"},
         "access.set": {"default": payload.get("mode", "deny")},
@@ -124,6 +127,7 @@ def test_overview_calls_the_expected_control_commands(tmp_path):
 
     assert result["status"]["version"] == "0.3.0"
     assert result["nodes"][0]["name"] == "node-a"
+    assert result["nodes"][0]["connected_ip"] == "100.64.0.11"
     assert result["fleet"][0]["id"] == "flt_test"
     assert result["access"]["default"] == "deny"
     assert result["sessions"] == []
@@ -208,6 +212,42 @@ def test_web_http_reads_and_actions(tmp_path):
         )
         assert status == 200
         assert calls[-1] == {"cmd": "nodes.uninstall", "node": "node-a"}
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "node.delete", "node": "node-a"},
+        )
+        assert status == 400
+        assert "confirm" in _body(body)["error"]
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "node.delete", "node": "node-a", "confirm": True},
+        )
+        assert status == 200
+        assert calls[-1] == {"cmd": "nodes.delete", "node": "node-a"}
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "fleet.delete", "id": "flt_test"},
+        )
+        assert status == 400
+        assert "confirm" in _body(body)["error"]
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "fleet.delete", "id": "flt_test", "confirm": True},
+        )
+        assert status == 200
+        assert calls[-1] == {"cmd": "fleet.delete", "id": "flt_test"}
 
         status, _, body = _response(
             server.port,

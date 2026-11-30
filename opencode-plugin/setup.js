@@ -85,7 +85,8 @@ function nodeSummary(nodes) {
   return nodes
     .map(
       (node) =>
-        `${node.name}: ${node.online ? "online" : "offline"} (${node.status})`,
+        `${node.name}: ${node.online ? "online" : "offline"} (${node.status})` +
+        (node.connected_ip ? ` · ${node.connected_ip}` : ""),
     )
     .join("\n")
 }

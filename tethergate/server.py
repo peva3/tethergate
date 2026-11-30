@@ -1234,6 +1234,40 @@ class TethergateServer:
             "max_uses": info.get("max_uses"),
         }
 
+    def delete_fleet(self, fleet_id: str) -> dict[str, Any]:
+        planned = next(
+            (
+                token
+                for token in self.store.list_fleet_tokens()
+                if token["id"] == fleet_id
+            ),
+            None,
+        )
+        if planned is None:
+            raise StoreError(f"fleet token {fleet_id!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="fleet_token",
+            outcome="requested",
+            payload={"fleet_id": fleet_id, "operation": "delete"},
+        )
+        info = self.store.delete_fleet_token(fleet_id)
+        if info is None:
+            raise StoreError(f"fleet token {fleet_id!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="fleet_token",
+            outcome="deleted",
+            payload={"fleet_id": fleet_id, "label": info.get("label")},
+        )
+        return {
+            "id": info["id"],
+            "label": info.get("label"),
+            "deleted": True,
+        }
+
     def install_command(self, token: str) -> str:
         url = (
             f"https://{host_port(self.config.public_host, self.http_port)}"
@@ -1351,6 +1385,32 @@ class TethergateServer:
             payload={"name": node["name"], "original_name": planned["name"]},
         )
         return node
+
+    def delete_node(self, identifier: str) -> dict[str, Any]:
+        planned = self.store.get_node(identifier)
+        if planned is None:
+            raise StoreError(f"node {identifier!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=planned["id"],
+            action="node_delete",
+            outcome="requested",
+            payload={"name": planned["name"], "status": planned["status"]},
+        )
+        connection = self.online_nodes().get(planned["id"])
+        if connection is not None:
+            connection.close()
+        node = self.store.delete_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=node["id"],
+            action="node_delete",
+            outcome="ok",
+            payload={"name": node["name"]},
+        )
+        return {**node, "deleted": True}
 
     def update_agent(self, identifier: str, *, rollback: bool = False) -> dict[str, Any]:
         node = self.store.get_node(identifier)
@@ -1535,6 +1595,12 @@ class TethergateServer:
                     "connected_at": int(connection.connected_at)
                     if connection is not None
                     else None,
+                    "connected_ip": (
+                        connection.address[0]
+                        if connection is not None
+                        and not connection.closed.is_set()
+                        else None
+                    ),
                 }
             )
         return result
@@ -2185,6 +2251,12 @@ class TethergateServer:
                 "ok": True,
                 "data": self.retire_node(str(message.get("node", ""))),
             }
+        if command == "nodes.delete":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.delete_node(str(message.get("node", ""))),
+            }
         if command == "nodes.update":
             self._require_control_capability(message)
             return {
@@ -2222,6 +2294,12 @@ class TethergateServer:
             return {
                 "ok": True,
                 "data": self.revoke_fleet(str(message.get("id", ""))),
+            }
+        if command == "fleet.delete":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.delete_fleet(str(message.get("id", ""))),
             }
         if command == "policy.check":
             return {

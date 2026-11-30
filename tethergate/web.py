@@ -32,7 +32,7 @@ ASSETS = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
-DESTRUCTIVE = {"node.uninstall", "node.retire"}
+DESTRUCTIVE = {"node.delete", "node.uninstall", "node.retire"}
 
 
 class WebUiError(RuntimeError):
@@ -277,6 +277,7 @@ class _WebHandler(BaseHTTPRequestHandler):
                 name=_text(payload.get("name"), "name", required=True),
             )
         if action in {
+            "node.delete",
             "node.revoke",
             "node.reset",
             "node.retire",
@@ -297,6 +298,10 @@ class _WebHandler(BaseHTTPRequestHandler):
             return self.app.control("fleet.add", **fields)
         if action == "fleet.revoke":
             return self.app.control("fleet.revoke", id=_text(payload.get("id"), "id", required=True))
+        if action == "fleet.delete":
+            if payload.get("confirm") is not True:
+                raise ValueError("fleet.delete requires confirm: true")
+            return self.app.control("fleet.delete", id=_text(payload.get("id"), "id", required=True))
         if action == "session.grant":
             nodes = _text_list(payload.get("nodes"))
             all_nodes = payload.get("all_nodes") is True

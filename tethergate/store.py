@@ -451,6 +451,16 @@ class Store:
         item["revoked_at"] = now
         return item
 
+    def delete_fleet_token(self, token_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM fleet_tokens WHERE id=?", (token_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            self._db.execute("DELETE FROM fleet_tokens WHERE id=?", (token_id,))
+        return dict(row)
+
     def purge_expired_tokens(self) -> int:
         now = int(time.time())
         with self._lock:
@@ -569,6 +579,25 @@ class Store:
             )
             self._remove_node_from_grants_locked(node["id"])
         node["status"] = "revoked"
+        return node
+
+    def delete_node(self, identifier: str) -> dict[str, Any] | None:
+        node = self.get_node(identifier)
+        if node is None:
+            return None
+        now = int(time.time())
+        with self._lock:
+            changed = self._db.execute(
+                "DELETE FROM nodes WHERE id=?", (node["id"],)
+            ).rowcount
+            if not changed:
+                return None
+            self._db.execute(
+                "UPDATE enrollment_tokens SET expires_at=? "
+                "WHERE name=? AND used_at IS NULL",
+                (now, node["name"]),
+            )
+            self._remove_node_from_grants_locked(node["id"])
         return node
 
     def _remove_node_from_grants_locked(self, node_id: str) -> None:

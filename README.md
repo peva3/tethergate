@@ -238,8 +238,11 @@ TETHER_WEB_TOKEN=<long-random-token>  # required when binding off loopback
 ```
 
 Open `http://<host>:8789/` and paste the token. Overview, nodes, fleet installers,
-session grants, and audit are available. A non-loopback bind is refused without a
-token. Prefer a Tailscale address or an SSH tunnel; do not expose it publicly.
+session grants, and audit are available. The node table shows the address the agent
+is currently connected from, which is its Tailscale IP when using Tailscale. Nodes
+and fleet installers can be revoked or permanently deleted from the UI; permanent
+deletion requires confirmation. A non-loopback bind is refused without a token.
+Prefer a Tailscale address or an SSH tunnel; do not expose it publicly.
 
 ## MCP tools
 

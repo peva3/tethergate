@@ -137,15 +137,30 @@ function renderOverview() {
           text: "Revoke",
           "data-action": "fleet.revoke",
           "data-id": token.id,
-        }) : null));
+        }) : null,
+        el("button", {
+          class: "danger small",
+          text: "Delete",
+          "data-action": "fleet.delete",
+          "data-id": token.id,
+        })));
     list.append(row);
   }
 }
 
 function nodeActions(node) {
-  if (node.status === "retired") return [];
+  const remove = el("button", {
+    class: "small danger",
+    text: "Delete",
+    "data-action": "node.delete",
+    "data-node": node.name,
+  });
+  if (node.status === "retired") return [remove];
   if (node.status === "revoked" || node.status === "quarantined") {
-    return [el("button", { class: "small", text: "Reset", "data-action": "node.reset", "data-node": node.name })];
+    return [
+      el("button", { class: "small", text: "Reset", "data-action": "node.reset", "data-node": node.name }),
+      remove,
+    ];
   }
   return [
     el("button", { class: "small", text: "Rename", "data-action": "node.rename", "data-node": node.name }),
@@ -154,6 +169,7 @@ function nodeActions(node) {
     el("button", { class: "small", text: "Update", "data-action": "node.update", "data-node": node.name }),
     el("button", { class: "small", text: "Rollback", "data-action": "node.rollback", "data-node": node.name }),
     el("button", { class: "small danger", text: "Uninstall", "data-action": "node.uninstall", "data-node": node.name }),
+    remove,
   ];
 }
 
@@ -163,13 +179,14 @@ function renderNodes() {
   const nodes = state.data.nodes || [];
   const table = el("table", {},
     el("thead", {}, el("tr", {},
-      ...["Node", "Status", "Connection", "Cert", "Version", "Actions"].map((name) => el("th", { text: name })))),
+      ...["Node", "Status", "Connection", "IP", "Cert", "Version", "Actions"].map((name) => el("th", { text: name })))),
     el("tbody", {}));
   for (const node of nodes) {
     table.tBodies[0].append(el("tr", {},
       el("td", {}, el("strong", { text: node.name }), el("div", { class: "muted mono", text: node.hostname || "" })),
       el("td", {}, badge(node.status)),
       el("td", {}, el("span", { class: node.online ? "dot online" : "dot offline" }), node.online ? "online" : "offline"),
+      el("td", { class: "mono", text: node.connected_ip || "—" }),
       el("td", { text: days(node.cert_days_left) }),
       el("td", { text: node.agent_version || "—" }),
       el("td", { class: "actions" }, ...nodeActions(node))));
@@ -332,8 +349,16 @@ function wire() {
       run(action, { node, confirm: true }, `Remove the agent from ${node}? The server record remains.`);
       return;
     }
+    if (action === "node.delete") {
+      run(action, { node, confirm: true }, `Delete ${node} and remove its record? This cannot be undone.`);
+      return;
+    }
     if (action === "fleet.revoke") {
       run(action, { id: button.dataset.id }, `Revoke fleet installer ${button.dataset.id}?`);
+      return;
+    }
+    if (action === "fleet.delete") {
+      run(action, { id: button.dataset.id, confirm: true }, `Delete fleet installer ${button.dataset.id}? This cannot be undone.`);
       return;
     }
     if (action === "session.revoke") {

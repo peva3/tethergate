@@ -72,8 +72,8 @@ def _cmd_node_list(args: argparse.Namespace) -> int:
         print("No nodes enrolled.")
         return 0
     print(
-        f"{'NAME':<20} {'ONLINE':<7} {'STATUS':<10} {'CERT':<6} {'HOSTNAME':<24} "
-        f"{'AGENT':<8} LAST SEEN"
+        f"{'NAME':<20} {'ONLINE':<7} {'STATUS':<10} {'CERT':<6} {'IP':<18} "
+        f"{'HOSTNAME':<24} {'AGENT':<8} LAST SEEN"
     )
     for node in nodes:
         cert = node.get("cert_days_left")
@@ -82,6 +82,7 @@ def _cmd_node_list(args: argparse.Namespace) -> int:
             f"{'yes' if node.get('online') else 'no':<7} "
             f"{node.get('status', ''):<10} "
             f"{(str(cert) + 'd') if cert is not None else '-':<6} "
+            f"{(node.get('connected_ip') or '-'):<18} "
             f"{(node.get('hostname') or '-'):<24} "
             f"{(node.get('agent_version') or '-'):<8} "
             f"{_format_time(node.get('last_seen'))}"

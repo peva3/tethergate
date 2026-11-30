@@ -406,4 +406,42 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Added `tests/test_web.py` covering bind/token validation, bearer auth, control
   mapping, static serving, action whitelisting, and destructive-action confirmation.
 - Packaging, Compose, `.env.example`, and the Dockerfile now include the web UI
-  port and assets. Full suite: **231 tests** pass.
+  port and assets. Full suite: **233 tests** pass.
+
+## Node/Fleet Deletion and IP Visibility — 2026-12-01
+
+- `nodes.list` now includes `connected_ip`, the peer address of the live mTLS
+  connection. The web node table shows it as an **IP** column; offline nodes show
+  `—`. This is the Tailscale address when the agent connects over Tailscale.
+- Added `nodes.delete` / `Store.delete_node`: removes the node row, expires any
+  unused enrollment token for its name, and removes it from session grants. The
+  audit chain keeps the `node_delete` requested/ok entries.
+- Added `fleet.delete` / `Store.delete_fleet_token`: permanently removes a fleet
+  installer row instead of only marking it revoked.
+- Web UI: Delete buttons on every node row (including retired tombstones) and on
+  every fleet installer; both require browser confirmation. `DELETE` is also
+  available through the admin socket with the control capability.
+- Added store and web tests for permanent deletion, confirmation enforcement,
+  and the connected-IP field. Full suite: **233 tests**; Node plugin **53/53**.
+- Live verification: the web node table reported Tailscale addresses for six
+  online nodes (for example `node-c` at `100.64.0.11`); a temporary fleet
+  installer was created and permanently deleted through the web API; the audit
+  chain remained valid with 302 entries.
+
+## Scheduled Backup Scope — not started
+
+- Goal: once a week, archive the Tethergate config/state and node inventory to
+  `opencode-plugin/backups/`, keep the newest 6, and delete the oldest first.
+- Recommended implementation: a host `systemd` timer running
+  `scripts/backup.sh opencode-plugin/backups`, reusing the existing encrypted
+  `tethergate backup create` archive. The archive already contains the SQLite
+  state, CA/TLS material, and the local master key when present.
+- Retention: sort `tethergate-backup-*.tar.gz` by name/time, remove all but the
+  newest 6 after each successful run. Use `umask 077`, mode `0600` files, and a
+  `0700` backup directory.
+- Security: the archive is as sensitive as the running server. Add
+  `opencode-plugin/backups/` to `.gitignore`, never commit it, and keep the host
+  filesystem access limited to the operator.
+- Open decisions: exact timer time/day, whether to use the existing encrypted
+  archive or a separate small JSON export, and whether to support restore from
+  the web UI. Recommend the encrypted archive plus a documented CLI restore.
