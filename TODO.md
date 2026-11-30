@@ -140,8 +140,18 @@ test or a documented limitation.
 | ✅ | Docs | README/plugin docs use the working `mcp.servers.tethergate` shape; master key and control capability requirements are documented; plugin never stores a bearer token in model-visible context |
 | ⚠️ | Boundary | Same-OS-user code can still bypass text guards and reach the control socket. The capability protects mutations, and the node hard floor remains; run OpenCode as a dedicated unprivileged user without Docker access. |
 
-Verification after this sweep: Python suite passes, Node plugin tests pass, ruff and
-compileall are clean, and the bundle test pins the exact shipped agent files.
+Verification after this sweep:
+
+- `pytest`: **212 passed**; Node plugin: **25 passed**; `ruff check` and
+  `compileall` clean; Docker image rebuilt and Compose container healthy.
+- Real node `node-c` (Ubuntu 26.04.1) enrolled with a fresh one-command installer:
+  systemd `enabled` and `active`, config `0600 root:root`, verified root `id` and
+  `uname -a` over mTLS.
+- `rm -rf /` and `busybox rm -rf /etc` were refused by the node floor.
+- A script hidden from the server precheck (`bash /tmp/evil.sh`) was caught by the
+  node tripwire; the node was quarantined, then `node reset node-c` let it reconnect.
+- Audit chain verified valid with 209 entries. Old `node-b` was revoked.
+- The bundle test pins the exact shipped agent files.
 
 ## Post-remediation live verification — 2026-11-30
 
