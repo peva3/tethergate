@@ -153,6 +153,9 @@ Verification after this sweep:
   node tripwire; the node was quarantined, then `node reset node-c` let it reconnect.
 - Audit chain verified valid with 209 entries. Old `node-b` was revoked.
 - The bundle test pins the exact shipped agent files.
+- The final audit-ordering change was rebuilt into `tethergate:0.3.0`, the Compose
+  container is healthy, `/healthz` returns 200, and `node-c` reconnected over mTLS
+  after the restart.
 
 ## Post-remediation live verification — 2026-11-30
 
