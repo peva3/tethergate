@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import shutil
@@ -72,6 +73,31 @@ def running_server(tmp_path, monkeypatch):
     server.start()
     yield server
     server.stop()
+
+
+def test_existing_local_master_key_loads_without_opt_in(tmp_path, monkeypatch):
+    monkeypatch.delenv("TETHER_MASTER_KEY", raising=False)
+    monkeypatch.delenv("REMOTE_MCP_MASTER_KEY", raising=False)
+    monkeypatch.delenv("TETHER_ALLOW_LOCAL_KEY", raising=False)
+    secrets_dir = tmp_path / "data" / "secrets"
+    secrets_dir.mkdir(parents=True)
+    key_path = secrets_dir / "master.key"
+    key_path.write_text(base64.urlsafe_b64encode(b"A" * 32).decode() + "\n")
+    key_path.chmod(0o600)
+    config = ServerConfig(
+        data_dir=tmp_path / "data",
+        bind="127.0.0.1",
+        http_port=0,
+        control_port=0,
+        socket_path=tmp_path / "data" / "control.sock",
+        public_host="127.0.0.1",
+        sans=("127.0.0.1",),
+    )
+    server = TethergateServer(config)
+    try:
+        assert len(server.master_key) == 32
+    finally:
+        server.stop()
 
 
 def _enroll(server: TethergateServer, tmp_path: Path, name="node-e2e"):

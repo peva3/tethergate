@@ -562,10 +562,22 @@ class TethergateServer:
         master_env = os.environ.get("TETHER_MASTER_KEY") or os.environ.get(
             "REMOTE_MCP_MASTER_KEY"  # compatibility with pre-rename deployments
         )
-        if not master_env and os.environ.get("TETHER_ALLOW_LOCAL_KEY") != "1":
+        local_key = self.data_dir / "secrets" / "master.key"
+        if (
+            not master_env
+            and not local_key.exists()
+            and os.environ.get("TETHER_ALLOW_LOCAL_KEY") != "1"
+        ):
             raise CryptoError(
-                "TETHER_MASTER_KEY is required; set TETHER_ALLOW_LOCAL_KEY=1 only "
-                "for a single-host development install"
+                "TETHER_MASTER_KEY is required for a new install; existing local "
+                "keys keep working. Set TETHER_ALLOW_LOCAL_KEY=1 only for a "
+                "single-host development install"
+            )
+        if not master_env and local_key.exists():
+            LOG.warning(
+                "using the local master key in %s; back it up and consider "
+                "TETHER_MASTER_KEY for production",
+                local_key,
             )
         self.master_key = load_master_key(self.data_dir, master_env)
         self.ca_cert, self.ca_key = load_or_create_ca(self.data_dir, self.master_key)

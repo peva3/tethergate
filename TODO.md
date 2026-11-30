@@ -115,7 +115,25 @@ regression test unless noted.
 | ✅ | Fleet revocation no longer returns the token hash |
 | ✅ | Pinned `cryptography==46.0.3` and the Python base image digest; test tools pinned |
 | ✅ | MCP framing: version negotiation, shutdown exit, notification-only batches, invalid batch members, 2 MiB request cap, per-line error isolation, finite integer validation |
-| ⬜ | Live node-a re-test after this remediation batch |
+| ✅ | Live node-a re-test: fresh installer on Ubuntu 26.04, systemd enabled/active, mTLS root exec, policy denials, tripwire quarantine/reset, revocation, audit chain valid |
+
+## Post-remediation live verification — 2026-11-30
+
+- Docker image rebuilt from the pinned base digest and recreated with Compose;
+  the server reported healthy. Existing local master keys continue to load with a
+  warning, so a remediation upgrade does not orphan the encrypted CA/audit data.
+- Revoked the old `node-a` identity, uninstalled its agent, and ran a fresh
+  per-node one-liner for `node-b` over the real node.
+- Installer downloaded the signed bundle from `https://192.168.1.10:8787`,
+  enrolled, wrote `/etc/tethergate-agent/agent.json` as `600 root:root`, enabled
+  and started `tethergate-agent.service`.
+- `uname -a` returned Linux `node-a 7.0.0-43-generic`; `id` returned
+  `uid=0(root)`; `cat /etc/os-release` returned Ubuntu 26.04.1 LTS.
+- Denied server-side: `rm -rf /`, `busybox rm -rf /etc`,
+  `mount --bind / /tmp/m`, `chroot / /bin/rm -rf /etc`.
+- Tripwire blocked `bash -c 'true; rm -rf /etc'` and quarantined the node;
+  `node reset node-b` cleared quarantine and the agent reconnected.
+- Audit hash chain verified valid with 181 entries after the tests.
 
 ## UI notes
 
