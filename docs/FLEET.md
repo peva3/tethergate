@@ -103,6 +103,10 @@ curl -k https://$TETHER_BIND:8787/healthz
 `/healthz` now includes active/online node counts, certificates expiring within 30 days,
 audit retention, and uptime.
 
+Set both `TETHER_BIND` and `TETHER_PUBLIC_HOST` to the server's Tailscale IP when
+nodes connect over Tailscale. Fleet and node installers print `TETHER_PUBLIC_HOST`;
+if the server only binds a LAN address, those Tailscale URLs cannot connect.
+
 ## 5. Enroll a pilot
 
 Use the OpenCode `/tethergate` menu or a root admin terminal:

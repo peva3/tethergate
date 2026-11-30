@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
@@ -217,6 +218,17 @@ def test_cli_json_contract_used_by_opencode_plugin(running_server, tmp_path):
     revoked = _cli(server, "session", "revoke", session_id)
     assert revoked.returncode == 0, revoked.stderr
     assert json.loads(_cli(server, "session", "list", "--json").stdout) == []
+
+
+def test_fleet_installer_uses_public_host_not_lan_bind():
+    server = SimpleNamespace(
+        config=SimpleNamespace(public_host="100.64.0.10"),
+        http_port=8787,
+        pin="test-pin",
+    )
+    command = TethergateServer.fleet_install_command(server, "token")
+    assert "https://100.64.0.10:8787/fleet/install/token" in command
+    assert "192.168.1.10" not in command
 
 
 def test_fleet_installer_enrolls_multiple_hostnames(running_server, tmp_path):

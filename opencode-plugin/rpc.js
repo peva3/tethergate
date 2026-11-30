@@ -233,7 +233,7 @@ export const Tethergate = Rpc.define({
         type: "object",
         properties: {
           sessionID: { type: "string" },
-          id: { type: "string", pattern: "^flt_[A-Za-z0-9_-]{4,64}$" },
+          id: { type: "string" },
         },
         required: ["sessionID", "id"],
         additionalProperties: false,

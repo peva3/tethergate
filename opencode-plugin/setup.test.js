@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import test from "node:test"
 
 import { formatError, setupTethergate } from "./setup.js"
@@ -332,6 +333,11 @@ test("an unknown /tethergate command prints the full help", async () => {
   const text = harness.calls.synthetic[0].text
   assert.match(text, /Unknown command: wat/)
   assert.match(text, /\/tethergate node uninstall NAME/)
+})
+
+test("RPC schemas avoid unsupported pattern keywords", () => {
+  const source = readFileSync(new URL("./rpc.js", import.meta.url), "utf8")
+  assert.doesNotMatch(source, /\bpattern\s*:/)
 })
 
 test("formatError keeps RPC failures readable", () => {

@@ -202,7 +202,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 
 ## Fleet Readiness Live Verification — 2026-12-01
 
-- `pytest`: full suite passes; Node plugin tests **30/30**; ruff/compileall clean.
+- `pytest`: full suite passes; Node plugin tests **31/31**; ruff/compileall clean.
 - Docker image rebuilt and Compose container healthy; `/healthz` reports
   `nodes_active: 1`, `nodes_online: 1`, `certs_expiring_30d: 0`,
   `audit_retention_days: 90`.
@@ -361,7 +361,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 
 ## Fleet Readiness Verification — 2026-12-01
 
-- `pytest -q`: **225 tests** pass; Node plugin: **30/30** pass; ruff, compileall, and shell syntax checks clean.
+- `pytest -q`: **225 tests** pass; Node plugin: **31/31** pass; ruff, compileall, and shell syntax checks clean.
 - Docker image rebuilt; Compose container healthy; `/healthz` reports
   `{"ok":true,"nodes_active":1,"nodes_online":1,"certs_expiring_30d":0,"audit_retention_days":90}`.
 - Master key moved out of the data volume into the 0600 host `.env`; the server continued
@@ -379,3 +379,18 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - MCP live calls through the OpenCode session listed the node and executed
   `uname -a`; `rm -rf /` was denied by the node/session floor and the audit chain
   verified valid.
+
+## Tailscale Cutover — 2026-12-01
+
+- Server `TETHER_BIND` and `TETHER_PUBLIC_HOST` now use the Tailscale address
+  `100.64.0.10`; the old LAN-only bind no longer listens.
+- The existing test node's `/etc/tethergate-agent/agent.json` now points at
+  `100.64.0.10:8788`, stays mode `0600`, and reconnects successfully.
+- `/healthz` over Tailscale reports `nodes_online: 1`.
+- A live fleet installer created through `/tethergate` printed
+  `https://100.64.0.10:8787/...`, proving fleet URLs use `TETHER_PUBLIC_HOST`.
+- Added a regression test asserting fleet installers use `public_host`, not the
+  LAN bind address. The temporary test installer was revoked.
+- Fixed the `/tethergate fleet revoke` schema failure by removing the unsupported
+  `pattern` keyword from the plugin RPC schema; id validation remains in the
+  service and command layers.

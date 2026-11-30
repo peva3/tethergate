@@ -94,7 +94,8 @@ peer-UID checked.
 ```bash
 cp .env.example .env
 chmod 600 .env
-# Set TETHER_BIND to the host's Tailscale or LAN IP.
+# Set TETHER_BIND and TETHER_PUBLIC_HOST to the host's Tailscale IP
+# for remote fleet access; a LAN-only bind makes Tailscale installers fail.
 # Generate the two required secrets:
 python3 -c 'import base64,secrets;print("TETHER_MASTER_KEY="+base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())' >> .env
 echo "TETHER_CONTROL_CAPABILITY=$(openssl rand -hex 32)" >> .env
