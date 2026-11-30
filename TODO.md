@@ -202,7 +202,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 
 ## Fleet Readiness Live Verification — 2026-12-01
 
-- `pytest`: full suite passes; Node plugin tests **8/8**; ruff/compileall clean.
+- `pytest`: full suite passes; Node plugin tests **18/18**; ruff/compileall clean.
 - Docker image rebuilt and Compose container healthy; `/healthz` reports
   `nodes_active: 1`, `nodes_online: 1`, `certs_expiring_30d: 0`,
   `audit_retention_days: 90`.
@@ -359,7 +359,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 
 ## Fleet Readiness Verification — 2026-12-01
 
-- `pytest -q`: **225 tests** pass; Node plugin: **8/8** pass; ruff, compileall, and shell syntax checks clean.
+- `pytest -q`: **225 tests** pass; Node plugin: **18/18** pass; ruff, compileall, and shell syntax checks clean.
 - Docker image rebuilt; Compose container healthy; `/healthz` reports
   `{"ok":true,"nodes_active":1,"nodes_online":1,"certs_expiring_30d":0,"audit_retention_days":90}`.
 - Master key moved out of the data volume into the 0600 host `.env`; the server continued

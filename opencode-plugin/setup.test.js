@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { setupTethergate } from "./setup.js"
+import { formatError, setupTethergate } from "./setup.js"
 
 function fakeHarness({ denyPermission = false } = {}) {
   const calls = {
@@ -275,5 +275,20 @@ test("model shell attempts to authorize are blocked", async () => {
   )
   assert.doesNotThrow(() =>
     harness.toolHook({ tool: "bash", input: { command: "git status" } }),
+  )
+})
+
+test("formatError keeps RPC failures readable", () => {
+  assert.equal(formatError(new Error("node is offline")), "node is offline")
+  assert.equal(formatError("node is offline"), "node is offline")
+  assert.equal(formatError({ message: "node is offline" }), "node is offline")
+  assert.equal(
+    formatError({ data: { message: "node is offline" } }),
+    "node is offline",
+  )
+  assert.equal(formatError({ data: "node is offline" }), "node is offline")
+  assert.equal(
+    formatError({ _tag: "StoreError", code: "offline" }),
+    '{"_tag":"StoreError","code":"offline"}',
   )
 })

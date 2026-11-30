@@ -68,6 +68,30 @@ function stashInstaller(command, label) {
   return path
 }
 
+export function formatError(error) {
+  if (typeof error === "string") return error
+  if (error instanceof Error) return error.message
+  if (error && typeof error === "object") {
+    if (typeof error.message === "string" && error.message) return error.message
+    if (typeof error.data === "string" && error.data) return error.data
+    if (
+      error.data &&
+      typeof error.data === "object" &&
+      typeof error.data.message === "string" &&
+      error.data.message
+    ) {
+      return error.data.message
+    }
+    try {
+      const serialized = JSON.stringify(error)
+      if (serialized && serialized !== "{}") return serialized
+    } catch {
+      // Fall through to the generic string form below.
+    }
+  }
+  return String(error)
+}
+
 function nodeSummary(nodes) {
   if (!Array.isArray(nodes) || nodes.length === 0) return "No nodes enrolled."
   return nodes
@@ -471,9 +495,7 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
         try {
           message = await runCommand(rpc, service, sessionID, prompt?.text)
         } catch (error) {
-          message = `tethergate error: ${
-            error instanceof Error ? error.message : String(error)
-          }`
+          message = `tethergate error: ${formatError(error)}`
         }
         await ctx.session.synthetic({ sessionID, text: message })
       },
