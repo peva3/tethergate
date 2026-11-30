@@ -56,6 +56,7 @@ Run `/tethergate`:
 - **Choose nodes…** — toggle a subset; offline nodes are disabled.
 - **Revoke this session** — remove the explicit grant.
 - **Enroll a node…** — create a one-time installer and display the command.
+- **Create fleet installer…** — create one reusable one-liner for all machines.
 - **Revoke a node…** — disable a node certificate immediately.
 - **Re-enable a quarantined node…** — appears when a tripwire has isolated a node.
   Review the audit entry before clearing the quarantine.

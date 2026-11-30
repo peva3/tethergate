@@ -195,6 +195,59 @@ def _cmd_access_default(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_fleet_add(args: argparse.Namespace) -> int:
+    data = control_data(
+        {
+            "cmd": "fleet.add",
+            "label": args.label,
+            "ttl_seconds": args.ttl,
+            "max_uses": args.max_uses,
+        },
+        socket_path=args.socket,
+        timeout=15,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2, default=str))
+        return 0
+    print(f"Fleet installer created for {data.get('label') or data['id']}.")
+    print(f"Expires: {_format_time(data.get('expires_at'))}")
+    print(f"Use limit: {data.get('max_uses')}")
+    print("Run this on each node:")
+    print()
+    print(f"  {data['command']}")
+    return 0
+
+
+def _cmd_fleet_list(args: argparse.Namespace) -> int:
+    tokens = control_data({"cmd": "fleet.list"}, socket_path=args.socket, timeout=15)
+    if getattr(args, "json", False):
+        print(json.dumps(tokens, indent=2, default=str))
+        return 0
+    if not tokens:
+        print("No fleet installers.")
+        return 0
+    print(f"{'ID':<24} {'LABEL':<20} {'USES':<8} {'VALID':<6} EXPIRES")
+    for item in tokens:
+        print(
+            f"{item.get('id', ''):<24} "
+            f"{(item.get('label') or '-'):<20} "
+            f"{item.get('uses', 0)}/{item.get('max_uses', 0):<6} "
+            f"{'yes' if item.get('valid') else 'no':<6} "
+            f"{_format_time(item.get('expires_at'))}"
+        )
+    return 0
+
+
+def _cmd_fleet_revoke(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "fleet.revoke", "id": args.id},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(f"Revoked fleet installer {data.get('id')}.")
+    return 0
+
+
 def _cmd_audit_tail(args: argparse.Namespace) -> int:
     entries = control_data(
         {"cmd": "audit.tail", "limit": args.limit},
@@ -369,6 +422,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     access_default.add_argument("--socket")
     access_default.set_defaults(func=_cmd_access_default)
+
+    fleet = sub.add_parser("fleet", help="manage reusable fleet installers")
+    fleet_sub = fleet.add_subparsers(dest="fleet_command", required=True)
+    fleet_add = fleet_sub.add_parser("add", help="create a fleet one-liner")
+    fleet_add.add_argument("--label", default="")
+    fleet_add.add_argument("--ttl", type=int, default=3600)
+    fleet_add.add_argument("--max-uses", type=int, default=50)
+    fleet_add.add_argument("--json", action="store_true")
+    fleet_add.add_argument("--socket")
+    fleet_add.set_defaults(func=_cmd_fleet_add)
+    fleet_list = fleet_sub.add_parser("list", help="list fleet installers")
+    fleet_list.add_argument("--json", action="store_true")
+    fleet_list.add_argument("--socket")
+    fleet_list.set_defaults(func=_cmd_fleet_list)
+    fleet_revoke = fleet_sub.add_parser("revoke", help="revoke a fleet installer")
+    fleet_revoke.add_argument("id")
+    fleet_revoke.add_argument("--socket")
+    fleet_revoke.set_defaults(func=_cmd_fleet_revoke)
 
     audit = sub.add_parser("audit", help="inspect the encrypted audit log")
     audit_sub = audit.add_subparsers(dest="audit_command", required=True)

@@ -26,6 +26,12 @@ export function buildMenuOptions(data) {
       category: "Nodes",
     },
     {
+      title: "Create fleet installer…",
+      value: "fleet-add",
+      description: "One reusable one-liner for Tailscale machines",
+      category: "Nodes",
+    },
+    {
       title: "Revoke a node…",
       value: "node-revoke",
       description: "Disable a node certificate immediately",

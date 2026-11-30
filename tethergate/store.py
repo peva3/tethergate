@@ -93,6 +93,16 @@ class Store:
                     used_at INTEGER,
                     used_node_id TEXT
                 );
+                CREATE TABLE IF NOT EXISTS fleet_tokens (
+                    id TEXT PRIMARY KEY,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    label TEXT,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    max_uses INTEGER NOT NULL,
+                    uses INTEGER NOT NULL DEFAULT 0,
+                    revoked_at INTEGER
+                );
                 CREATE TABLE IF NOT EXISTS audit (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts INTEGER NOT NULL,
@@ -243,6 +253,148 @@ class Store:
 
     def token_is_valid(self, token: str) -> bool:
         return self.peek_enrollment_token(token) is not None
+
+    # ------------------------------------------------------------ fleet tokens
+
+    def add_fleet_token(
+        self,
+        label: str = "",
+        ttl_seconds: int = 3600,
+        max_uses: int = 50,
+    ) -> dict[str, Any]:
+        label = (label or "").strip()[:64]
+        ttl_seconds = max(60, min(int(ttl_seconds), 86400))
+        max_uses = max(1, min(int(max_uses), 1000))
+        now = int(time.time())
+        token = new_enrollment_token()
+        token_id = f"flt_{new_enrollment_token()[:16]}"
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO fleet_tokens"
+                "(id,token_hash,label,created_at,expires_at,max_uses,uses)"
+                " VALUES(?,?,?,?,?,?,0)",
+                (
+                    token_id,
+                    token_hash(token),
+                    label,
+                    now,
+                    now + ttl_seconds,
+                    max_uses,
+                ),
+            )
+        return {
+            "id": token_id,
+            "token": token,
+            "label": label,
+            "created_at": now,
+            "expires_at": now + ttl_seconds,
+            "max_uses": max_uses,
+            "uses": 0,
+        }
+
+    def peek_fleet_token(self, token: str) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM fleet_tokens WHERE token_hash=? "
+                "AND revoked_at IS NULL AND expires_at>=? AND uses<max_uses",
+                (token_hash(token), now),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def consume_fleet_token(
+        self,
+        token: str,
+        name: str,
+        node_id: str,
+        hostname: str,
+        cert_fingerprint: str,
+        cert_serial: str,
+        agent_version: str,
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        digest = token_hash(token)
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute(
+                    "SELECT * FROM fleet_tokens WHERE token_hash=?",
+                    (digest,),
+                ).fetchone()
+                if row is None or row["revoked_at"] is not None:
+                    raise StoreError("fleet token is invalid or revoked")
+                if int(row["expires_at"]) < now:
+                    raise StoreError("fleet token has expired")
+                if int(row["uses"]) >= int(row["max_uses"]):
+                    raise StoreError("fleet token has reached its use limit")
+                existing = self._db.execute(
+                    "SELECT id FROM nodes WHERE name=? OR id=?", (name, node_id)
+                ).fetchone()
+                if existing is not None:
+                    raise StoreError("node name or id is already enrolled")
+                self._db.execute(
+                    "INSERT INTO nodes"
+                    "(id,name,cert_fingerprint,cert_serial,hostname,agent_version,"
+                    "status,enrolled_at,last_seen) VALUES(?,?,?,?,?,?, 'active',?,?)",
+                    (
+                        node_id,
+                        name,
+                        cert_fingerprint,
+                        cert_serial,
+                        hostname[:255],
+                        agent_version[:64],
+                        now,
+                        now,
+                    ),
+                )
+                self._db.execute(
+                    "UPDATE fleet_tokens SET uses=uses+1 WHERE id=?",
+                    (row["id"],),
+                )
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+        return {
+            "id": node_id,
+            "name": name,
+            "cert_fingerprint": cert_fingerprint,
+            "status": "active",
+            "enrolled_at": now,
+        }
+
+    def list_fleet_tokens(self) -> list[dict[str, Any]]:
+        now = int(time.time())
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id,label,created_at,expires_at,max_uses,uses,revoked_at "
+                "FROM fleet_tokens ORDER BY created_at DESC"
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["valid"] = (
+                item["revoked_at"] is None
+                and int(item["expires_at"]) >= now
+                and int(item["uses"]) < int(item["max_uses"])
+            )
+            result.append(item)
+        return result
+
+    def revoke_fleet_token(self, token_id: str) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM fleet_tokens WHERE id=?", (token_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            self._db.execute(
+                "UPDATE fleet_tokens SET revoked_at=? WHERE id=?", (now, token_id)
+            )
+        item = dict(row)
+        item["revoked_at"] = now
+        return item
 
     def purge_expired_tokens(self) -> int:
         now = int(time.time())

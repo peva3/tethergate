@@ -49,6 +49,12 @@ the host's Tailscale/LAN interface.
    the client certificate fingerprint to an active node row; unknown or revoked
    fingerprints are closed.
 
+Fleet enrollment uses the same sequence through `/fleet/install/<fleet-token>` and
+`/fleet/enroll/<fleet-token>`. The fleet token is reusable up to a TTL/use limit; the
+server derives each node name from its hostname, appends a suffix on collision, and
+issues a separate client certificate per node. The per-node token flow remains
+unchanged.
+
 Token replay, expiry, and duplicate names are rejected. Enrollment is idempotent on
 the node: if config, key, and certificate already exist, re-running the one-liner
 restarts the service before attempting any download (the token is single-use).

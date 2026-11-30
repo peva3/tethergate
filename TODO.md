@@ -47,6 +47,9 @@ small and aligned with remote command access.
 | C23 | ✅ | Allow full shell/interpreter/git/Docker access; add payload tripwire and node quarantine |
 | C24 | ✅ | Tripwire live test: bash/python/Docker payloads blocked, node quarantined, reset/reconnect |
 | C25 | ✅ | Final tests, rebuild/redeploy, commit/push tripwire work |
+| C26 | ✅ | Add reusable fleet installer tokens, generic `/fleet/install` one-liner, hostname-derived names |
+| C27 | ✅ | Fleet add/list/revoke CLI, TUI fleet installer, fleet HTTP enrollment, tests |
+| C28 | ✅ | Final fleet verification, rebuild/redeploy, commit/push |
 
 ## UI notes
 
@@ -72,6 +75,23 @@ small and aligned with remote command access.
   turn ran; the permission dialog itself still needs a live TUI check.
 - This sprint: **16/16 Node tests**, pytest/ruff/compileall clean, Docker
   `tethergate:0.3.0` rebuilt, Compose config valid, image runs as uid 10001.
+
+## Fleet install — 2026-11-30
+
+- Added reusable `fleet_tokens` (SHA-256 hashes, TTL, max uses, revocation, label).
+- `tethergate fleet add` / TUI **Create fleet installer…** produces one generic
+  one-liner: `curl ... /fleet/install/<token> | sudo bash`.
+- Generic installer derives the node name from `hostname -s`; the server appends a
+  suffix on collision. `POST /fleet/enroll/<token>` signs a separate client cert for
+  each node and counts the use.
+- Fleet token guarded downloads and installer script use the same pinned HTTPS channel.
+- Existing per-node one-time token flow is unchanged.
+- Live test: created a fleet token, fetched `/fleet/install`, enrolled two synthetic
+  hostnames (`fleet-test-node`, `fleet-test-node-32cb-1`), verified node records, then
+  revoked both test nodes and the fleet tokens. `node-a` remained online and unchanged.
+- Tests: fleet store lifecycle, multi-node HTTP enrollment, CLI JSON, TUI/RPC tests.
+- Final: full pytest/ruff/compileall clean; Node 22 tests pass; Docker rebuilt and
+  recreated; `node-a` reconnected; MCP connected.
 
 ## Full-access tripwire — 2026-11-30
 

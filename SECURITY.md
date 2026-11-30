@@ -103,6 +103,15 @@ wrapper commands, protected-root `find -exec`, shell redirection to protected pa
 Docker host mounts/privileged flags, but an obfuscated or downloaded payload can evade
 it. The immutable hard floor still blocks direct irreversible commands.
 
+## Fleet installers
+
+A fleet installer is a reusable bearer token for one rollout. It is stored only as a
+SHA-256 hash, has a TTL and a maximum-use count, and can be revoked. Each use creates a
+separate node certificate; the server derives the node name from the hostname and adds
+a suffix on collision. All fleet enrollments are audited. Because the one-liner is
+reusable, treat it like a temporary deployment secret: keep the TTL short, cap the use
+count, and revoke it when the rollout completes.
+
 ## Address policy
 
 `TETHER_BIND` must be a literal loopback, RFC1918, link-local, CGNAT

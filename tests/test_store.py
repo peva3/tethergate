@@ -71,6 +71,57 @@ def test_node_auth_and_revoke(store):
     assert store.get_node(node["id"])["status"] == "revoked"
 
 
+def test_fleet_token_allows_multiple_nodes_until_limit(store):
+    fleet = store.add_fleet_token("tailnet", ttl_seconds=900, max_uses=2)
+    token = fleet["token"]
+    assert store.peek_fleet_token(token)["label"] == "tailnet"
+    first = store.consume_fleet_token(
+        token,
+        "fleet-one",
+        "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
+        "host-one",
+        "1" * 64,
+        "serial-one",
+        "0.3.0",
+    )
+    second = store.consume_fleet_token(
+        token,
+        "fleet-two",
+        "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
+        "host-two",
+        "2" * 64,
+        "serial-two",
+        "0.3.0",
+    )
+    assert first["name"] == "fleet-one"
+    assert second["name"] == "fleet-two"
+    assert store.peek_fleet_token(token) is None
+    with pytest.raises(StoreError):
+        store.consume_fleet_token(
+            token,
+            "fleet-three",
+            "cccccccc-3333-4333-8333-cccccccccccc",
+            "host-three",
+            "3" * 64,
+            "serial-three",
+            "0.3.0",
+        )
+    listed = store.list_fleet_tokens()
+    assert listed[0]["uses"] == 2
+    assert listed[0]["valid"] is False
+
+
+def test_fleet_token_revoke_and_expiry(store, monkeypatch):
+    fleet = store.add_fleet_token("short-lived", ttl_seconds=60, max_uses=5)
+    assert store.revoke_fleet_token(fleet["id"]) is not None
+    assert store.peek_fleet_token(fleet["token"]) is None
+
+    live = store.add_fleet_token("expiring", ttl_seconds=60, max_uses=5)
+    real_time = time.time
+    monkeypatch.setattr("tethergate.store.time.time", lambda: real_time() + 120)
+    assert store.peek_fleet_token(live["token"]) is None
+
+
 def test_quarantine_blocks_auth_until_operator_reactivates(store):
     info = store.add_enrollment_token("trip-node", 900)
     node = store.consume_enrollment_token(

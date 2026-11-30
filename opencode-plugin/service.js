@@ -66,6 +66,29 @@ export class TethergateService {
     return { node: name }
   }
 
+  async fleetAdd(label = "", ttlSeconds = 3600, maxUses = 50) {
+    const args = [
+      "fleet",
+      "add",
+      "--json",
+      "--label",
+      String(label || ""),
+      "--ttl",
+      String(Math.max(60, Math.min(Number(ttlSeconds) || 3600, 86400))),
+      "--max-uses",
+      String(Math.max(1, Math.min(Number(maxUses) || 50, 1000))),
+    ]
+    const data = await this._json(args)
+    return {
+      id: String(data.id),
+      label: String(data.label || ""),
+      command: String(data.command),
+      expiresAt:
+        typeof data.expires_at === "number" ? data.expires_at : null,
+      maxUses: Number(data.max_uses || 0),
+    }
+  }
+
   async snapshot(sessionID) {
     sessionID = TethergateService.validateSession(sessionID)
     const [nodes, access] = await Promise.all([

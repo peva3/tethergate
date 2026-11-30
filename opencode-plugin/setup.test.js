@@ -57,6 +57,16 @@ function fakeHarness({ denyPermission = false } = {}) {
       calls.service.push(`nodeReactivate:${node}`)
       return { node }
     },
+    async fleetAdd(label, ttl, maxUses) {
+      calls.service.push(`fleetAdd:${label}:${ttl}:${maxUses}`)
+      return {
+        id: "flt_test",
+        label,
+        command: "curl https://example/fleet/install/token",
+        expiresAt: 123,
+        maxUses,
+      }
+    },
     async setDefault(mode) {
       calls.service.push(`setDefault:${mode}`)
       return { default: mode }
@@ -223,6 +233,19 @@ test("quarantined node re-enable goes through approval", async () => {
   })
   assert.equal(harness.calls.permissions[0].action, "tethergate.node.change")
   assert.deepEqual(harness.calls.service, ["nodeReactivate:node-a"])
+})
+
+test("fleet installer creation goes through approval", async () => {
+  const harness = await setup()
+  const result = await harness.handlers.fleetAdd({
+    sessionID: "ses_test-one",
+    label: "tailnet",
+    ttlSeconds: 3600,
+    maxUses: 50,
+  })
+  assert.match(result.command, /^curl /)
+  assert.equal(harness.calls.permissions[0].action, "tethergate.node.change")
+  assert.deepEqual(harness.calls.service, ["fleetAdd:tailnet:3600:50"])
 })
 
 test("node add command goes through approval and prints the installer", async () => {

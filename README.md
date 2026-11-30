@@ -123,6 +123,26 @@ over pinned TLS, enrolls a P-256 client certificate, installs
 `/opt/tethergate-agent`, enables `tethergate-agent.service`, and connects back. No
 further input is needed. `/tethergate node list` shows enrolled nodes.
 
+### Fleet install (optional)
+
+For a whole Tailscale tailnet, create one reusable installer instead of a separate
+one-liner per machine:
+
+```text
+/tethergate fleet add tailnet
+```
+
+Or open `/tethergate` and choose **Create fleet installer…**. Run the returned command
+on each machine. The server names each node from its hostname and appends a suffix if
+the name is already taken. The installer is reusable until its TTL expires or it reaches
+the use limit (default: 1 hour, 50 uses). `/tethergate node reset` is only for
+quarantined nodes; fleet tokens are revoked with the local `tethergate fleet revoke ID`
+break-glass command.
+
+The reusable token is a bearer secret. Keep it short-lived and revoke it when the fleet
+rollout is done. The existing per-node `/tethergate node add NAME` flow remains the
+tightest option for a single machine.
+
 ### 4. Grant this OpenCode session access
 
 Open `/tethergate` in the TUI and choose:
@@ -259,6 +279,7 @@ Use `/tethergate` for all access and node changes:
 /tethergate node add NAME       create a one-time installer
 /tethergate node revoke NAME    revoke a node certificate
 /tethergate node reset NAME     clear a safety-tripwire quarantine
+/tethergate fleet add LABEL     create a reusable fleet one-liner
 ```
 
 Revocation closes the live agent connection immediately and makes future mTLS

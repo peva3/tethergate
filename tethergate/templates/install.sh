@@ -11,6 +11,8 @@ PIN=@@PIN@@
 BUNDLE_SHA=@@BUNDLE_SHA@@
 CA_SHA=@@CA_SHA@@
 NODE_NAME=@@NODE_NAME@@
+NODE_NAME="${NODE_NAME:-$(hostname -s)}"
+ENROLL_PATH=@@ENROLL_PATH@@
 AGENT_VERSION=@@AGENT_VERSION@@
 
 CONFIG=/etc/tethergate-agent/agent.json
@@ -74,8 +76,9 @@ else
   openssl req -new -key "$KEY" -subj "/CN=$NODE_ID" -out "$TMP/client.csr" \
     >/dev/null 2>&1 || die "failed to generate CSR"
 
-  BASE_URL="$BASE_URL" TOKEN="$TOKEN" NODE_ID="$NODE_ID" AGENT_VERSION="$AGENT_VERSION" \
-  CA="$CA" CSR="$TMP/client.csr" CERT="$CERT" python3 - <<'PY' || die "enrollment failed"
+  BASE_URL="$BASE_URL" TOKEN="$TOKEN" ENROLL_PATH="$ENROLL_PATH" NODE_ID="$NODE_ID" \
+  AGENT_VERSION="$AGENT_VERSION" CA="$CA" CSR="$TMP/client.csr" CERT="$CERT" \
+  ASSIGNED_NAME="$TMP/assigned_name" python3 - <<'PY' || die "enrollment failed"
 import json
 import os
 import ssl
@@ -84,11 +87,13 @@ import urllib.request
 
 base = os.environ["BASE_URL"].rstrip("/")
 token = os.environ["TOKEN"]
+enroll_path = os.environ["ENROLL_PATH"]
 node_id = os.environ["NODE_ID"]
 agent_version = os.environ["AGENT_VERSION"]
 ca_file = os.environ["CA"]
 csr_file = os.environ["CSR"]
 cert_file = os.environ["CERT"]
+assigned_file = os.environ["ASSIGNED_NAME"]
 
 with open(csr_file, "r", encoding="utf-8") as handle:
     csr_pem = handle.read()
@@ -101,7 +106,7 @@ body = json.dumps(
     }
 ).encode("utf-8")
 request = urllib.request.Request(
-    f"{base}/enroll/{token}",
+    f"{base}{enroll_path}",
     data=body,
     method="POST",
     headers={"Content-Type": "application/json"},
@@ -116,7 +121,15 @@ if not certificate:
 with open(cert_file, "w", encoding="utf-8") as handle:
     handle.write(certificate)
 os.chmod(cert_file, 0o644)
+node_name = payload.get("node_name")
+if node_name:
+    with open(assigned_file, "w", encoding="utf-8") as handle:
+        handle.write(node_name)
 PY
+fi
+
+if [ -s "$TMP/assigned_name" ]; then
+  NODE_NAME="$(cat "$TMP/assigned_name")"
 fi
 
 python3 - "$CONFIG" "$SERVER_HOST" "$CONTROL_PORT" "$NODE_ID" "$NODE_NAME" \

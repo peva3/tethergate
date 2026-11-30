@@ -31,6 +31,15 @@ function fakeRunner() {
     if (args[0] === "node" && args[1] === "reset") {
       return ""
     }
+    if (args[0] === "fleet" && args[1] === "add") {
+      return JSON.stringify({
+        id: "flt_test",
+        label: "tailnet",
+        command: "curl https://example/fleet/install/token",
+        expires_at: 123,
+        max_uses: 50,
+      })
+    }
     if (args[0] === "access" && args[1] === "show") {
       return JSON.stringify({
         default: state.defaultAccess,
@@ -126,6 +135,20 @@ test("node enrollment returns the installer command and revoke is argv-safe", as
   await service.nodeRevoke("node-a")
   assert.ok(
     state.calls.some((args) => args.join(" ") === "node revoke node-a"),
+  )
+})
+
+test("fleet installer uses argv-safe CLI arguments", async () => {
+  const { state, service } = fakeRunner()
+  const fleet = await service.fleetAdd("tailnet", 3600, 50)
+  assert.equal(fleet.id, "flt_test")
+  assert.match(fleet.command, /\/fleet\/install\//)
+  assert.ok(
+    state.calls.some(
+      (args) =>
+        args.join(" ") ===
+        "fleet add --json --label tailnet --ttl 3600 --max-uses 50",
+    ),
   )
 })
 

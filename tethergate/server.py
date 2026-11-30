@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import queue
+import re
 import shlex
 import socket
 import socketserver
@@ -271,6 +272,13 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
                 return
             self._send(200, script.encode("utf-8"), "text/x-shellscript; charset=utf-8")
             return
+        if len(parts) == 3 and parts[0] == "fleet" and parts[1] == "install":
+            script = self.app.installer_script(parts[2], fleet=True)
+            if script is None:
+                self._send(404, b"not found\n")
+                return
+            self._send(200, script.encode("utf-8"), "text/x-shellscript; charset=utf-8")
+            return
         if len(parts) == 3 and parts[0] == "download":
             token, name = parts[1], parts[2]
             data = self.app.download(token, name)
@@ -289,7 +297,9 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         path = urlsplit(self.path).path
         parts = [part for part in path.split("/") if part]
-        if len(parts) != 2 or parts[0] != "enroll":
+        regular = len(parts) == 2 and parts[0] == "enroll"
+        fleet = len(parts) == 3 and parts[0] == "fleet" and parts[1] == "enroll"
+        if not regular and not fleet:
             self._send(404, b"not found\n")
             return
         try:
@@ -305,7 +315,12 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
             payload = json.loads(body.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("payload must be an object")
-            result = self.app.enroll(parts[1], payload)
+            token = parts[2] if fleet else parts[1]
+            result = (
+                self.app.enroll_fleet(token, payload)
+                if fleet
+                else self.app.enroll(token, payload)
+            )
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError, CryptoError):
             self._send(400, b"bad request\n")
             return
@@ -823,10 +838,55 @@ class TethergateServer:
             "https_url": f"https://{host_port(self.config.public_host, self.http_port)}",
         }
 
+    def add_fleet(
+        self,
+        label: str = "",
+        ttl_seconds: int = 3600,
+        max_uses: int = 50,
+    ) -> dict[str, Any]:
+        info = self.store.add_fleet_token(label, ttl_seconds, max_uses)
+        command = self.fleet_install_command(info["token"])
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="fleet_token",
+            outcome="created",
+            payload={
+                "fleet_id": info["id"],
+                "label": info["label"],
+                "expires_at": info["expires_at"],
+                "max_uses": info["max_uses"],
+            },
+        )
+        return {**info, "command": command}
+
+    def revoke_fleet(self, fleet_id: str) -> dict[str, Any]:
+        info = self.store.revoke_fleet_token(fleet_id)
+        if info is None:
+            raise StoreError(f"fleet token {fleet_id!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="fleet_token",
+            outcome="revoked",
+            payload={"fleet_id": fleet_id},
+        )
+        return info
+
     def install_command(self, token: str) -> str:
         url = (
             f"https://{host_port(self.config.public_host, self.http_port)}"
             f"/install/{token}"
+        )
+        return (
+            "curl -fsSL -k --proto '=https' --tlsv1.2 "
+            f"--pinnedpubkey {shlex.quote(self.pin)} {shlex.quote(url)} | sudo bash"
+        )
+
+    def fleet_install_command(self, token: str) -> str:
+        url = (
+            f"https://{host_port(self.config.public_host, self.http_port)}"
+            f"/fleet/install/{token}"
         )
         return (
             "curl -fsSL -k --proto '=https' --tlsv1.2 "
@@ -1155,12 +1215,17 @@ class TethergateServer:
 
     # --------------------------------------------------------------- bootstrap
 
-    def installer_script(self, token: str) -> str | None:
+    def installer_script(self, token: str, fleet: bool = False) -> str | None:
         if not valid_token_format(token):
             return None
-        token_info = self.store.peek_enrollment_token(token)
+        token_info = (
+            self.store.peek_fleet_token(token)
+            if fleet
+            else self.store.peek_enrollment_token(token)
+        )
         if token_info is None:
             return None
+        enroll_path = f"/fleet/enroll/{token}" if fleet else f"/enroll/{token}"
         template_path = Path(__file__).resolve().parent / "templates" / "install.sh"
         template = template_path.read_text(encoding="utf-8")
         replacements = {
@@ -1173,7 +1238,8 @@ class TethergateServer:
             "@@PIN@@": shlex.quote(self.pin),
             "@@BUNDLE_SHA@@": shlex.quote(self.bundle_sha),
             "@@CA_SHA@@": shlex.quote(self.ca_sha),
-            "@@NODE_NAME@@": shlex.quote(token_info["name"]),
+            "@@NODE_NAME@@": shlex.quote("" if fleet else token_info["name"]),
+            "@@ENROLL_PATH@@": shlex.quote(enroll_path),
             "@@AGENT_VERSION@@": shlex.quote(__version__),
         }
         for key, value in replacements.items():
@@ -1185,7 +1251,10 @@ class TethergateServer:
     def download(self, token: str, name: str) -> bytes | None:
         if not valid_token_format(token):
             return None
-        if self.store.peek_enrollment_token(token) is None:
+        if (
+            self.store.peek_enrollment_token(token) is None
+            and self.store.peek_fleet_token(token) is None
+        ):
             return None
         if name == "agent.tar.gz":
             return self.bundle
@@ -1227,6 +1296,81 @@ class TethergateServer:
                 "name": node["name"],
                 "hostname": hostname,
                 "agent_version": agent_version,
+                "cert_fingerprint": fingerprint,
+            },
+        )
+        return {
+            "ok": True,
+            "node_id": node_id,
+            "node_name": node["name"],
+            "certificate": certificate,
+            "server_version": __version__,
+        }
+
+    def _fleet_name(self, hostname: str, node_id: str, attempt: int) -> str:
+        base = re.sub(r"[^A-Za-z0-9._-]+", "-", hostname).strip(".-_") or "node"
+        base = base[:48]
+        candidate = (
+            base
+            if attempt == 0
+            else f"{base[:40]}-{node_id[:8]}"
+        )
+        counter = 0
+        while self.store.get_node(candidate) is not None:
+            counter += 1
+            candidate = f"{base[:40]}-{node_id[:4]}-{counter}"
+        return candidate
+
+    def enroll_fleet(self, token: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if not valid_token_format(token):
+            raise StoreError("fleet token is invalid")
+        token_info = self.store.peek_fleet_token(token)
+        if token_info is None:
+            raise StoreError("fleet token is invalid, expired, or exhausted")
+        node_id = str(payload.get("node_id", ""))
+        csr_pem = str(payload.get("csr_pem", ""))
+        hostname = str(payload.get("hostname", ""))[:255] or "node"
+        agent_version = str(payload.get("agent_version", ""))[:64]
+        last_error: StoreError | None = None
+        for attempt in range(8):
+            name = self._fleet_name(hostname, node_id, attempt)
+            certificate, fingerprint, serial = sign_client_csr(
+                self.ca_cert,
+                self.ca_key,
+                csr_pem,
+                node_id,
+                name,
+            )
+            try:
+                node = self.store.consume_fleet_token(
+                    token,
+                    name,
+                    node_id,
+                    hostname,
+                    fingerprint,
+                    serial,
+                    agent_version,
+                )
+                break
+            except StoreError as exc:
+                last_error = exc
+                if "already enrolled" not in str(exc):
+                    raise
+        else:
+            raise StoreError(
+                f"could not allocate a unique fleet node name: {last_error}"
+            )
+        self.audit(
+            actor=f"fleet:{token_info.get('label') or token_info['id']}",
+            node_id=node_id,
+            action="enroll",
+            outcome="ok",
+            payload={
+                "name": node["name"],
+                "hostname": hostname,
+                "agent_version": agent_version,
+                "fleet_id": token_info["id"],
+                "fleet_label": token_info.get("label"),
                 "cert_fingerprint": fingerprint,
             },
         )
@@ -1346,6 +1490,22 @@ class TethergateServer:
         if command == "nodes.reactivate":
             identifier = str(message.get("node", ""))
             return {"ok": True, "data": self.reactivate_node(identifier)}
+        if command == "fleet.add":
+            return {
+                "ok": True,
+                "data": self.add_fleet(
+                    str(message.get("label", "")),
+                    int(message.get("ttl_seconds", 3600)),
+                    int(message.get("max_uses", 50)),
+                ),
+            }
+        if command == "fleet.list":
+            return {"ok": True, "data": self.store.list_fleet_tokens()}
+        if command == "fleet.revoke":
+            return {
+                "ok": True,
+                "data": self.revoke_fleet(str(message.get("id", ""))),
+            }
         if command == "policy.check":
             return {
                 "ok": True,

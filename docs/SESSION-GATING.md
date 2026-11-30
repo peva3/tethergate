@@ -152,6 +152,7 @@ The supported surface is the OpenCode plugin, not the CLI:
 /tethergate node list
 /tethergate node revoke workstation
 /tethergate node reset workstation
+/tethergate fleet add tailnet
 ```
 
 The server plugin resolves the **real session id** from the command context or the

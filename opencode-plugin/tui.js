@@ -103,6 +103,26 @@ export default Plugin.define({
       toast(`Revoked node ${node}`)
     }
 
+    async function fleetInstaller(sessionID) {
+      const label = await ctx.ui.dialog.prompt({
+        title: "tethergate · fleet installer",
+        placeholder: "label (optional), e.g. tailnet",
+      })
+      const data = await rpc.fleetAdd(
+        {
+          sessionID,
+          label: label || "",
+          ttlSeconds: 3600,
+          maxUses: 50,
+        },
+        where(),
+      )
+      await ctx.ui.dialog.alert({
+        title: "tethergate · fleet installer",
+        message: `Run this on each node:\n\n${data.command}`,
+      })
+    }
+
     async function reactivateNode(sessionID) {
       const result = await rpc.nodeList({}, where())
       const quarantined = result.nodes.filter(
@@ -169,6 +189,10 @@ export default Plugin.define({
         }
         if (choice === "node-add") {
           await enrollNode(sessionID)
+          return
+        }
+        if (choice === "fleet-add") {
+          await fleetInstaller(sessionID)
           return
         }
         if (choice === "node-revoke") {

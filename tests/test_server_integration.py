@@ -180,9 +180,43 @@ def test_cli_json_contract_used_by_opencode_plugin(running_server, tmp_path):
     assert created["name"] == "new-node"
     assert created["token"]
     assert created["command"].startswith("curl ")
+    fleet = json.loads(_cli(server, "fleet", "add", "--json").stdout)
+    assert fleet["id"].startswith("flt_")
+    assert "/fleet/install/" in fleet["command"]
     revoked = _cli(server, "session", "revoke", session_id)
     assert revoked.returncode == 0, revoked.stderr
     assert json.loads(_cli(server, "session", "list", "--json").stdout) == []
+
+
+def test_fleet_installer_enrolls_multiple_hostnames(running_server, tmp_path):
+    server = running_server
+    fleet = server.add_fleet("test-fleet", 900, 5)
+    token = fleet["token"]
+    assert "/fleet/install/" in fleet["command"]
+    url = f"https://127.0.0.1:{server.http_port}/fleet/install/{token}"
+    context = ssl.create_default_context(cafile=str(server.ca_path))
+    with urllib.request.urlopen(url, context=context, timeout=10) as response:
+        script = response.read().decode()
+    assert "/fleet/enroll/" in script
+    assert "download/" in script
+
+    names = []
+    for _ in range(2):
+        csr_pem, _key = _csr_and_key(tmp_path)
+        payload = _post_json(
+            f"https://127.0.0.1:{server.http_port}/fleet/enroll/{token}",
+            {
+                "node_id": str(uuid.uuid4()),
+                "hostname": "fleet-host",
+                "agent_version": "0.3.0",
+                "csr_pem": csr_pem,
+            },
+            server.ca_path,
+        )
+        names.append(payload["node_name"])
+    assert names[0] == "fleet-host"
+    assert names[1] != names[0]
+    assert {node["name"] for node in server.list_nodes()} == set(names)
 
 
 def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):

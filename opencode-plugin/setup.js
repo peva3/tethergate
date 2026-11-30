@@ -98,6 +98,19 @@ export async function runCommand(rpc, service, sessionID, text) {
     })
     return `default access for new sessions: ${result.default}`
   }
+  if (action === "fleet") {
+    const sub = (parts[1] || "").toLowerCase()
+    if (sub !== "add") {
+      return "usage: /tethergate fleet add [label]"
+    }
+    const data = await rpc.fleetAdd({
+      sessionID,
+      label: parts.slice(2).join(" "),
+      ttlSeconds: 3600,
+      maxUses: 50,
+    })
+    return `Fleet installer ${data.id}.\n\nRun on each node:\n\n${data.command}`
+  }
   if (action === "node") {
     const sub = (parts[1] || "").toLowerCase()
     if (sub === "list") {
@@ -223,6 +236,22 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
         ),
       )
       return service.nodeReactivate(input.node)
+    },
+    fleetAdd: async (input) => {
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          ["fleet:new", `max-uses:${input.maxUses || 50}`],
+          "Create a reusable fleet installer one-liner?",
+        ),
+      )
+      return service.fleetAdd(
+        input.label || "",
+        input.ttlSeconds || 3600,
+        input.maxUses || 50,
+      )
     },
     setDefault: async (input) => {
       await requireApproval(
