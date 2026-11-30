@@ -193,6 +193,7 @@ path and the plugin blocks model shell attempts to invoke it.
 | `permission denied` on socket | The MCP process is not the same UID as the daemon; use `docker exec` into the same container. |
 | `node … is offline` | Agent service down or network blocked; check `systemctl status tethergate-agent` on the node and `docker logs tethergate`. |
 | MCP server not listed | Invalid JSON config or OpenCode not restarted. Run `opencode mcp list` if your version supports it. |
+| `MCP server process exited with code 137` | The container was restarted or recreated while the MCP child was connected. Reconnect Tethergate in `/mcps` (or restart OpenCode). Exit 137 is the `docker exec` child being killed with the container, not a bridge crash. |
 | Tool call hangs | The node is executing a long command or is unreachable; the server returns a timeout after `timeout + 10s`. |
 | `certificate is not active` | Node was revoked. Enroll under a new name. |
 | `no tethergate grant` | Run `/tethergate` and grant this session; MCP exposes no grant tool. |
