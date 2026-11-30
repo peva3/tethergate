@@ -3,6 +3,9 @@ const state = {
   authRequired: false,
   data: null,
   tab: "overview",
+  opencodeSessions: null,
+  opencodeError: "",
+  opencodeLoading: false,
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -231,7 +234,82 @@ function renderNodes() {
   else wrap.append(table);
 }
 
+function renderSessionOptions() {
+  const select = $("#session-select");
+  const manualField = $("#session-manual-field");
+  const hint = $("#session-hint");
+  const current = select.value;
+  clear(select);
+  if (state.opencodeLoading) {
+    select.append(el("option", { value: "", text: "Loading sessions…" }));
+    select.disabled = true;
+    hint.textContent = "";
+    return;
+  }
+  select.disabled = false;
+  select.append(el("option", { value: "", text: "Select a session…" }));
+  if (state.opencodeError) {
+    select.append(el("option", { value: "__manual__", text: "OpenCode unavailable — enter an id" }));
+    hint.textContent = state.opencodeError;
+    hint.classList.add("error");
+  } else {
+    for (const session of state.opencodeSessions || []) {
+      const label = `${session.title || "(untitled)"} · ${session.id}`;
+      const option = el("option", { value: session.id, text: label });
+      if (session.id === current) option.selected = true;
+      select.append(option);
+    }
+    if (!(state.opencodeSessions || []).length) {
+      select.append(el("option", { value: "__manual__", text: "No sessions found — enter an id" }));
+    } else {
+      select.append(el("option", { value: "__manual__", text: "Manual session id…" }));
+    }
+    hint.textContent = `${(state.opencodeSessions || []).length} OpenCode sessions loaded.`;
+    hint.classList.remove("error");
+  }
+  if (current && [...select.options].some((option) => option.value === current)) select.value = current;
+  manualField.hidden = select.value !== "__manual__" && !state.opencodeError;
+}
+
+function renderNodeOptions() {
+  const select = $("#node-select");
+  const selected = new Set([...select.selectedOptions].map((option) => option.value));
+  clear(select);
+  const nodes = (state.data.nodes || []).filter((node) => node.status === "active");
+  for (const node of nodes) {
+    const option = el("option", {
+      value: node.name,
+      text: `${node.name} · ${node.online ? "online" : "offline"}`,
+    });
+    option.selected = selected.has(node.name);
+    select.append(option);
+  }
+  if (!nodes.length) select.append(el("option", { value: "", text: "No active nodes", disabled: true }));
+  select.disabled = $("#grant-form input[name=all_nodes]").checked;
+}
+
+async function loadOpencodeSessions() {
+  if (state.opencodeLoading) return;
+  state.opencodeLoading = true;
+  state.opencodeError = "";
+  renderSessionOptions();
+  try {
+    const result = await api("/api/opencode/sessions");
+    state.opencodeSessions = result.sessions || [];
+  } catch (error) {
+    state.opencodeSessions = [];
+    state.opencodeError = error.message;
+  } finally {
+    state.opencodeLoading = false;
+    renderSessionOptions();
+    renderNodeOptions();
+  }
+}
+
 function renderSessions() {
+  renderSessionOptions();
+  renderNodeOptions();
+  if (state.opencodeSessions === null && !state.opencodeLoading) loadOpencodeSessions();
   const sessions = state.data.sessions || [];
   $("#default-form select[name=mode]").value = state.data.access.default;
   const wrap = $("#sessions-list");
@@ -324,6 +402,7 @@ function wire() {
     const button = event.target.closest("button[data-tab]");
     if (!button) return;
     state.tab = button.dataset.tab;
+    if (state.tab === "sessions") state.opencodeSessions = null;
     render();
   });
 
@@ -349,14 +428,38 @@ function wire() {
   $("#grant-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    const manual = form.session_id.value === "__manual__" || !form.session_id.value;
+    const sessionId = manual ? form.session_manual.value.trim() : form.session_id.value;
+    if (!sessionId) {
+      message("Choose an OpenCode session or enter a session id.", true);
+      return;
+    }
+    const nodes = form.all_nodes.checked
+      ? []
+      : [...form.nodes.selectedOptions].map((option) => option.value);
+    if (!form.all_nodes.checked && !nodes.length) {
+      message("Select at least one node, or choose All nodes.", true);
+      return;
+    }
     run("session.grant", {
-      session_id: form.session_id.value.trim(),
-      nodes: form.nodes.value.split(",").map((name) => name.trim()).filter(Boolean),
+      session_id: sessionId,
+      nodes,
       all_nodes: form.all_nodes.checked,
       ttl_seconds: Number(form.ttl_seconds.value) || 0,
     });
     form.reset();
+    form.session_manual.value = "";
+    renderSessionOptions();
+    renderNodeOptions();
   });
+
+  $("#session-select").addEventListener("change", (event) => {
+    const manual = event.currentTarget.value === "__manual__";
+    $("#session-manual-field").hidden = !manual;
+    if (manual) $("#session-manual").focus();
+  });
+
+  $("#grant-form input[name=all_nodes]").addEventListener("change", renderNodeOptions);
 
   $("#default-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -421,6 +524,8 @@ function wire() {
   $("#login-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     state.token = event.currentTarget.token.value.trim();
+    state.opencodeSessions = null;
+    state.opencodeError = "";
     sessionStorage.setItem("tethergate-token", state.token);
     try {
       await refresh();
@@ -436,6 +541,8 @@ function wire() {
     state.token = "";
     sessionStorage.removeItem("tethergate-token");
     state.data = null;
+    state.opencodeSessions = null;
+    state.opencodeError = "";
     showLogin();
   });
 }

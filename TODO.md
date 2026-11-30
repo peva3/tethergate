@@ -238,7 +238,8 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   and `git diff --check` clean.
 - Deployed 0.4.0 to the live container. `/healthz` reports six active nodes online;
   the web Overview reports `auto_update.state=waiting`, preflight `ok`, target
-  `0.4.0:2340cc5a5b7bab86`, and six pending nodes with a six-hour eligible delay.
+  `0.4.0:f9c6050e47a048e4`, and five pending nodes with a six-hour eligible delay
+  after `node-c` was manually updated to 0.4.0.
 - Agents now report `agent_bundle` from a marker written by the update installer, so
   a same-version code change still triggers a rollout. Existing agents without the
   marker are updated when their version changes, then report the marker thereafter.
@@ -495,3 +496,36 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Open decisions: exact timer time/day, whether to use the existing encrypted
   archive or a separate small JSON export, and whether to support restore from
   the web UI. Recommend the encrypted archive plus a documented CLI restore.
+
+## Web UI Session Picker — 2026-11-30
+
+- The web UI Sessions tab now loads OpenCode sessions from the local OpenCode API
+  (`TETHER_OPENCODE_URL`, default `http://127.0.0.1:4096`) via authenticated HTTP
+  Basic `TETHER_OPENCODE_USERNAME` / `TETHER_OPENCODE_PASSWORD`.
+- `GET /api/opencode/sessions` is protected by the Tethergate web token and returns
+  only `id`, `title`, `agent`, `parentID`, `directory`, and `updated`; the OpenCode
+  password never reaches the browser.
+- The grant form uses a session drop-down with a manual-id fallback and a live
+  multi-select of active nodes; All nodes still disables the node picker.
+- Live verification: the endpoint returned **200 sessions** with valid ids, and the
+  running container includes the three `TETHER_OPENCODE_*` environment keys.
+- Tests: `tests/test_web.py` **7/7**; Node plugin **58/58**; ruff, compileall, and
+  JavaScript syntax checks clean.
+
+## Web UI Session Picker — 2026-11-30
+
+- The Sessions page grant form now loads OpenCode sessions from the local API and
+  presents them as a dropdown; manual session-id entry remains available as a fallback.
+- Active nodes are shown in a live multi-select list. The All nodes checkbox disables
+  the node picker and grants the full active set.
+- Added authenticated `GET /api/opencode/sessions`; the server calls OpenCode with
+  HTTP Basic auth, maps only id/title/agent/parent/directory/updated, and never sends
+  the OpenCode password to the browser.
+- Config: `TETHER_OPENCODE_URL`, `TETHER_OPENCODE_USERNAME`, and
+  `TETHER_OPENCODE_PASSWORD`. If the password is absent, the picker reports a clear
+  error and the manual session field remains usable.
+- Live verification: the recreated 0.4.0 container has the OpenCode env keys (names
+  checked only), the web UI is healthy on `100.64.0.10:8789`, and the authenticated
+  proxy returned 200 with 200 sessions.
+- Verification: **254 Python tests**, **58/58 Node tests**, ruff/compileall/JS syntax
+  and `git diff --check` clean.

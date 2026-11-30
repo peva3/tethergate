@@ -92,12 +92,24 @@
       </div>
       <div class="box">
         <h2>Grant access</h2>
-        <form id="grant-form" class="row wrap">
-          <input name="session_id" placeholder="ses_…" autocomplete="off" required>
-          <input name="nodes" placeholder="node1,node2" autocomplete="off">
-          <label class="check"><input name="all_nodes" type="checkbox"> All nodes</label>
-          <input name="ttl_seconds" type="number" min="0" value="0" aria-label="TTL seconds">
-          <button type="submit">Grant</button>
+        <form id="grant-form" class="grant-form">
+          <label class="field">OpenCode session
+            <select name="session_id" id="session-select" aria-label="OpenCode session" required>
+              <option value="">Loading sessions…</option>
+            </select>
+          </label>
+          <label class="field" id="session-manual-field" hidden>Manual session id
+            <input name="session_manual" id="session-manual" placeholder="ses_…" autocomplete="off">
+          </label>
+          <label class="field">Nodes
+            <select name="nodes" id="node-select" multiple size="6" aria-label="Nodes"></select>
+          </label>
+          <div class="row wrap grant-options">
+            <label class="check"><input name="all_nodes" type="checkbox"> All nodes</label>
+            <input name="ttl_seconds" type="number" min="0" value="0" aria-label="TTL seconds">
+            <button type="submit">Grant</button>
+          </div>
+          <p id="session-hint" class="muted"></p>
         </form>
       </div>
       <div id="sessions-list" class="table-wrap"></div>

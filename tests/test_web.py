@@ -308,6 +308,57 @@ def test_web_http_reads_and_actions(tmp_path):
         server.stop()
 
 
+def test_opencode_session_proxy_requires_auth_and_returns_options(tmp_path):
+    calls = []
+
+    def opencode(limit):
+        calls.append(limit)
+        return [{"id": "ses_one", "title": "One"}]
+
+    server = WebUiServer(
+        "127.0.0.1",
+        0,
+        "secret",
+        tmp_path / "control.sock",
+        control=_fake_control,
+        opencode=opencode,
+    )
+    server.start()
+    try:
+        status, _, body = _response(server.port, "/api/opencode/sessions")
+        assert status == 401
+        assert "authentication" in _body(body)["error"]
+
+        status, _, body = _response(
+            server.port, "/api/opencode/sessions", token="secret"
+        )
+        assert status == 200
+        assert _body(body) == {"sessions": [{"id": "ses_one", "title": "One"}]}
+        assert calls == [200]
+    finally:
+        server.stop()
+
+
+def test_opencode_session_proxy_reports_missing_password(tmp_path):
+    server = WebUiServer(
+        "127.0.0.1",
+        0,
+        "secret",
+        tmp_path / "control.sock",
+        control=_fake_control,
+        opencode_password=None,
+    )
+    server.start()
+    try:
+        status, _, body = _response(
+            server.port, "/api/opencode/sessions", token="secret"
+        )
+        assert status == 502
+        assert "password" in _body(body)["error"]
+    finally:
+        server.stop()
+
+
 def test_web_http_auth_guard(tmp_path):
     server = WebUiServer(
         "127.0.0.1",

@@ -81,6 +81,12 @@ button.ghost { background: transparent; color: var(--muted); }
 button.danger { background: #381b1f; border-color: #5c2b32; color: var(--danger); }
 button.danger:hover { border-color: var(--danger); }
 .check { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.grant-form { display: grid; gap: 12px; max-width: 720px; }
+.field { display: grid; gap: 5px; color: var(--muted); font-size: 12px; }
+.field select, .field input { width: 100%; }
+select[multiple] { min-height: 128px; }
+.grant-options { margin-top: 2px; }
+#session-hint { margin: 0; min-height: 1.2em; }
 
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 14px; margin: 0; }
 .facts dt { color: var(--muted); }

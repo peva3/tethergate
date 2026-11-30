@@ -8,15 +8,18 @@ is set, and a non-loopback bind requires an explicit bearer token.
 
 from __future__ import annotations
 
+import base64
 import hmac
 import json
 import logging
 import threading
+import urllib.error
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from . import __version__
 from .client import ControlError, control_data
@@ -50,10 +53,15 @@ class WebUiServer:
         socket_path: Path,
         capability: str | None = None,
         control: Callable[..., Any] | None = None,
+        opencode_url: str = "http://127.0.0.1:4096",
+        opencode_username: str = "opencode",
+        opencode_password: str | None = None,
+        opencode: Callable[[int], list[dict[str, Any]]] | None = None,
     ) -> None:
         try:
             self.bind = validate_bind(bind)
             self.port = validate_port(port, allow_zero=True)
+            self.opencode_url = _opencode_url(opencode_url)
         except (AddressPolicyError, ValueError) as exc:
             raise WebUiError(str(exc)) from exc
         self.token = token or None
@@ -62,6 +70,9 @@ class WebUiServer:
         self.socket_path = Path(socket_path)
         self.capability = capability or None
         self._control = control or self._control_socket
+        self.opencode_username = opencode_username.strip()
+        self.opencode_password = opencode_password or None
+        self._opencode = opencode
         self.httpd = _ThreadingWebServer((self.bind, self.port), _WebHandler, self)
         self.port = int(self.httpd.server_address[1])
         self._thread: threading.Thread | None = None
@@ -114,6 +125,45 @@ class WebUiServer:
             "chain": self.control("audit.verify"),
             "auto_update": self.control("auto_update.status"),
         }
+
+    def opencode_sessions(self, limit: int = 200) -> list[dict[str, Any]]:
+        if self._opencode is not None:
+            return self._opencode(limit)
+        if not self.opencode_password:
+            raise WebUiError("OpenCode password is not configured")
+        query = urlencode({"limit": max(1, min(limit, 500)), "order": "desc"})
+        request = urllib.request.Request(
+            f"{self.opencode_url}/api/session?{query}",
+            headers={"Accept": "application/json"},
+        )
+        credentials = base64.b64encode(
+            f"{self.opencode_username}:{self.opencode_password}".encode()
+        ).decode()
+        request.add_header("Authorization", f"Basic {credentials}")
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                body = response.read(2 * 1024 * 1024)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise WebUiError("OpenCode rejected the configured credentials") from exc
+            raise WebUiError(f"OpenCode session request failed ({exc.code})") from exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise WebUiError("OpenCode is not reachable") from exc
+        try:
+            payload = json.loads(body)
+        except ValueError as exc:
+            raise WebUiError("OpenCode returned an invalid response") from exc
+        rows = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise WebUiError("OpenCode returned an invalid session list")
+        sessions: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            session = _session_row(row)
+            if session:
+                sessions.append(session)
+        return sessions
 
     def authorized(self, header: str | None) -> bool:
         if self.token is None:
@@ -223,6 +273,19 @@ class _WebHandler(BaseHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001 - map daemon failures to HTTP
                 LOG.warning("web overview failed: %s", exc)
                 self._json(HTTPStatus.BAD_GATEWAY, {"error": "control request failed"})
+            return
+        if path == "/api/opencode/sessions":
+            if not self._authorized():
+                return
+            try:
+                sessions = self.app.opencode_sessions()
+            except WebUiError as exc:
+                self._json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001 - map proxy failures to HTTP
+                LOG.warning("web opencode session lookup failed: %s", exc)
+                self._json(HTTPStatus.BAD_GATEWAY, {"error": "OpenCode request failed"})
+            else:
+                self._json(HTTPStatus.OK, {"sessions": sessions})
             return
         if path in ASSETS:
             self._asset(path)
@@ -342,6 +405,33 @@ class _WebHandler(BaseHTTPRequestHandler):
                 raise ValueError("auto_update.run requires confirm: true")
             return self.app.control("auto_update.run", confirm=True)
         raise ValueError(f"unknown action {action!r}")
+
+
+def _opencode_url(value: str) -> str:
+    value = value.strip().rstrip("/")
+    parts = urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("OpenCode URL must be an http(s) URL")
+    if parts.username or parts.password:
+        raise ValueError("OpenCode URL must not contain credentials")
+    return value
+
+
+def _session_row(row: dict[str, Any]) -> dict[str, Any]:
+    session_id = row.get("id")
+    if not isinstance(session_id, str) or not session_id:
+        return {}
+    location = row.get("location") if isinstance(row.get("location"), dict) else {}
+    timing = row.get("time") if isinstance(row.get("time"), dict) else {}
+    title = row.get("title")
+    return {
+        "id": session_id,
+        "title": str(title)[:240] if title else "(untitled)",
+        "agent": str(row.get("agent", "")),
+        "parentID": str(row.get("parentID", "")) if row.get("parentID") else "",
+        "directory": str(location.get("directory", "")),
+        "updated": timing.get("updated") or timing.get("created"),
+    }
 
 
 def _text(value: Any, name: str, *, required: bool) -> str:

@@ -105,6 +105,9 @@ class ServerConfig:
     auto_update: bool = True
     auto_update_delay_seconds: int = 6 * 3600
     auto_update_stagger_seconds: int = 60
+    opencode_url: str = "http://127.0.0.1:4096"
+    opencode_username: str = "opencode"
+    opencode_password: str | None = None
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -204,6 +207,17 @@ class ServerConfig:
             auto_update=auto_update,
             auto_update_delay_seconds=max(0, min(auto_delay, 30 * 86400)),
             auto_update_stagger_seconds=max(0, min(auto_stagger, 3600)),
+            opencode_url=(
+                os.environ.get("TETHER_OPENCODE_URL", "http://127.0.0.1:4096").strip()
+                or "http://127.0.0.1:4096"
+            ),
+            opencode_username=(
+                os.environ.get("TETHER_OPENCODE_USERNAME", "opencode").strip()
+                or "opencode"
+            ),
+            opencode_password=(
+                os.environ.get("TETHER_OPENCODE_PASSWORD", "").strip() or None
+            ),
         )
 
 
@@ -942,6 +956,9 @@ class TethergateServer:
                         self.config.web_token,
                         self.config.socket_path,
                         self.config.control_capability,
+                        opencode_url=self.config.opencode_url,
+                        opencode_username=self.config.opencode_username,
+                        opencode_password=self.config.opencode_password,
                     )
                 except (WebUiError, OSError) as exc:
                     raise ServerError(f"cannot start web UI: {exc}") from exc

@@ -237,6 +237,11 @@ server-side; the browser never receives the control capability.
 TETHER_WEB_BIND=127.0.0.1   # or a LAN/Tailscale address
 TETHER_WEB_PORT=8789        # 0 disables
 TETHER_WEB_TOKEN=<long-random-token>  # required when binding off loopback
+
+# Optional: populate the session picker from the local OpenCode server
+TETHER_OPENCODE_URL=http://127.0.0.1:4096
+TETHER_OPENCODE_USERNAME=opencode
+TETHER_OPENCODE_PASSWORD=<opencode-server-password>
 ```
 
 Open `http://<host>:8789/` and paste the token. Overview, nodes, fleet installers,
@@ -245,6 +250,11 @@ is currently connected from, which is its Tailscale IP when using Tailscale. Nod
 and fleet installers can be revoked or permanently deleted from the UI; permanent
 deletion requires confirmation. A non-loopback bind is refused without a token.
 Prefer a Tailscale address or an SSH tunnel; do not expose it publicly.
+
+On the Sessions tab, the grant form loads OpenCode sessions from the local API and
+shows the active nodes as a multi-select list. The OpenCode password stays in the
+server process; the browser only receives session ids and titles through the
+authenticated Tethergate web token.
 
 ## MCP tools
 
