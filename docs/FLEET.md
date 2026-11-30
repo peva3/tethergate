@@ -77,9 +77,10 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.4.0 \
+  --entrypoint tethergate tethergate:0.4.1 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
+set -a; . ./.env; set +a
 curl -k https://$TETHER_BIND:8787/healthz
 docker exec tethergate tethergate node list
 ```
@@ -99,6 +100,7 @@ cp .env.example .env
 chmod 600 .env
 docker compose up -d --build
 docker compose ps
+set -a; . ./.env; set +a
 curl -k https://$TETHER_BIND:8787/healthz
 ```
 

@@ -6,6 +6,7 @@ import {
   assertNoAdminShell,
   commandFromInput,
 } from "./guard.js"
+import { withRpcErrors } from "./rpc.js"
 
 const execFileAsync = promisify(execFile)
 export const DEFAULT_COMMAND = ["docker", "exec", "-i", "tethergate", "tethergate"]
@@ -323,7 +324,7 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
     }),
   )
 
-  const registration = await ctx.rpc.register(rpcDefinition, {
+  const registration = await ctx.rpc.register(rpcDefinition, withRpcErrors({
     snapshot: async (input) => service.snapshot(validSession(input.sessionID)),
     grantAll: async (input) => {
       validSession(input.sessionID)
@@ -566,7 +567,7 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       )
       return service.setDefault(input.mode, Boolean(input.confirm))
     },
-  })
+  }))
   const rpc = ctx.rpc(rpcDefinition)
 
   // This command runs in the server plugin, not through the model. It is

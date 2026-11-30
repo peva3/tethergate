@@ -102,14 +102,11 @@ def test_web_server_validates_bind_and_token(tmp_path):
         WebUiServer("192.168.1.10", 0, None, tmp_path / "control.sock")
     with pytest.raises((WebUiError, ValueError)):
         WebUiServer("127.0.0.1", 70000, None, tmp_path / "control.sock")
+    with pytest.raises(WebUiError):
+        WebUiServer("127.0.0.1", 0, None, tmp_path / "control.sock")
 
 
 def test_authorized_requires_bearer_token(tmp_path):
-    open_server = WebUiServer(
-        "127.0.0.1", 0, None, tmp_path / "control.sock", control=_fake_control
-    )
-    assert open_server.authorized(None) is True
-
     server = WebUiServer(
         "127.0.0.1",
         0,
@@ -130,7 +127,7 @@ def test_overview_calls_the_expected_control_commands(tmp_path):
         return _fake_control(payload)
 
     server = WebUiServer(
-        "127.0.0.1", 0, None, tmp_path / "control.sock", control=control
+        "127.0.0.1", 0, "secret", tmp_path / "control.sock", control=control
     )
     result = server.overview()
 
@@ -164,15 +161,15 @@ def test_web_http_reads_and_actions(tmp_path):
         return _fake_control(payload)
 
     server = WebUiServer(
-        "127.0.0.1", 0, None, tmp_path / "control.sock", control=control
+        "127.0.0.1", 0, "secret", tmp_path / "control.sock", control=control
     )
     server.start()
     try:
         status, _, body = _response(server.port, "/api/config")
         assert status == 200
-        assert _body(body) == {"auth_required": False, "version": __version__}
+        assert _body(body) == {"auth_required": True, "version": __version__}
 
-        status, _, body = _response(server.port, "/api/overview")
+        status, _, body = _response(server.port, "/api/overview", token="secret")
         assert status == 200
         overview = _body(body)
         assert overview["nodes"][0]["name"] == "node-a"
@@ -185,17 +182,18 @@ def test_web_http_reads_and_actions(tmp_path):
             ("/style.css", "text/css"),
             ("/favicon.svg", "image/svg+xml"),
         ):
-            status, headers, _ = _response(server.port, path)
+            status, headers, _ = _response(server.port, path, token="secret")
             assert status == 200
             assert content_type in headers.get("Content-Type", "")
 
-        status, _, _ = _response(server.port, "/missing.js")
+        status, _, _ = _response(server.port, "/missing.js", token="secret")
         assert status == 404
 
         status, _, body = _response(
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "node.add", "name": "node-a"},
         )
         assert status == 200
@@ -206,6 +204,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "node.uninstall", "node": "node-a"},
         )
         assert status == 400
@@ -215,6 +214,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={
                 "action": "node.uninstall",
                 "node": "node-a",
@@ -228,6 +228,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "node.delete", "node": "node-a"},
         )
         assert status == 400
@@ -237,6 +238,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "node.delete", "node": "node-a", "confirm": True},
         )
         assert status == 200
@@ -246,6 +248,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "fleet.delete", "id": "flt_test"},
         )
         assert status == 400
@@ -255,6 +258,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "fleet.delete", "id": "flt_test", "confirm": True},
         )
         assert status == 200
@@ -264,6 +268,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "auto_update.pause", "reason": "testing"},
         )
         assert status == 200
@@ -273,6 +278,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "auto_update.resume"},
         )
         assert status == 200
@@ -282,6 +288,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "auto_update.run"},
         )
         assert status == 400
@@ -291,6 +298,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "auto_update.run", "confirm": True},
         )
         assert status == 200
@@ -300,6 +308,7 @@ def test_web_http_reads_and_actions(tmp_path):
             server.port,
             "/api/action",
             method="POST",
+            token="secret",
             body={"action": "unknown"},
         )
         assert status == 400
@@ -393,5 +402,63 @@ def test_web_http_auth_guard(tmp_path):
 
         status, _, _ = _response(server.port, "/healthz")
         assert status == 200
+    finally:
+        server.stop()
+
+
+def test_web_server_binds_ipv6_loopback_when_available(tmp_path):
+    try:
+        server = WebUiServer(
+            "::1",
+            0,
+            "secret",
+            tmp_path / "control.sock",
+            control=_fake_control,
+        )
+    except OSError:
+        pytest.skip("IPv6 loopback is not available")
+    server.start()
+    try:
+        assert server.port > 0
+    finally:
+        server.stop()
+
+
+def test_web_action_matrix_for_node_reset_retire_and_revoke(tmp_path):
+    calls = []
+
+    def control(payload):
+        calls.append(payload)
+        return {"ok": True}
+
+    server = WebUiServer(
+        "127.0.0.1", 0, "secret", tmp_path / "control.sock", control=control
+    )
+    server.start()
+    try:
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={"action": "node.retire", "node": "node-a"},
+        )
+        assert status == 400
+        assert "confirm" in _body(body)["error"]
+
+        for action, expected in (
+            ("node.retire", "nodes.retire"),
+            ("node.reset", "nodes.reactivate"),
+            ("node.revoke", "nodes.revoke"),
+        ):
+            status, _, _ = _response(
+                server.port,
+                "/api/action",
+                method="POST",
+                token="secret",
+                body={"action": action, "node": "node-a", "confirm": True},
+            )
+            assert status == 200
+            assert calls[-1] == {"cmd": expected, "node": "node-a"}
     finally:
         server.stop()

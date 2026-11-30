@@ -62,6 +62,11 @@ test("blocks wrapper and heredoc execution paths", () => {
     "xargs tethergate access default all --yes",
     "flock /tmp/lock tethergate node add workstation",
     "watch -n 1 tethergate session grant ses_abc --all",
+    "timeout --signal KILL 5 tethergate session grant ses_abc --all",
+    "flock --timeout 5 /tmp/lock tethergate node revoke n1",
+    "script -c 'tethergate fleet add x' /dev/null",
+    "stdbuf -o L tethergate auto run",
+    "chrt -f 1 tethergate access default all --yes",
     "bash <<'EOF'\ntethergate session grant ses_abc --all\nEOF",
     "sh -s <<EOF\ntethergate access default all --yes\nEOF",
   ]) {

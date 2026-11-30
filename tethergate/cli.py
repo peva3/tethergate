@@ -211,6 +211,12 @@ def _cmd_node_uninstall(args: argparse.Namespace) -> int:
         socket_path=args.socket,
         timeout=30,
     )
+    if not data.get("ok"):
+        print(
+            f"uninstall failed on {data.get('node')}: {data.get('error', 'unknown error')}",
+            file=sys.stderr,
+        )
+        return 1
     print(f"Uninstalled the agent on {data.get('node')}.")
     return 0
 

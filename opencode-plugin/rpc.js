@@ -8,6 +8,7 @@ const nodeSchema = {
     online: { type: "boolean" },
     status: { type: "string" },
     quarantine_reason: { type: "string" },
+    connected_ip: { type: "string" },
     cert_days_left: { type: ["integer", "null"] },
   },
   required: ["id", "name", "online", "status"],
@@ -42,6 +43,15 @@ const sessionInput = {
   additionalProperties: false,
 }
 
+const rpcFailure = {
+  type: "object",
+  properties: { message: { type: "string" } },
+  required: ["message"],
+  additionalProperties: false,
+}
+
+const rpcErrors = { failed: rpcFailure, denied: rpcFailure }
+
 const nodeChangeInput = {
   type: "object",
   properties: {
@@ -52,9 +62,7 @@ const nodeChangeInput = {
   additionalProperties: false,
 }
 
-export const Tethergate = Rpc.define({
-  id: "tethergate",
-  methods: {
+const methods = {
     snapshot: {
       input: sessionInput,
       output: snapshotSchema,
@@ -346,6 +354,46 @@ export const Tethergate = Rpc.define({
         additionalProperties: false,
       },
     },
-  },
+}
+
+for (const method of Object.values(methods)) {
+  method.errors = rpcErrors
+}
+
+export function formatRpcError(error) {
+  if (error && typeof error === "object") {
+    const tag = String(error._tag || error.name || "")
+    if (tag.includes("Declined") || tag.includes("Blocked")) {
+      return "permission declined; no changes were made"
+    }
+    if (typeof error.message === "string" && error.message) return error.message
+    if (error.data && typeof error.data.message === "string") return error.data.message
+  }
+  return String(error || "operation failed")
+}
+
+export function withRpcErrors(handlers) {
+  return Object.fromEntries(
+    Object.entries(handlers).map(([name, handler]) => [
+      name,
+      async (input, context) => {
+        try {
+          return await handler(input)
+        } catch (error) {
+          const message = formatRpcError(error)
+          const type = message.startsWith("permission declined") ? "denied" : "failed"
+          if (context && typeof context.error === "function") {
+            return context.error(type, message, { message })
+          }
+          throw error
+        }
+      },
+    ]),
+  )
+}
+
+export const Tethergate = Rpc.define({
+  id: "tethergate",
+  methods,
   events: {},
 })

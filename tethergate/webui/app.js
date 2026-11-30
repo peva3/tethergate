@@ -195,16 +195,22 @@ function nodeActions(node) {
     "data-node": node.name,
   });
   if (node.status === "retired") return [remove];
-  if (node.status === "revoked" || node.status === "quarantined") {
+  if (node.status === "revoked") {
+    return [
+      el("button", { class: "small", text: "Retire", "data-action": "node.retire", "data-node": node.name }),
+      remove,
+    ];
+  }
+  if (node.status === "quarantined") {
     return [
       el("button", { class: "small", text: "Reset", "data-action": "node.reset", "data-node": node.name }),
+      el("button", { class: "small", text: "Retire", "data-action": "node.retire", "data-node": node.name }),
       remove,
     ];
   }
   return [
     el("button", { class: "small", text: "Rename", "data-action": "node.rename", "data-node": node.name }),
-    el("button", { class: "small", text: "Revoke", "data-action": "node.revoke", "data-node": node.name }),
-    el("button", { class: "small", text: "Retire", "data-action": "node.retire", "data-node": node.name }),
+    el("button", { class: "small danger", text: "Revoke", "data-action": "node.revoke", "data-node": node.name }),
     el("button", { class: "small", text: "Update", "data-action": "node.update", "data-node": node.name }),
     el("button", { class: "small", text: "Rollback", "data-action": "node.rollback", "data-node": node.name }),
     el("button", { class: "small danger", text: "Uninstall", "data-action": "node.uninstall", "data-node": node.name }),
@@ -390,6 +396,9 @@ async function run(action, payload, confirmation) {
       body: JSON.stringify({ action, ...payload }),
     });
     if (result.data && result.data.command) showCommand(result.data.command);
+    if (result.data && result.data.ok === false) {
+      throw new Error(result.data.error || "operation failed");
+    }
     message("Done");
     await refresh();
   } catch (error) {
@@ -481,7 +490,11 @@ function wire() {
       return;
     }
     if (action === "node.retire") {
-      run(action, { node }, `Retire ${node}? This is irreversible and frees its name.`);
+      run(action, { node, confirm: true }, `Retire ${node}? This is irreversible and frees its name.`);
+      return;
+    }
+    if (action === "node.revoke") {
+      run(action, { node }, `Revoke ${node}? Its agent is disconnected and must be re-enrolled.`);
       return;
     }
     if (action === "node.uninstall") {

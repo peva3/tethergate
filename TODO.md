@@ -566,3 +566,29 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   none of the audited identifiers.
 - Final verification: **238 non-integration Python tests**, **16 integration tests**,
   **58/58 Node plugin tests**, ruff, compileall, shell syntax, and `git diff --check`.
+
+## Hardening Release 0.4.1 — 2026-11-30
+
+- Multi-agent security, logic, and regression sweep completed. Fixed deterministic
+  agent bundle gzip output, failed-canary resume, all-offline rollout completion,
+  pause persistence, certificate restore fallback, installer bundle marker, and
+  transactional node mutations.
+- Added per-row audit HMACs plus keyed head/count/anchor state, migration from schema
+  v4, and tamper/truncation tests; upgraded `cryptography` from 46.0.3 to 50.0.2.
+- Hardened the command policy and tripwire against package-manager option bypasses,
+  archive source deletion, attached extraction destinations, awk/gawk/mawk command
+  execution, debugger launchers, privilege persistence, sysctl/nft config injection,
+  and regex kill patterns.
+- Web UI: IPv6 binds, mandatory token when enabled, retire/reset action matrix,
+  revoke confirmation, visible failed update/uninstall results, and `connected_ip`.
+- Plugin: declared RPC errors surface real messages and permission declines, TUI
+  slash arguments execute, and `connected_ip` reaches the status output.
+- Admin-role control reads now require the control capability; the MCP role remains
+  allowlisted and capability-free.
+- Verification: **293 Python tests** (core plus integration) pass, **62/62 Node
+  plugin tests** pass, ruff/compileall/shell syntax/JS checks clean.
+- Live container rebuilt as `tethergate:0.4.1`; `/healthz` reports version 0.4.1,
+  six active nodes, three online, zero certificates expiring in 30 days.
+- Live audit chain valid with **422 entries** after schema v5 migration; all rows
+  carry HMACs. Auto-update target is stable at `0.4.1:ad84fcd812343e5e`, waiting
+  for the six-hour delay with `aptai2` pending.

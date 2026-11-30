@@ -32,7 +32,7 @@ body:
     attributes:
       label: Tethergate version
       description: Output of `tethergate --version` or the Docker image tag.
-      placeholder: "0.4.0"
+      placeholder: "0.4.1"
     validations:
       required: true
   - type: dropdown

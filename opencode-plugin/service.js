@@ -1,6 +1,15 @@
 const SESSION_RE = /^ses_[A-Za-z0-9_-]{4,128}$/
 const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
+export function describeSnapshot(snapshot) {
+  const scope = snapshot.grantAll
+    ? "all nodes"
+    : snapshot.grantNodes.length
+      ? snapshot.grantNodes.join(", ")
+      : "no nodes"
+  return `tethergate: this session has ${scope}; default for new sessions: ${snapshot.defaultAccess}`
+}
+
 export class TethergateService {
   /**
    * @param {(args: string[]) => Promise<string>} run
@@ -241,11 +250,6 @@ export class TethergateService {
   }
 
   describe(snapshot) {
-    const scope = snapshot.grantAll
-      ? "all nodes"
-      : snapshot.grantNodes.length
-        ? snapshot.grantNodes.join(", ")
-        : "no nodes"
-    return `tethergate: this session has ${scope}; default for new sessions: ${snapshot.defaultAccess}`
+    return describeSnapshot(snapshot)
   }
 }

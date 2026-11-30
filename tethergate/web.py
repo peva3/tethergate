@@ -12,6 +12,7 @@ import base64
 import hmac
 import json
 import logging
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -65,8 +66,8 @@ class WebUiServer:
         except (AddressPolicyError, ValueError) as exc:
             raise WebUiError(str(exc)) from exc
         self.token = token or None
-        if self.token is None and self.bind not in ("127.0.0.1", "::1"):
-            raise WebUiError("a web token is required when the web UI binds off loopback")
+        if self.token is None:
+            raise WebUiError("a web token is required when the web UI is enabled")
         self.socket_path = Path(socket_path)
         self.capability = capability or None
         self._control = control or self._control_socket
@@ -180,6 +181,7 @@ class _ThreadingWebServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], app: WebUiServer):
         self.app = app
+        self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         super().__init__(address, handler)
 
 

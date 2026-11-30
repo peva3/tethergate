@@ -502,6 +502,8 @@ def test_control_capability_blocks_unapproved_mutations(tmp_path, monkeypatch):
     try:
         monkeypatch.delenv("TETHER_CONTROL_CAPABILITY", raising=False)
         with pytest.raises(ControlError):
+            control_data({"cmd": "nodes.list"}, socket_path=config.socket_path)
+        with pytest.raises(ControlError):
             control_data(
                 {"cmd": "sessions.grant", "session_id": "ses_capability1", "all_nodes": True},
                 socket_path=config.socket_path,

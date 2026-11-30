@@ -165,9 +165,9 @@ class ServerConfig:
         web_token = os.environ.get("TETHER_WEB_TOKEN", "").strip() or None
         if web_port and web_port in (http_port, control_port):
             raise ServerError("web UI port must differ from HTTPS and control ports")
-        if web_port and web_bind not in ("127.0.0.1", "::1") and not web_token:
+        if web_port and not web_token:
             raise ServerError(
-                "TETHER_WEB_TOKEN is required when TETHER_WEB_BIND is not loopback"
+                "TETHER_WEB_TOKEN is required when the web UI is enabled"
             )
         auto_raw = os.environ.get("TETHER_AUTO_UPDATE", "on").strip().lower()
         if auto_raw in ("1", "true", "yes", "on"):
@@ -2369,6 +2369,8 @@ class TethergateServer:
                 )
             if command == "exec" and str(message.get("actor", "mcp")) != "mcp":
                 raise StoreError("the MCP socket cannot run CLI-origin commands")
+        else:
+            self._require_control_capability(message)
         if command == "ping":
             return {"ok": True, "data": {"pong": True}}
         if command == "status":

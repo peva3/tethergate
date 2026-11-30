@@ -19,7 +19,9 @@ build/
 
 # Node
 node_modules/
+node_modules
 opencode-plugin/node_modules/
+opencode-plugin/node_modules
 npm-debug.log*
 
 # Runtime state and local data

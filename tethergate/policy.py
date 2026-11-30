@@ -77,10 +77,12 @@ PROTECTED_TREES = (
     "/run",
 )
 
-# Tripwire mode: execution engines (shells, interpreters, git, Docker, remote
-# shells, build tools) are allowed. The local tripwire scans for destructive
-# payloads inside them and quarantines the node instead. Only direct disk,
-# boot, firmware, kernel, and protected-tree operations remain hard-denied.
+# Tripwire mode: shells, interpreters, git, and remote shells are allowed, with
+# the local tripwire scanning their payloads. Container runtimes, build
+# toolchains, package managers, and privilege/namespace wrappers are hard-denied
+# as direct executables but may appear inside an allowed shell or interpreter.
+# Direct disk, boot, firmware, kernel, and protected-tree operations also remain
+# hard-denied.
 DENY_EXECUTABLES = frozenset(
     {
         "mkfs",
@@ -208,6 +210,20 @@ DENY_EXECUTABLES = frozenset(
         "halt",
         "shutdown",
         "setcap",
+        # debuggers/tracers can launch arbitrary child processes
+        "gdb",
+        "gdbserver",
+        "lldb",
+        "strace",
+        "ltrace",
+        "perf",
+        "valgrind",
+        "rr",
+        "catchsegv",
+        "systemd-tmpfiles",
+        "systemd-sysusers",
+        "iptables-restore",
+        "ip6tables-restore",
     }
 )
 
@@ -713,6 +729,11 @@ def _handle_tar(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     for value in argv[1:]:
+        if value == "--remove-files":
+            return _deny(
+                "archive-remove",
+                "blocked: tar --remove-files deletes its source tree",
+            )
         if value == "--to-command" or value.startswith("--to-command="):
             return _deny("archive-exec", "blocked: tar --to-command")
         if value in ("-P", "--absolute-names"):
@@ -796,17 +817,66 @@ def _handle_kill(
     return None
 
 
+_PRIVILEGED_GROUPS = {"root", "sudo", "wheel", "adm", "admin", "docker", "lxd"}
+
+
+def _group_option_value(raw: list[str]) -> str | None:
+    for index, value in enumerate(raw):
+        if value in ("-G", "--groups"):
+            return raw[index + 1] if index + 1 < len(raw) else None
+        if value.startswith("--groups="):
+            return value.split("=", 1)[1]
+        if value.startswith("-") and not value.startswith("--") and "G" in value[1:]:
+            attached = value[value.index("G", 1) + 1 :]
+            if attached:
+                return attached
+            return raw[index + 1] if index + 1 < len(raw) else None
+    return None
+
+
 def _handle_user(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     name = _basename(argv[0])
     values = _operands(argv)
+    if name == "chpasswd":
+        return _deny(
+            "access-preservation",
+            "blocked: chpasswd changes account passwords",
+        )
     if name == "passwd":
         if any(value in ("root", "0") for value in values):
             return _deny("access-preservation", "blocked: changing the root password")
     if name in {"userdel", "groupdel", "usermod", "chage"}:
         if any(value in ("root", "0") for value in values):
             return _deny("access-preservation", f"blocked: {name} on root")
+    if name in {"useradd", "usermod", "adduser", "gpasswd"}:
+        raw = argv[1:]
+        groups = _group_option_value(raw)
+        if groups:
+            for group in groups.split(","):
+                if group.strip().lower() in _PRIVILEGED_GROUPS:
+                    return _deny(
+                        "access-preservation",
+                        f"blocked: adding a user to privileged group {group.strip()}",
+                    )
+        if name in {"adduser", "gpasswd"} and any(
+            value.strip().lower() in _PRIVILEGED_GROUPS for value in values
+        ):
+            return _deny(
+                "access-preservation",
+                "blocked: adding a user to a privileged group",
+            )
+        if name in {"useradd", "usermod", "adduser"} and any(
+            value in ("-p", "--password")
+            or value.startswith("--password=")
+            or (value.startswith("-p") and len(value) > 2)
+            for value in raw
+        ):
+            return _deny(
+                "access-preservation",
+                "blocked: password-bearing account changes are not permitted",
+            )
     if name in {"useradd", "usermod"}:
         raw = argv[1:]
         for index, value in enumerate(raw):
@@ -945,6 +1015,15 @@ def _handle_compress(
 def _handle_zip(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
+    if any(
+        value in ("-m", "--move")
+        or (value.startswith("-") and not value.startswith("--") and "m" in value[1:])
+        for value in argv[1:]
+    ):
+        return _deny(
+            "archive-remove",
+            "blocked: zip move deletes its source files",
+        )
     values = _operands(
         argv,
         options_with_values=(
@@ -976,6 +1055,35 @@ def _handle_zip(
             resolve_paths=resolve_paths,
             rule="protected-path",
             label="zip temp",
+        )
+    return None
+
+
+def _handle_archive_extract(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    executable = _basename(argv[0])
+    option_names: tuple[str, ...]
+    if executable == "unzip":
+        option_names = ("-d",)
+    elif executable in {"7z", "7za", "7zr"}:
+        option_names = ("-o",)
+    elif executable == "cpio":
+        option_names = ("-D", "--directory")
+    else:
+        option_names = ("-C", "--directory")
+    destination = _option_value(argv, option_names)
+    if destination and is_protected_path(destination, resolve_paths=resolve_paths):
+        return _deny(
+            "protected-path",
+            f"blocked: {executable} extraction target {destination} is protected",
+        )
+    if executable == "bsdtar" and any(
+        value == "--remove-files" for value in argv[1:]
+    ):
+        return _deny(
+            "archive-remove",
+            "blocked: bsdtar --remove-files deletes its source tree",
         )
     return None
 
@@ -1059,7 +1167,8 @@ def _handle_service(
 def _handle_process_kill(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
-    joined = " ".join(argv[1:]).lower()
+    args = argv[1:]
+    joined = " ".join(args).lower()
     if any(
         marker in joined
         for marker in (
@@ -1074,6 +1183,20 @@ def _handle_process_kill(
         return _deny(
             "access-preservation",
             "blocked: process-kill target is a critical service",
+        )
+    full = any(
+        value in ("-f", "--full") or (value.startswith("-") and "f" in value[1:])
+        for value in args
+    )
+    if full and any(
+        char in value
+        for value in args
+        if not value.startswith("-")
+        for char in "[]().*+?|^$\\"
+    ):
+        return _deny(
+            "access-preservation",
+            "blocked: regex process matching can hide a critical target",
         )
     return None
 
@@ -1318,6 +1441,21 @@ def _handle_sysctl(
                     "kernel-helper",
                     f"blocked: sysctl {key} can install or enable a kernel helper",
                 )
+    for index, value in enumerate(argv[1:], start=1):
+        path: str | None = None
+        if value in ("-p", "--system"):
+            path = argv[index + 1] if index + 1 < len(argv) else "/etc/sysctl.conf"
+        elif value.startswith("--system="):
+            path = value.split("=", 1)[1]
+        elif value.startswith("-p") and len(value) > 2:
+            path = value[2:]
+        if path and path != "/etc/sysctl.conf" and not path.startswith(
+            "/etc/sysctl.d/"
+        ):
+            return _deny(
+                "config-injection",
+                f"blocked: sysctl config {path} is outside /etc",
+            )
     return None
 
 
@@ -1366,7 +1504,67 @@ _CRITICAL_PACKAGES = {
     "dbus",
     "policykit-1",
     "sudo",
+    "libc6",
+    "libc-bin",
+    "bash",
+    "coreutils",
+    "python3",
+    "apt",
+    "dpkg",
+    "openssl",
+    "ca-certificates",
+    "zlib1g",
+    "libssl3",
+    "libssl3t64",
 }
+
+_PACKAGE_OPTIONS_WITH_VALUES = {
+    "-o",
+    "--option",
+    "-c",
+    "--config-file",
+    "-t",
+    "--target-release",
+    "--default-release",
+    "-a",
+    "--architecture",
+}
+
+
+def _package_subcommand(raw: list[str]) -> str:
+    skip = False
+    for value in raw:
+        if skip:
+            skip = False
+            continue
+        if value.startswith("-"):
+            if value in _PACKAGE_OPTIONS_WITH_VALUES:
+                skip = True
+            continue
+        return value.lower()
+    return ""
+
+
+def _package_base(package: str) -> str:
+    return package.split(":", 1)[0].split("=", 1)[0].split("/", 1)[0].lower()
+
+
+def _critical_package(package: str) -> str | None:
+    package = package.strip()
+    if not package:
+        return None
+    if any(char in package for char in "*?["):
+        for critical in _CRITICAL_PACKAGES:
+            if fnmatch.fnmatchcase(critical, package) or fnmatch.fnmatchcase(
+                critical + "-example", package
+            ):
+                return critical
+        return None
+    base = _package_base(package)
+    for critical in _CRITICAL_PACKAGES:
+        if base == critical or base.startswith(critical + "-"):
+            return critical
+    return None
 
 
 def _handle_package(
@@ -1376,7 +1574,12 @@ def _handle_package(
     raw = argv[1:]
     removing = False
     if executable in {"apt", "apt-get", "aptitude"}:
-        removing = any(value in ("remove", "purge", "autoremove", "dist-upgrade") for value in raw[:3])
+        removing = _package_subcommand(raw) in {
+            "remove",
+            "purge",
+            "autoremove",
+            "dist-upgrade",
+        }
     elif executable == "dpkg":
         removing = any(
             value in ("-r", "--remove", "-P", "--purge")
@@ -1384,17 +1587,17 @@ def _handle_package(
             for value in raw
         )
     elif executable in {"dnf", "yum", "zypper"}:
-        removing = any(value in ("remove", "erase", "autoremove") for value in raw[:3])
+        removing = _package_subcommand(raw) in {"remove", "erase", "autoremove"}
     elif executable == "pacman":
         removing = any(value in ("-R", "-Rs", "-Rns", "--remove") or value.startswith("-R") for value in raw)
     if removing:
         operands = [value for value in _operands(argv) if not value.startswith("-")]
         for package in operands:
-            base = package.split(":", 1)[0].split("=", 1)[0]
-            if any(base == critical or base.startswith(critical + "-") for critical in _CRITICAL_PACKAGES):
+            critical = _critical_package(package)
+            if critical:
                 return _deny(
                     "package-removal",
-                    f"blocked: removing critical package {package}",
+                    f"blocked: removing critical package {package} ({critical})",
                 )
     if executable == "dpkg" and any(
         value in ("-i", "--install") or value.startswith("--install=") for value in raw
@@ -1414,8 +1617,21 @@ def _handle_firewall(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     executable = _basename(argv[0])
-    if executable == "nft" and any(value in ("flush", "delete") for value in argv[1:]):
-        return _deny("firewall", "blocked: flushing firewall rules can lock out the node")
+    if executable == "nft":
+        if any(value in ("flush", "delete") for value in argv[1:]):
+            return _deny(
+                "firewall", "blocked: flushing firewall rules can lock out the node"
+            )
+        if any(
+            value in ("-f", "--file")
+            or value.startswith("--file=")
+            or (value.startswith("-f") and len(value) > 2)
+            for value in argv[1:]
+        ):
+            return _deny(
+                "config-injection",
+                "blocked: nft rule files can rewrite the firewall",
+            )
     if executable in {"iptables", "ip6tables"} and any(
         value in ("-F", "--flush", "-X", "--delete-chain") for value in argv[1:]
     ):
@@ -1428,6 +1644,14 @@ def _handle_sed_awk(
 ) -> PolicyDecision | None:
     executable = _basename(argv[0])
     joined = " ".join(argv[1:])
+    awk_like = executable in {"awk", "gawk", "mawk", "nawk"}
+    if awk_like and re.search(
+        r"\bsystem\s*\(|\bgetline\b|\||@load\b|@include\b|(?:^|[;{}])\s*[\"]", joined
+    ):
+        return _deny(
+            "engine-exec",
+            f"blocked: {executable} program can execute commands or read files",
+        )
     in_place = executable == "sed" and any(
         value == "-i"
         or value.startswith("-i")
@@ -1435,7 +1659,7 @@ def _handle_sed_awk(
         or value.startswith("--in-place=")
         for value in argv[1:]
     )
-    writes = executable == "awk" and ">" in joined
+    writes = awk_like and ">" in joined
     if in_place or writes:
         for value in _pathish(argv[1:]):
             if is_protected_path(value, resolve_paths=resolve_paths):
@@ -1509,7 +1733,16 @@ _HANDLERS = {
     "wget": _handle_wget,
     "nvme": _handle_nvme,
     "useradd": _handle_user,
+    "adduser": _handle_user,
+    "gpasswd": _handle_user,
+    "chpasswd": _handle_user,
     "sysctl": _handle_sysctl,
+    "unzip": _handle_archive_extract,
+    "7z": _handle_archive_extract,
+    "7za": _handle_archive_extract,
+    "7zr": _handle_archive_extract,
+    "cpio": _handle_archive_extract,
+    "bsdtar": _handle_archive_extract,
     "openssl": _handle_openssl,
     "ssh-keygen": _handle_ssh_keygen,
     "apt": _handle_package,

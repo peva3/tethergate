@@ -6,10 +6,16 @@ into two layers:
 1. **Immutable hard floor** — direct commands that format/wipe disks, write raw block
    devices, destroy protected system trees, or modify boot/firmware/kernel state are
    denied before execution.
-2. **Tripwire** — shells, interpreters, `git`, `docker`, build tools, wrappers, and
-   remote shells are allowed, but their command text is scanned for destructive
-   payloads. If one is detected, the agent does not run the command, quarantines the
-   node, and closes the connection.
+2. **Tripwire** — shells, interpreters, `git`, remote shells, and a small set of
+   wrappers are allowed, but their command text is scanned for destructive payloads.
+   If one is detected, the agent does not run the command, quarantines the node, and
+   closes the connection.
+
+Direct execution of container runtimes, build toolchains, package managers, and
+privilege or namespace wrappers (`docker`, `podman`, `kubectl`, `make`, `gcc`, `go`,
+`npm`, `pip`, `sudo`, `env`, `xargs`, `systemd-run`, `unshare`, and similar) is denied
+by the hard floor. Run those through an allowed shell or interpreter only when the
+tripwire accepts the full payload.
 
 The policy is enforced twice: a server precheck and an authoritative agent check. If
 they disagree, the node wins.
@@ -67,10 +73,15 @@ These are allowed and expected to be used:
 
 - shells (`bash`, `sh`, `zsh`, ...)
 - interpreters (`python`, `node`, `perl`, `ruby`, `php`, ...)
-- `git`, `make`, `gcc`, `go`, `cargo`, `npm`, `pip`, ...
-- `docker`, `podman`, `nerdctl`, `kubectl`
+- `git`
 - `ssh`, `scp`, `rsync`, `curl`, `wget`
-- wrappers such as `sudo`, `env`, `timeout`, `nice`, `xargs`, `find -exec`
+- process wrappers such as `timeout`, `nice`, `find -exec`
+
+Direct `docker`/`podman`/`nerdctl`/`kubectl`, build toolchains (`make`, `gcc`, `go`,
+`cargo`, ...), package managers (`npm`, `pip`, ...), and privilege/namespace wrappers
+(`sudo`, `doas`, `env`, `xargs`, `chroot`, `unshare`, `systemd-run`, ...) are denied as
+executables. They may appear inside a permitted shell or interpreter command, where
+the tripwire inspects the payload.
 
 The tripwire looks for:
 
@@ -101,16 +112,17 @@ explicitly re-enables it.
 
 ## Normal administration allowed
 
-- `systemctl` start/stop/restart/disable for normal units, plus poweroff/reboot/halt/
-  suspend/hibernate. Critical units (`tethergate-agent`, `ssh`/`sshd`, `tailscaled`,
-  network managers, `journald`) are protected from stop/disable/restart/kill.
+- `systemctl` start/stop/restart/disable for normal units. Poweroff/reboot/halt and
+  suspend/hibernate are denied to avoid bricking a remote node. Critical units
+  (`tethergate-agent`, `ssh`/`sshd`, `tailscaled`, network managers, `journald`) are
+  protected from stop/disable/restart/kill.
 - `apt`/`dpkg`/`snap`/`flatpak`/`pacman`/`yum`/`dnf`/`zypper`/`apk`, including
   removal/purge and local packages.
 - `tar` extraction, `gzip`/`bzip2`/`xz`/`zstd`/`lz4`, `zip`, `fallocate` to
   non-protected paths.
 - `curl`/`wget` with protected output checks; `wget --config` and `curl -K` remain
   denied as config-injection paths.
-- `setcap`, `fuser`, `mount`, `umount`, `sysctl`, `iptables`, `nft`, `ufw`.
+- `fuser`, `mount`, `umount`, `sysctl`, `iptables`, `nft`, `ufw`. `setcap` is denied.
 - `logrotate` with `/etc/logrotate.conf` or `/etc/logrotate.d/*`.
 - `fsck -n`, read-only `badblocks`, `update-alternatives` queries.
 - `userdel -r`, `usermod`, `groupdel`, non-root `passwd`.
@@ -144,7 +156,7 @@ Allowed:
 bash -c 'echo hello'
 python3 -c 'print(1)'
 git status
-docker ps
+bash -c 'docker ps'
 systemctl status nginx
 tar -xzf /tmp/backup.tar.gz
 gzip /tmp/report.txt
@@ -171,6 +183,9 @@ Hard-denied direct:
 rm -rf /
 dd if=/dev/zero of=/dev/sda
 mkfs.ext4 /dev/sda1
+docker ps
+make install
+sudo id
 wipefs -a /dev/sda
 grub-install /dev/sda
 kexec -e

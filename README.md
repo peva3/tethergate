@@ -119,6 +119,7 @@ Start the server:
 
 ```sh
 docker compose up -d --build
+set -a; . ./.env; set +a
 curl -k "https://$TETHER_PUBLIC_HOST:8787/healthz"
 ```
 
@@ -159,7 +160,7 @@ In OpenCode:
 The command prints a complete `curl … | sudo bash` one-liner. Run it as root on the
 target machine. The installer:
 
-1. Verifies the server certificate against the URL you invoked.
+1. Pins the server public-key fingerprint embedded in the installer URL (not a public CA chain).
 2. Installs the agent under `/opt/tethergate-agent/releases/<version>`.
 3. Writes `/etc/tethergate-agent/agent.json` with mode `0600`.
 4. Enrolls the node and starts `tethergate-agent.service`.

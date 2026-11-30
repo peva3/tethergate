@@ -69,6 +69,9 @@ WRAPPERS = {
     "screen",
     "tmux",
 }
+AWK = {"awk", "gawk", "mawk", "nawk"}
+ARCHIVE_EXTRACT = {"unzip", "cpio", "pax", "bsdtar", "7z", "7za", "7zr"}
+USER_TOOLS = {"useradd", "usermod", "adduser", "gpasswd", "chpasswd"}
 DOCKER = {"docker", "podman", "nerdctl"}
 DOCKER_DANGER = (
     "--privileged",
@@ -536,9 +539,24 @@ def _detect_argv(
                     return "container host mount of a protected path"
         return None
 
-    if executable in {"sed", "awk"}:
+    if executable in AWK:
         joined = " ".join(args)
-        if executable == "sed" and any(
+        if re.search(
+            r"\bsystem\s*\(|getline|\|\s*['\"]?(?:ba|z|k|da)?sh|@(?:load|include|namespace)\b|(?:^|[;{}])\s*[\"]",
+            joined,
+        ):
+            return "awk/sed executes a shell, command, or external module"
+        if ">" in joined and any(
+            is_protected_path(value, resolve_paths=resolve_paths) for value in args
+        ):
+            return "awk redirection writes a protected path"
+        return None
+
+    if executable == "sed":
+        joined = " ".join(args)
+        if re.search(r"\bsystem\s*\(|getline|\|\s*['\"]?(?:ba|z|k|da)?sh", joined):
+            return "awk/sed executes a shell or command"
+        if any(
             value == "-i"
             or value.startswith("-i")
             or value == "--in-place"
@@ -550,30 +568,105 @@ def _detect_argv(
                 for value in args
             ):
                 return "sed in-place write targets a protected path"
-        if re.search(r"\bsystem\s*\(|getline|\|\s*['\"]?(?:ba)?sh", joined):
-            return "awk/sed executes a shell or command"
-        if executable == "awk" and ">" in joined and any(
-            is_protected_path(value, resolve_paths=resolve_paths) for value in args
-        ):
-            return "awk redirection writes a protected path"
-        if executable == "sed" and any(
+        if any(
             re.search(rf"\bw\s+/(?:{_PROTECTED})", value) for value in args
         ):
             return "sed write command targets a protected path"
         return None
 
-    if executable in {"unzip", "cpio", "pax", "7z", "7za", "7zr"}:
+    if executable in ARCHIVE_EXTRACT:
         if any(_PROTECTED_RE.search(value) for value in args):
             return "archive extraction targets a protected path"
+        for value in args:
+            for prefix in ("-d", "-o", "-D", "-C"):
+                if value.startswith(prefix) and len(value) > len(prefix):
+                    target = value[len(prefix) :]
+                    if is_protected_path(target, resolve_paths=resolve_paths):
+                        return "archive extraction targets a protected path"
+            for prefix in ("--directory=", "--output="):
+                if value.startswith(prefix) and is_protected_path(
+                    value.split("=", 1)[1], resolve_paths=resolve_paths
+                ):
+                    return "archive extraction targets a protected path"
+        if executable == "bsdtar" and (
+            "--remove-files" in args
+            or any(value.startswith("--remove-files") for value in args)
+        ):
+            return "archive extraction removes the source files"
         return None
 
     if executable == "tar":
         if "--to-command" in args or any(a.startswith("--to-command=") for a in args):
             return "tar --to-command"
+        if "--remove-files" in args:
+            return "tar --remove-files deletes the archived sources"
         if "--checkpoint-action" in args:
             for value in args:
                 if value.startswith("--checkpoint-action") and "exec" in value:
                     return "tar checkpoint exec"
+        for index, value in enumerate(args):
+            if value in ("-C", "--directory") and index + 1 < len(args):
+                if is_protected_path(args[index + 1], resolve_paths=resolve_paths):
+                    return "tar extraction targets a protected path"
+            elif value.startswith("--directory="):
+                if is_protected_path(
+                    value.split("=", 1)[1], resolve_paths=resolve_paths
+                ):
+                    return "tar extraction targets a protected path"
+        return None
+
+    if executable == "zip":
+        if "-m" in args or "--move" in args:
+            return "zip --move deletes the archived sources"
+        return None
+
+    if executable in USER_TOOLS:
+        if executable == "chpasswd":
+            return "chpasswd can change account passwords"
+        for index, value in enumerate(args):
+            if value in ("-p", "--password"):
+                return "user tool can set an account password"
+            if value.startswith("--password=") or (
+                value.startswith("-p") and len(value) > 2 and not value.startswith("--")
+            ):
+                return "user tool can set an account password"
+            if value in ("-G", "--groups", "-aG") or value.startswith("--groups="):
+                if value.startswith("--groups="):
+                    groups = value.split("=", 1)[1]
+                elif index + 1 < len(args):
+                    groups = args[index + 1]
+                else:
+                    continue
+                privileged = {"root", "sudo", "wheel", "adm", "admin", "docker", "lxd"}
+                if any(item.strip() in privileged for item in groups.split(",")):
+                    return "user tool grants a privileged group"
+        return None
+
+    if executable == "sysctl":
+        for index, value in enumerate(args):
+            path = ""
+            if value in ("-p", "--system") and index + 1 < len(args):
+                path = args[index + 1]
+            elif value.startswith("--system="):
+                path = value.split("=", 1)[1]
+            if path and not path.startswith("/etc/sysctl.conf") and not path.startswith(
+                "/etc/sysctl.d/"
+            ):
+                return "sysctl loads a configuration outside /etc"
+        return None
+
+    if executable == "nft":
+        if "-f" in args or "--file" in args or any(
+            value.startswith("--file=") for value in args
+        ):
+            return "nft loads an arbitrary ruleset file"
+        return None
+
+    if executable in {"pkill", "pgrep"}:
+        for index, value in enumerate(args):
+            if value in ("-f", "--full") and index + 1 < len(args):
+                if re.search(r"[.*+?\[\](){}|^$\\]", args[index + 1]):
+                    return "process match uses a regular expression"
         return None
 
     if executable == "git":

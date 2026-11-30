@@ -1,6 +1,8 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { buildMenuOptions } from "./menu.js"
 import { Tethergate } from "./rpc.js"
+import { describeSnapshot } from "./service.js"
+import { formatError, runCommand } from "./setup.js"
 
 function scopeLabel(data) {
   if (data.defaultAccess === "all") return "all nodes (default)"
@@ -399,7 +401,29 @@ export default Plugin.define({
           group: "tethergate",
           palette: true,
           slash: { name: "tethergate", arguments: true },
-          run: menu,
+          run: async (input) => {
+            const text = typeof input === "string" ? input.trim() : ""
+            if (!text) return menu()
+            const sessionID = activeSession()
+            if (!sessionID) {
+              toast("Open a session before running tethergate commands", "warning")
+              return
+            }
+            try {
+              const message = await runCommand(
+                rpc,
+                { describe: describeSnapshot },
+                sessionID,
+                text,
+              )
+              await ctx.ui.dialog.alert({ title: "tethergate", message })
+            } catch (error) {
+              await ctx.ui.dialog.alert({
+                title: "tethergate error",
+                message: formatError(error),
+              })
+            }
+          },
         },
       ],
     }))

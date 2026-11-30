@@ -4,6 +4,36 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-11-30
+
+### Fixed
+
+- Hardened the command policy and tripwire against package-removal option
+  bypasses, archive extraction into protected paths, archive source deletion,
+  awk command execution, debugger launchers, account/group persistence,
+  sysctl/nft/firewall config injection, and regex-based process kills.
+- RPC errors from the OpenCode plugin now surface the real validation, permission,
+  and node failure instead of a generic `RPC call failed`.
+- `/tethergate` arguments now work in the TUI, matching the README and setup guide.
+- The web UI can bind to IPv6 addresses, requires a token whenever enabled, and
+  reports failed update, rollback, and uninstall results instead of `Done`.
+- Node retire/reset/revoke actions in the web UI now match the daemon state rules
+  and ask for confirmation.
+- `connected_ip` is preserved through the plugin RPC schema.
+- The admin Unix socket now requires the control capability for reads as well as
+  mutations.
+- Agent bundles are deterministic across server restarts, failed canaries stop the
+  rollout, pause/resume survives in-flight ticks, and the installer records its
+  bundle marker.
+- Backup restore validates staged data before replacing live state, and node
+  lifecycle mutations are transactional.
+
+### Changed
+
+- Upgraded the pinned `cryptography` dependency to 50.0.2 to address known
+  advisories.
+- Corrected command-policy and install documentation to match shipped behavior.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

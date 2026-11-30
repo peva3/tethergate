@@ -1,7 +1,7 @@
 services:
   tethergate:
     build: .
-    image: tethergate:0.4.0
+    image: tethergate:0.4.1
     container_name: tethergate
     restart: unless-stopped
     # Host networking is required so the server can bind the host's Tailscale

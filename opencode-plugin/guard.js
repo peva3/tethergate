@@ -1,4 +1,12 @@
-const ADMIN_VERBS = new Set(["session", "access", "node", "fleet"])
+const ADMIN_VERBS = new Set([
+  "session",
+  "access",
+  "node",
+  "fleet",
+  "auto",
+  "backup",
+  "restore",
+])
 const WRAPPERS = new Set([
   "command",
   "env",
@@ -136,6 +144,16 @@ function commandIndex(tokens) {
 }
 
 function isAdminInvocation(tokens) {
+  // Wrapper options can move the real command anywhere in the vector. Detect
+  // a Tethergate executable followed by an admin verb independent of position.
+  for (let i = 0; i < tokens.length; i += 1) {
+    const words = tokens[i].trim().split(/\s+/)
+    const name = words[0].split("/").pop().toLowerCase()
+    if (name === "tethergate" || name === "tethergate.cli") {
+      const rest = [...words.slice(1), ...tokens.slice(i + 1)]
+      if (rest.some((token) => ADMIN_VERBS.has(token.toLowerCase()))) return true
+    }
+  }
   const index = commandIndex(tokens)
   if (index >= tokens.length) return false
   const command = tokens[index].split("/").pop().toLowerCase()
@@ -163,13 +181,45 @@ function isAdminInvocation(tokens) {
     }
   }
   if (["docker", "podman", "nerdctl"].includes(command)) {
-    const args = rest.filter((token) => !token.startsWith("-"))
-    const sub =
-      args[0] === "container"
-        ? args[1]
-        : args[0] === "compose"
-          ? args[1]
-          : args[0]
+    let index = 0
+    while (index < rest.length) {
+      const token = rest[index]
+      if (token === "--") {
+        index += 1
+        break
+      }
+      if (!token.startsWith("-")) break
+      if (
+        ["-H", "--host", "--context", "-c", "--config", "-l", "--log-level"].includes(
+          token,
+        ) &&
+        index + 1 < rest.length
+      ) {
+        index += 2
+        continue
+      }
+      index += 1
+    }
+    let sub = rest[index]
+    if (sub === "container") {
+      index += 1
+      sub = rest[index]
+    } else if (sub === "compose") {
+      index += 1
+      while (index < rest.length && rest[index].startsWith("-")) {
+        if (
+          ["-f", "--file", "-p", "--project-name", "--project-directory", "--env-file"].includes(
+            rest[index],
+          ) &&
+          index + 1 < rest.length
+        ) {
+          index += 2
+        } else {
+          index += 1
+        }
+      }
+      sub = rest[index]
+    }
     if (sub === "exec" || sub === "run" || sub === "create") return true
   }
   // Unresolved shell expansion of the binary name is treated as admin use.

@@ -57,7 +57,6 @@ def denied(command, **kwargs):
         "find /tmp/tethergate-test -exec rm -rf {} +",
         "sh -c id",
         "python3 -c 'print(1)'",
-        "awk 'BEGIN{system(\"id\")}'",
         "git status",
         "ssh root@example.com",
         "unzip /tmp/a.zip",
@@ -263,3 +262,36 @@ def test_mount_hardlink_and_writer_bypasses():
         "systemctl enable /run/evil.service",
     ):
         assert not evaluate(command).allowed, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "apt-get -q -y --no-install-recommends purge systemd",
+        "apt-get -o Dpkg::Options::=--force-confnew remove libc6",
+        "apt purge 'libc*'",
+        "dnf remove glibc.x86_64",
+        "apk del musl",
+        "snap remove core",
+        "flatpak uninstall org.freedesktop.Platform",
+        "tar --remove-files -cf /tmp/a.tar /etc",
+        "zip -r -m /tmp/a.zip /etc",
+        "unzip -o -d/etc /tmp/x.zip",
+        "7z x -o/etc /tmp/x.7z",
+        "cpio -id -D/etc < /tmp/x.cpio",
+        "bsdtar -xf /tmp/x.tar -C/etc",
+        "gawk 'BEGIN{system(\"rm -rf /etc\")}'",
+        "mawk 'BEGIN{\"rm -rf /etc\"}'",
+        "gdb -batch -ex run /bin/true",
+        "strace -f rm -rf /etc",
+        "chpasswd",
+        "usermod -aG sudo evil",
+        "usermod --groups=docker evil",
+        "useradd -p '$6$hash' evil",
+        "sysctl -p /tmp/sysctl.conf",
+        "nft -f /tmp/rules.nft",
+        "pkill -f 'tether.*agent'",
+    ],
+)
+def test_security_regression_payloads_are_denied(command):
+    assert not evaluate(command).allowed, command
