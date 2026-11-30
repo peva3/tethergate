@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "remote-mcp"
+version = "0.1.0"
+description = "Lightweight, security-first remote node control for OpenCode over LAN/Tailscale"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "peva3" }]
+dependencies = ["cryptography>=42"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+remote-mcp = "remote_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["remote_mcp*"]
+
+[tool.setuptools.package-data]
+remote_mcp = ["agent_bundle/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["error::DeprecationWarning"]
