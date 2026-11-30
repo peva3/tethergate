@@ -1,0 +1,37 @@
+services:
+  remote-mcp:
+    build: .
+    image: remote-mcp:0.1.0
+    container_name: remote-mcp
+    restart: unless-stopped
+    # Host networking is required so the server can bind the host's Tailscale
+    # or LAN address. It refuses wildcard/public binds at startup.
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    volumes:
+      - remote-mcp-data:/data
+      - remote-mcp-run:/run/remote-mcp
+    environment:
+      REMOTE_MCP_BIND: ${REMOTE_MCP_BIND:?set REMOTE_MCP_BIND to a LAN/Tailscale IP}
+      REMOTE_MCP_PUBLIC_HOST: ${REMOTE_MCP_PUBLIC_HOST:-}
+      REMOTE_MCP_PORT: ${REMOTE_MCP_PORT:-8787}
+      REMOTE_MCP_CONTROL_PORT: ${REMOTE_MCP_CONTROL_PORT:-8788}
+      REMOTE_MCP_SANS: ${REMOTE_MCP_SANS:-}
+      REMOTE_MCP_MASTER_KEY: ${REMOTE_MCP_MASTER_KEY:-}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    healthcheck:
+      test: ["CMD", "remote-mcp", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  remote-mcp-data:
+  remote-mcp-run:
