@@ -198,7 +198,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 | F14 | ✅ | Run full Python/Node/ruff/compileall checks and rebuild the Docker image |
 | F15 | ✅ | Re-enroll a real node with the new versioned installer and verify update, rollback, certificate/status, and uninstall |
 | F16 | ✅ | Write fleet deployment/hardening/backup/upgrade runbooks and update README/ARCHITECTURE/SECURITY/COMMAND-POLICY |
-| F17 | 🔄 | Commit and push each logical unit, then record live verification evidence |
+| F17 | ✅ | Commit and push each logical unit, then record live verification evidence |
 
 ## Fleet Readiness Live Verification — 2026-12-01
 
@@ -373,6 +373,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   `/etc/tethergate-agent`; the agent was then re-enrolled as `node-d` from a fresh
   versioned install. The server record was retired and the fresh node renamed to
   `node-c`, leaving `node-c.retired-4bec1d01` as an audited tombstone.
+- Code committed as `27e34e7` and pushed to `origin/main`.
 - MCP live calls through the OpenCode session listed the node and executed
   `uname -a`; `rm -rf /` was denied by the node/session floor and the audit chain
   verified valid.
