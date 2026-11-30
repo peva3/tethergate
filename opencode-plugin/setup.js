@@ -1,7 +1,4 @@
 import { execFile } from "node:child_process"
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { promisify } from "node:util"
 
 import {
@@ -57,15 +54,6 @@ function validNode(name) {
     throw new Error("invalid node name")
   }
   return name
-}
-
-function stashInstaller(command, label) {
-  const dir = mkdtempSync(join(tmpdir(), "tethergate-installer-"))
-  chmodSync(dir, 0o700)
-  const safe = String(label || "node").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 40)
-  const path = join(dir, `${safe || "node"}.sh`)
-  writeFileSync(path, String(command), { mode: 0o600 })
-  return path
 }
 
 export function formatError(error) {
@@ -208,8 +196,7 @@ export async function runCommand(rpc, service, sessionID, text) {
       ttlSeconds: 3600,
       maxUses: 50,
     })
-    const path = stashInstaller(data.command, data.id)
-    return `Fleet installer ${data.id}. The bearer one-liner was written to ${path} (mode 0600) so it is not stored in this session transcript.`
+    return data.command
   }
   if (action === "node") {
     const sub = (parts[1] || "").toLowerCase()
@@ -221,8 +208,7 @@ export async function runCommand(rpc, service, sessionID, text) {
       const name = parts[2]
       if (!name) return COMMAND_HELP
       const data = await rpc.nodeAdd({ name, sessionID })
-      const path = stashInstaller(data.command, data.name)
-      return `Enrollment token created for ${data.name}. The one-liner was written to ${path} (mode 0600) so it is not stored in this session transcript.`
+      return data.command
     }
     if (sub === "revoke") {
       const node = parts[2]

@@ -324,6 +324,31 @@ test("the /tethergate status command shows the current access", async () => {
   ])
 })
 
+test("the /tethergate fleet add command prints the installer one-liner", async () => {
+  const harness = await setup()
+  await harness.commandExecute({
+    sessionID: "ses_test-one",
+    prompt: { text: "fleet add tailnet" },
+  })
+  assert.deepEqual(harness.calls.synthetic, [
+    {
+      sessionID: "ses_test-one",
+      text: "curl https://example/fleet/install/token",
+    },
+  ])
+})
+
+test("the /tethergate node add command prints the installer one-liner", async () => {
+  const harness = await setup()
+  await harness.commandExecute({
+    sessionID: "ses_test-one",
+    prompt: { text: "node add node-a" },
+  })
+  assert.deepEqual(harness.calls.synthetic, [
+    { sessionID: "ses_test-one", text: "curl https://example/install/node-a" },
+  ])
+})
+
 test("an unknown /tethergate command prints the full help", async () => {
   const harness = await setup()
   await harness.commandExecute({

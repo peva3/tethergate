@@ -146,8 +146,9 @@ one-liner per machine:
 /tethergate fleet add tailnet
 ```
 
-Or open `/tethergate` and choose **Create fleet installer…**. Run the returned command
-on each machine. The server names each node from its hostname and appends a suffix if
+Or open `/tethergate` and choose **Create fleet installer…**. The command prints the
+one-liner directly; run it on each machine. The server names each node from its
+hostname and appends a suffix if
 the name is already taken. The installer is reusable until its TTL expires or it reaches
 the use limit (default: 1 hour, 50 uses). `/tethergate node reset` is only for
 quarantined nodes. Fleet installers are listed and revoked from the TUI **Manage fleet
