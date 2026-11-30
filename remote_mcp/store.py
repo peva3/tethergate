@@ -365,7 +365,9 @@ class Store:
             try:
                 payload = json.loads(decrypt_text(self._fernet, row["payload"]))
             except (CryptoError, json.JSONDecodeError):
-                payload = {"error": "payload unavailable (wrong master key or corruption)"}
+                payload = {
+                    "error": "payload unavailable (wrong master key or corruption)"
+                }
             entries.append(
                 {
                     "id": row["id"],
@@ -383,9 +385,7 @@ class Store:
 
     def verify_audit_chain(self) -> dict[str, Any]:
         with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM audit ORDER BY id ASC"
-            ).fetchall()
+            rows = self._db.execute("SELECT * FROM audit ORDER BY id ASC").fetchall()
         prev = GENESIS_HASH
         for row in rows:
             expected = self._hash_entry(

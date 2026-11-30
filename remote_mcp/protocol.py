@@ -22,9 +22,9 @@ def encode(message: dict[str, Any]) -> bytes:
     if not isinstance(message, dict):
         raise ProtocolError("protocol messages must be JSON objects")
     try:
-        payload = json.dumps(
-            message, separators=(",", ":"), ensure_ascii=False
-        ).encode("utf-8")
+        payload = json.dumps(message, separators=(",", ":"), ensure_ascii=False).encode(
+            "utf-8"
+        )
     except (TypeError, ValueError) as exc:
         raise ProtocolError(f"message is not JSON serializable: {exc}") from exc
     if len(payload) > MAX_LINE_BYTES:

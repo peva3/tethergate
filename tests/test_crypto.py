@@ -1,7 +1,6 @@
 import ssl
 from datetime import datetime, timezone
 
-import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -36,6 +35,9 @@ def test_ca_and_server_cert_are_created_and_encrypted(tmp_path):
     key_bytes = (tmp_path / "ca" / "ca.key").read_bytes()
     assert b"ENCRYPTED" in key_bytes
     assert ca_fingerprint(ca) == ca_fingerprint(ca)
+    ca_aki = ca.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value
+    ca_ski = ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    assert ca_aki.key_identifier == ca_ski.digest
 
     cert_path, key_path, regenerated = ensure_server_cert(
         tmp_path, ca, ca_key, master, ["127.0.0.1", "localhost"], "server"
@@ -48,6 +50,10 @@ def test_ca_and_server_cert_are_created_and_encrypted(tmp_path):
     assert "localhost" in sans.get_values_for_type(x509.DNSName)
     assert cert.not_valid_after_utc > datetime.now(timezone.utc)
     assert spki_pin(cert).startswith("sha256//")
+    server_aki = cert.extensions.get_extension_for_class(
+        x509.AuthorityKeyIdentifier
+    ).value
+    assert server_aki.key_identifier == ca_ski.digest
 
     same_path, _, regenerated_again = ensure_server_cert(
         tmp_path, ca, ca_key, master, ["127.0.0.1"], "server"
@@ -65,7 +71,9 @@ def test_client_csr_signing_and_mtls_context(tmp_path):
     key = ec.generate_private_key(ec.SECP256R1())
     csr = (
         x509.CertificateSigningRequestBuilder()
-        .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "n")]))
+        .subject_name(
+            x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "n")])
+        )
         .sign(key, hashes.SHA256())
     )
     node_id = "11111111-1111-4111-8111-111111111111"
@@ -83,6 +91,11 @@ def test_client_csr_signing_and_mtls_context(tmp_path):
     assert client.issuer == ca.subject
     eku = client.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
     assert x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH in eku
+    client_aki = client.extensions.get_extension_for_class(
+        x509.AuthorityKeyIdentifier
+    ).value
+    ca_ski = ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    assert client_aki.key_identifier == ca_ski.digest
 
     context = make_server_context(
         cert_path,

@@ -131,7 +131,9 @@ def decrypt_text(fernet: Fernet, token: str) -> str:
         raise CryptoError("encrypted payload cannot be decrypted") from exc
 
 
-def load_or_create_ca(data_dir: Path, master_key: bytes) -> tuple[x509.Certificate, object]:
+def load_or_create_ca(
+    data_dir: Path, master_key: bytes
+) -> tuple[x509.Certificate, object]:
     ca_dir = data_dir / "ca"
     _ensure_private_dir(ca_dir)
     cert_path = ca_dir / "ca.crt"
@@ -186,6 +188,10 @@ def load_or_create_ca(data_dir: Path, master_key: bytes) -> tuple[x509.Certifica
         )
         .add_extension(
             x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()),
+            critical=False,
         )
         .sign(key, hashes.SHA256())
     )
@@ -279,9 +285,16 @@ def ensure_server_cert(
         try:
             existing = x509.load_pem_x509_certificate(cert_path.read_bytes())
             has_sans = required.issubset(_san_values(existing))
-            not_expiring = existing.not_valid_after_utc > _utcnow() + _dt.timedelta(days=7)
+            not_expiring = existing.not_valid_after_utc > _utcnow() + _dt.timedelta(
+                days=7
+            )
             issued_by_ca = existing.issuer == ca_cert.subject
-            if has_sans and not_expiring and issued_by_ca:
+            try:
+                existing.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
+                has_aki = True
+            except x509.ExtensionNotFound:
+                has_aki = False
+            if has_sans and not_expiring and issued_by_ca and has_aki:
                 return cert_path, key_path, False
         except ValueError:
             pass
@@ -326,6 +339,10 @@ def ensure_server_cert(
         .add_extension(
             x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
         )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()),
+            critical=False,
+        )
         .sign(ca_key, hashes.SHA256())
     )
     _write_private(
@@ -355,7 +372,9 @@ def sign_client_csr(
     """
     if not _NODE_NAME_RE.match(node_name):
         raise CryptoError("invalid node name")
-    if not re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", node_id):
+    if not re.match(
+        r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", node_id
+    ):
         raise CryptoError("invalid node id")
     try:
         csr = x509.load_pem_x509_csr(csr_pem.encode("ascii"))
@@ -422,6 +441,13 @@ def sign_client_csr(
             ),
             critical=False,
         )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()),
+            critical=False,
+        )
         .sign(ca_key, hashes.SHA256())
     )
     der = cert.public_bytes(serialization.Encoding.DER)
@@ -445,7 +471,9 @@ def make_server_context(
     context.options |= ssl.OP_NO_COMPRESSION
     if hasattr(ssl, "OP_NO_RENEGOTIATION"):
         context.options |= ssl.OP_NO_RENEGOTIATION
-    context.load_cert_chain(cert_path, key_path, password=_key_password(master_key).decode())
+    context.load_cert_chain(
+        cert_path, key_path, password=_key_password(master_key).decode()
+    )
     if require_client_cert:
         if ca_cert_path is None:
             raise CryptoError("client-cert mode requires a CA file")

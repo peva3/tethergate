@@ -34,7 +34,21 @@ from dataclasses import dataclass
 
 MAX_COMMAND_LENGTH = 16384
 SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-TRUSTED_BIN_DIRS = ("/bin", "/sbin", "/usr/bin", "/usr/sbin")
+TRUSTED_BIN_DIRS = (
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/sbin",
+    # Some distributions route system utilities through root-owned helper
+    # trees (e.g. Ubuntu's Rust coreutils under /usr/lib/cargo/bin/coreutils).
+    # These are still system paths, not writable by the agent.
+    "/usr/lib",
+    "/usr/lib64",
+    "/usr/libexec",
+    "/lib",
+    "/lib32",
+    "/lib64",
+)
 
 # Deleting or overwriting anything below these trees is refused. A target that
 # is itself an ancestor of one of these trees is refused too, so `rm -rf /var`
@@ -291,9 +305,6 @@ _BLOCK_DEVICE_REDIRECT = re.compile(
     r">\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|mapper|md|loop|nbd|dm-)",
     re.IGNORECASE,
 )
-_NODE_ID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
-)
 _CRITICAL_UNITS = (
     "remote-mcp-agent",
     "ssh",
@@ -381,7 +392,9 @@ def is_protected_path(raw: str, *, resolve_paths: bool = True) -> bool:
             except OSError:
                 matches = []
             if matches:
-                return any(is_protected_path(match, resolve_paths=True) for match in matches)
+                return any(
+                    is_protected_path(match, resolve_paths=True) for match in matches
+                )
         return _is_protected_static(_static_prefix(normalized))
     if resolve_paths:
         try:
@@ -482,7 +495,9 @@ def _check_executable(name: str) -> PolicyDecision | None:
         return _deny("untrusted-executable", f"blocked: cannot stat {name!r}: {exc}")
     if not stat.S_ISREG(info.st_mode):
         return _deny("untrusted-executable", f"blocked: {real} is not a regular file")
-    if not any(real == root or real.startswith(root + "/") for root in TRUSTED_BIN_DIRS):
+    if not any(
+        real == root or real.startswith(root + "/") for root in TRUSTED_BIN_DIRS
+    ):
         return _deny(
             "untrusted-executable",
             f"blocked: executable {real} is outside trusted system directories",
@@ -508,7 +523,9 @@ def _check_move_like(
     target = _option_value(argv, ("-t", "--target-directory"))
     if target:
         values.append(target)
-    return _check_paths(values, resolve_paths=resolve_paths, rule=rule, label="operation")
+    return _check_paths(
+        values, resolve_paths=resolve_paths, rule=rule, label="operation"
+    )
 
 
 def _check_dest(
@@ -571,8 +588,18 @@ def _handle_install(
         argv,
         resolve_paths=resolve_paths,
         rule="protected-path",
-        options=("-t", "--target-directory", "-m", "--mode", "-o", "--owner",
-                 "-g", "--group", "-S", "--suffix"),
+        options=(
+            "-t",
+            "--target-directory",
+            "-m",
+            "--mode",
+            "-o",
+            "--owner",
+            "-g",
+            "--group",
+            "-S",
+            "--suffix",
+        ),
     )
 
 
@@ -591,7 +618,11 @@ def _handle_rsync(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     for value in argv[1:]:
-        if value in ("-e", "--rsh") or value.startswith("--rsh=") or value.startswith("-e"):
+        if (
+            value in ("-e", "--rsh")
+            or value.startswith("--rsh=")
+            or value.startswith("-e")
+        ):
             return _deny("remote-exec", "blocked: rsync remote-shell option")
         if value.startswith("--rsync-path"):
             return _deny("remote-exec", "blocked: rsync remote-path option")
@@ -601,8 +632,18 @@ def _handle_rsync(
         argv,
         resolve_paths=resolve_paths,
         rule="protected-path",
-        options=("-e", "--rsh", "--rsync-path", "-f", "--filter", "--exclude",
-                 "--include", "--files-from", "-T", "--temp-dir"),
+        options=(
+            "-e",
+            "--rsh",
+            "--rsync-path",
+            "-f",
+            "--filter",
+            "--exclude",
+            "--include",
+            "--files-from",
+            "-T",
+            "--temp-dir",
+        ),
     )
 
 
@@ -616,9 +657,8 @@ def _handle_tar(
             return _deny("archive-exec", "blocked: tar checkpoint exec action")
         if value in ("-I", "--use-compress-program", "--rsh-command", "--rmt-command"):
             return _deny("archive-exec", "blocked: tar external program option")
-        if (
-            value in ("-x", "--extract", "--get")
-            or (value.startswith("-") and not value.startswith("--") and "x" in value[1:])
+        if value in ("-x", "--extract", "--get") or (
+            value.startswith("-") and not value.startswith("--") and "x" in value[1:]
         ):
             return _deny(
                 "archive-extract",
@@ -628,9 +668,7 @@ def _handle_tar(
     directory = _option_value(argv, ("-C", "--directory"))
     for value in (archive, directory):
         if value and is_protected_path(value, resolve_paths=resolve_paths):
-            return _deny(
-                "protected-path", f"blocked: tar target {value} is protected"
-            )
+            return _deny("protected-path", f"blocked: tar target {value} is protected")
     return None
 
 
@@ -641,9 +679,23 @@ def _handle_systemctl(
     if not args:
         return None
     sub = args[0].lower()
-    if sub in {"poweroff", "reboot", "halt", "kexec", "suspend", "hibernate",
-               "hybrid-sleep", "isolate", "rescue", "emergency", "set-default",
-               "edit", "set-property", "link", "mask"}:
+    if sub in {
+        "poweroff",
+        "reboot",
+        "halt",
+        "kexec",
+        "suspend",
+        "hibernate",
+        "hybrid-sleep",
+        "isolate",
+        "rescue",
+        "emergency",
+        "set-default",
+        "edit",
+        "set-property",
+        "link",
+        "mask",
+    }:
         return _deny("system-state", f"blocked: systemctl {sub}")
     if sub in {"stop", "disable", "restart"}:
         units = " ".join(args[1:]).lower()
@@ -690,7 +742,7 @@ def _handle_package(
     if name == "snap":
         if sub == "remove":
             return _deny("package-removal", "blocked: snap remove")
-        if "--dangerous" in args:
+        if "--dangerous" in argv[1:]:
             return _deny("local-package", "blocked: snap --dangerous")
     if name == "flatpak" and sub in {"uninstall", "remove"}:
         return _deny("package-removal", f"blocked: flatpak {sub}")
@@ -825,8 +877,15 @@ def _handle_nvme(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     args = _operands(argv)
-    if args and args[0].lower() in {"format", "sanitize", "delete-ns", "detach-ns",
-                                    "attach-ns", "write", "write-zeroes"}:
+    if args and args[0].lower() in {
+        "format",
+        "sanitize",
+        "delete-ns",
+        "detach-ns",
+        "attach-ns",
+        "write",
+        "write-zeroes",
+    }:
         return _deny("disk-destruction", f"blocked: nvme {args[0]}")
     return None
 
@@ -834,9 +893,7 @@ def _handle_nvme(
 def _handle_mv(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
-    return _check_move_like(
-        argv, resolve_paths=resolve_paths, rule="protected-path"
-    )
+    return _check_move_like(argv, resolve_paths=resolve_paths, rule="protected-path")
 
 
 def _handle_tee(
@@ -979,13 +1036,7 @@ def evaluate(
 
     handler = _HANDLERS.get(executable)
     if handler is not None:
-        decision = handler(
-            argv, resolve_paths=resolve_paths, enforce_exec=enforce_exec
-        )
+        decision = handler(argv, resolve_paths=resolve_paths, enforce_exec=enforce_exec)
         if decision is not None:
             return decision
     return _allow()
-
-
-def is_uuid(value: str) -> bool:
-    return bool(_NODE_ID_RE.match(value))

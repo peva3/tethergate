@@ -3,6 +3,7 @@ import shutil
 
 import pytest
 
+import remote_mcp.policy as policy_module
 from remote_mcp.policy import evaluate
 
 
@@ -117,8 +118,26 @@ def test_known_system_binary_allowed_with_exec_enforcement():
     allowed("id", resolve_paths=True, enforce_exec=True)
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs a root-owned test binary")
+def test_root_owned_system_helper_tree_allowed(tmp_path, monkeypatch):
+    helper_dir = tmp_path / "coreutils"
+    helper_dir.mkdir()
+    binary = helper_dir / "helper"
+    shutil.copy2("/bin/true", binary)
+    os.chmod(binary, 0o755)
+    os.chown(binary, 0, 0)
+    monkeypatch.setattr(
+        policy_module,
+        "TRUSTED_BIN_DIRS",
+        (*policy_module.TRUSTED_BIN_DIRS, str(helper_dir)),
+    )
+    allowed(str(binary), resolve_paths=True, enforce_exec=True)
+
+
 def test_dynamic_loader_denied():
-    denied("/lib64/ld-linux-x86-64.so.2 /tmp/evil", resolve_paths=False, enforce_exec=False)
+    denied(
+        "/lib64/ld-linux-x86-64.so.2 /tmp/evil", resolve_paths=False, enforce_exec=False
+    )
 
 
 def test_command_size_limit():

@@ -144,6 +144,7 @@ class Agent:
             if ack.get("node_id") != self.config["node_id"]:
                 raise ProtocolError("server acknowledged a different node id")
             LOG.info("connected to server %s", ack.get("server_version", "?"))
+            sock.settimeout(1.0)
             self._loop(sock, buffer)
         finally:
             self.sock = None

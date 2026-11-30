@@ -153,9 +153,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             command = arguments.get("command")
             if not isinstance(command, str) or not command:
                 return _tool_error("command is required")
-            data = control_data(
-                {"cmd": "policy.check", "command": command}, timeout=15
-            )
+            data = control_data({"cmd": "policy.check", "command": command}, timeout=15)
             return _json_text(data)
         if name == "remote_audit_tail":
             limit = int(arguments.get("limit", 10))

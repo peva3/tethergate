@@ -50,7 +50,6 @@ from .crypto import (
 from .netutil import (
     AddressPolicyError,
     host_port,
-    is_private_address,
     validate_bind,
     validate_port,
     validate_public_host,
@@ -60,7 +59,6 @@ from .protocol import (
     ConnectionClosed,
     LineBuffer,
     ProtocolError,
-    encode,
     recv_message,
     send_message,
 )
@@ -275,7 +273,9 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
                 self._send(404, b"not found\n")
                 return
             content_type = (
-                "application/gzip" if name == "agent.tar.gz" else "application/x-pem-file"
+                "application/gzip"
+                if name == "agent.tar.gz"
+                else "application/x-pem-file"
             )
             self._send(200, data, content_type)
             return
@@ -409,7 +409,13 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                 if kind == "pong":
                     continue
                 LOG.debug("unknown message from node %s: %s", node["name"], kind)
-        except (ConnectionClosed, ProtocolError, TimeoutError, OSError, ssl.SSLError) as exc:
+        except (
+            ConnectionClosed,
+            ProtocolError,
+            TimeoutError,
+            OSError,
+            ssl.SSLError,
+        ) as exc:
             LOG.info("node connection ended: %s", exc)
         except Exception:
             LOG.exception("unexpected agent handler failure")
@@ -530,7 +536,9 @@ class RemoteMCPServer:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             path.parent.chmod(0o700)
         except OSError as exc:
-            raise ServerError(f"cannot prepare control socket directory: {exc}") from exc
+            raise ServerError(
+                f"cannot prepare control socket directory: {exc}"
+            ) from exc
         if len(str(path)) > 100:
             raise ServerError(f"control socket path is too long: {path}")
         if path.exists() or path.is_symlink():
@@ -665,10 +673,13 @@ class RemoteMCPServer:
 
     def unregister_node(self, connection: NodeConnection) -> None:
         node_id = connection.node["id"]
+        was_current = False
         with self._nodes_lock:
             if self._nodes.get(node_id) is connection:
                 del self._nodes[node_id]
-        self._fail_pending_for_node(node_id, "node disconnected")
+                was_current = True
+        if was_current:
+            self._fail_pending_for_node(node_id, "node disconnected")
         connection.close()
 
     def _fail_pending_for_node(self, node_id: str, reason: str) -> None:
@@ -865,6 +876,19 @@ class RemoteMCPServer:
             }
         if not connection.exec_lock.acquire(blocking=False):
             raise StoreError(f"node {node['name']} is busy with another command")
+        if not self.audit(
+            actor=actor,
+            node_id=node["id"],
+            action="exec",
+            outcome="started",
+            payload={"command": command, "timeout": timeout_seconds},
+        ):
+            connection.exec_lock.release()
+            return {
+                "allowed": False,
+                "node": node["name"],
+                "error": "audit log unavailable; refusing to execute",
+            }
         request_id = str(uuid.uuid4())
         result_queue: queue.Queue = queue.Queue(maxsize=1)
         with self._pending_lock:
