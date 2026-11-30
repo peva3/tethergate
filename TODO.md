@@ -130,7 +130,8 @@ test or a documented limitation.
 | ✅ | Policy | `/run` and `/var/spool` are protected; shell builtins are distinguished from binaries so nested `cd`/`echo` still work |
 | ✅ | Tripwire | Quote-aware segment splitting, dangerous environment assignment detection, attached interpreter flags, 2 MiB script fail-closed, Node write/unlink patterns, and server-side deny-without-quarantine |
 | ✅ | Agent | Trusted executable is resolved to an absolute path before `Popen`; `timeout` can no longer parse non-numeric values; oversized results are shrunk to fit the line limit |
-| ✅ | Server | Audit head/count anchors detect tail truncation; audit failure releases the per-node exec lock; startup/shutdown cannot deadlock on a failed listener |
+| ✅ | Server | Audit head/count anchors detect tail truncation; audit failure releases the per-node exec lock; privileged mutations write a `requested` audit entry before touching state, so an unavailable audit log blocks the change |
+| ✅ | Server | Startup/shutdown cannot deadlock: only started listeners are stopped, with a bounded wait, and the stop path never blocks forever on a half-started serve loop |
 | ✅ | Server | Control capability (`TETHER_CONTROL_CAPABILITY`) is required for privileged mutations and CLI-origin exec; actor defaults to `mcp`; ungranted sessions cannot probe node status |
 | ✅ | Server | Node name/id lookup is deterministic; revoke/reactivate are atomic; node metadata strips terminal control characters; token paths are redacted from logs and errors case-insensitively |
 | ✅ | Server | Audit denial spam is throttled; TLS accept loops have bounded worker semaphores; protocol buffers have an 8 MiB aggregate cap; HTTP/control sockets have timeouts |
@@ -142,7 +143,7 @@ test or a documented limitation.
 
 Verification after this sweep:
 
-- `pytest`: **212 passed**; Node plugin: **25 passed**; `ruff check` and
+- `pytest`: **213 passed**; Node plugin: **25 passed**; `ruff check` and
   `compileall` clean; Docker image rebuilt and Compose container healthy.
 - Real node `node-c` (Ubuntu 26.04.1) enrolled with a fresh one-command installer:
   systemd `enabled` and `active`, config `0600 root:root`, verified root `id` and

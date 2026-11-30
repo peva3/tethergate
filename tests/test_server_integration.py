@@ -502,3 +502,18 @@ def test_control_capability_blocks_unapproved_mutations(tmp_path, monkeypatch):
         assert granted["all_nodes"] is True
     finally:
         server.stop()
+
+
+def test_audit_failure_blocks_control_mutations(running_server, monkeypatch):
+    def fail_audit(**kwargs):
+        raise StoreError("audit log unavailable")
+
+    monkeypatch.setattr(running_server.store, "append_audit", fail_audit)
+
+    with pytest.raises(StoreError):
+        running_server.add_node("audit-blocked")
+    assert running_server.store.get_node("audit-blocked") is None
+
+    with pytest.raises(StoreError):
+        running_server.set_default_access_control("all", confirm=True)
+    assert running_server.store.get_default_access() == "deny"

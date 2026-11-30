@@ -708,7 +708,7 @@ class TethergateServer:
         self.control_server: _ThreadingTCPServer | None = None
         self.unix_server: _ThreadingUnixServer | None = None
         self._threads: list[threading.Thread] = []
-        self._serving_servers: list[Any] = []
+        self._started_servers: list[tuple[Any, threading.Thread]] = []
         self.http_port = config.http_port
         self.control_port = config.control_port
 
@@ -787,7 +787,7 @@ class TethergateServer:
                 )
                 thread.start()
                 self._threads.append(thread)
-                self._serving_servers.append(server)
+                self._started_servers.append((server, thread))
             self._started.set()
             LOG.info(
                 "tethergate %s listening on %s (https=%s control=%s) socket=%s",
@@ -805,9 +805,16 @@ class TethergateServer:
         self.stopping.set()
         for connection in list(self._nodes.values()):
             connection.close()
-        for server in self._serving_servers:
+        for server, thread in self._started_servers:
             try:
-                server.shutdown()
+                if thread.is_alive():
+                    # socketserver.shutdown() waits forever for a serve loop
+                    # that may not have entered serve_forever yet. Use its
+                    # documented request/event pair with a bounded wait.
+                    shutdown_event = getattr(server, "_BaseServer__is_shut_down", None)
+                    if shutdown_event is not None:
+                        server._BaseServer__shutdown_request = True
+                        shutdown_event.wait(timeout=3)
             except Exception:  # noqa: BLE001 - shutdown is best-effort
                 pass
             try:
@@ -821,7 +828,7 @@ class TethergateServer:
                 server.server_close()
             except Exception:  # noqa: BLE001 - close is best-effort
                 pass
-        self._serving_servers.clear()
+        self._started_servers.clear()
         for thread in self._threads:
             thread.join(timeout=2)
         try:
@@ -999,6 +1006,13 @@ class TethergateServer:
         }
 
     def add_node(self, name: str, ttl_seconds: int = 900) -> dict[str, Any]:
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="enroll_token",
+            outcome="requested",
+            payload={"name": name, "ttl_seconds": ttl_seconds},
+        )
         token_info = self.store.add_enrollment_token(name, ttl_seconds)
         command = self.install_command(token_info["token"])
         self.audit(
@@ -1023,6 +1037,13 @@ class TethergateServer:
         ttl_seconds: int = 3600,
         max_uses: int = 50,
     ) -> dict[str, Any]:
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="fleet_token",
+            outcome="requested",
+            payload={"label": label, "ttl_seconds": ttl_seconds, "max_uses": max_uses},
+        )
         info = self.store.add_fleet_token(label, ttl_seconds, max_uses)
         command = self.fleet_install_command(info["token"])
         self.audit(
@@ -1040,6 +1061,13 @@ class TethergateServer:
         return {**info, "command": command}
 
     def revoke_fleet(self, fleet_id: str) -> dict[str, Any]:
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="fleet_token",
+            outcome="requested",
+            payload={"fleet_id": fleet_id, "operation": "revoke"},
+        )
         info = self.store.revoke_fleet_token(fleet_id)
         if info is None:
             raise StoreError(f"fleet token {fleet_id!r} not found")
@@ -1079,6 +1107,16 @@ class TethergateServer:
         )
 
     def revoke_node(self, identifier: str) -> dict[str, Any]:
+        planned = self.store.get_node(identifier)
+        if planned is None:
+            raise StoreError(f"node {identifier!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=planned["id"],
+            action="revoke",
+            outcome="requested",
+            payload={"name": planned["name"]},
+        )
         node = self.store.revoke_node(identifier)
         if node is None:
             raise StoreError(f"node {identifier!r} not found")
@@ -1095,6 +1133,16 @@ class TethergateServer:
         return node
 
     def reactivate_node(self, identifier: str) -> dict[str, Any]:
+        planned = self.store.get_node(identifier)
+        if planned is None or planned["status"] != "quarantined":
+            raise StoreError(f"node {identifier!r} is not quarantined")
+        self.audit(
+            actor="operator:local",
+            node_id=planned["id"],
+            action="node_reactivate",
+            outcome="requested",
+            payload={"name": planned["name"]},
+        )
         node = self.store.reactivate_node(identifier)
         if node is None:
             raise StoreError(f"node {identifier!r} is not quarantined")
@@ -1623,6 +1671,18 @@ class TethergateServer:
         ttl_seconds: int = 0,
         label: str | None = None,
     ) -> dict[str, Any]:
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="session_grant",
+            outcome="requested",
+            payload={
+                "session_id": session_id,
+                "all_nodes": all_nodes,
+                "nodes": list(nodes or []),
+                "ttl_seconds": ttl_seconds,
+            },
+        )
         grant = self.store.grant_session(
             session_id,
             all_nodes=all_nodes,
@@ -1653,6 +1713,13 @@ class TethergateServer:
             raise StoreError(
                 "default-all is active; set the default to deny before revoking a session"
             )
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="session_revoke",
+            outcome="requested",
+            payload={"session_id": session_id},
+        )
         revoked = self.store.revoke_session(session_id)
         self.audit(
             actor="operator:local",
@@ -1666,6 +1733,13 @@ class TethergateServer:
     def set_default_access_control(self, mode: str, confirm: bool) -> dict[str, Any]:
         if mode == "all" and not confirm:
             raise StoreError("changing the default to all requires explicit confirmation")
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="session_default_change",
+            outcome="requested",
+            payload={"mode": mode, "confirmed": bool(confirm)},
+        )
         value = self.store.set_default_access(mode)
         self.audit(
             actor="operator:local",
