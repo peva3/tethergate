@@ -13,7 +13,7 @@ authors = [{ name = "peva3" }]
 dependencies = ["cryptography==50.0.2"]
 
 [project.optional-dependencies]
-dev = ["pytest==9.0.2", "ruff==0.15.1"]
+dev = ["pytest==9.0.3", "ruff==0.15.1"]
 
 [project.scripts]
 tethergate = "tethergate.cli:main"
