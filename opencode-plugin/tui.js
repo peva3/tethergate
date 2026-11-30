@@ -104,6 +104,112 @@ export default Plugin.define({
       toast(`Revoked node ${node}`)
     }
 
+    async function selectNode(sessionID, filter, title) {
+      const result = await rpc.nodeList({}, where())
+      const candidates = result.nodes.filter(filter)
+      if (candidates.length === 0) {
+        toast("No matching nodes", "warning")
+        return undefined
+      }
+      return ctx.ui.dialog.select({
+        title,
+        options: candidates.map((node) => ({
+          title: node.name,
+          value: node.name,
+          description: `${node.online ? "online" : "offline"} · ${node.status}${
+            node.cert_days_left === null
+              ? ""
+              : ` · cert ${node.cert_days_left}d`
+          }`,
+        })),
+      })
+    }
+
+    async function updateNode(sessionID) {
+      const node = await selectNode(
+        sessionID,
+        (entry) => entry.status === "active",
+        "tethergate · update agent",
+      )
+      if (!node) return
+      const action = await ctx.ui.dialog.select({
+        title: `tethergate · ${node}`,
+        options: [
+          { title: "Install current release", value: "update" },
+          { title: "Roll back to previous release", value: "rollback" },
+        ],
+      })
+      if (!action) return
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: `${action === "rollback" ? "Roll back" : "Update"} ${node}?`,
+        message:
+          "The agent verifies the bundle checksum, swaps releases atomically, and restarts under systemd.",
+        label: {
+          confirm: action === "rollback" ? "Roll back" : "Update",
+          cancel: "Cancel",
+        },
+      })
+      if (!confirmed) return
+      const result = await rpc.nodeUpdate(
+        { node, rollback: action === "rollback", sessionID },
+        where(),
+      )
+      toast(result.output)
+    }
+
+    async function renameNode(sessionID) {
+      const node = await selectNode(
+        sessionID,
+        (entry) => entry.status !== "retired",
+        "tethergate · rename node",
+      )
+      if (!node) return
+      const name = await ctx.ui.dialog.prompt({
+        title: `tethergate · rename ${node}`,
+        placeholder: "new node name",
+      })
+      if (name === undefined) return
+      await rpc.nodeRename({ node, name, sessionID }, where())
+      toast(`Renamed ${node} to ${name}`)
+    }
+
+    async function retireNode(sessionID) {
+      const node = await selectNode(
+        sessionID,
+        (entry) =>
+          entry.status === "revoked" || entry.status === "quarantined",
+        "tethergate · retire node",
+      )
+      if (!node) return
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: `Retire ${node}?`,
+        message:
+          "Audit history is kept. The original hostname becomes available for a fresh enrollment.",
+        label: { confirm: "Retire node", cancel: "Cancel" },
+      })
+      if (!confirmed) return
+      await rpc.nodeRetire({ node, sessionID }, where())
+      toast(`Retired ${node}`)
+    }
+
+    async function uninstallNode(sessionID) {
+      const node = await selectNode(
+        sessionID,
+        (entry) => entry.status === "active" && entry.online,
+        "tethergate · uninstall agent",
+      )
+      if (!node) return
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: `Uninstall the agent on ${node}?`,
+        message:
+          "This removes the systemd unit and agent files. The server record remains until you revoke it.",
+        label: { confirm: "Uninstall agent", cancel: "Cancel" },
+      })
+      if (!confirmed) return
+      const result = await rpc.nodeUninstall({ node, sessionID }, where())
+      toast(result.output)
+    }
+
     async function fleetInstaller(sessionID) {
       const label = await ctx.ui.dialog.prompt({
         title: "tethergate · fleet installer",
@@ -234,6 +340,22 @@ export default Plugin.define({
         }
         if (choice === "node-revoke") {
           await revokeNode(sessionID)
+          return
+        }
+        if (choice === "node-update") {
+          await updateNode(sessionID)
+          return
+        }
+        if (choice === "node-rename") {
+          await renameNode(sessionID)
+          return
+        }
+        if (choice === "node-retire") {
+          await retireNode(sessionID)
+          return
+        }
+        if (choice === "node-uninstall") {
+          await uninstallNode(sessionID)
           return
         }
         if (choice === "node-reset") {

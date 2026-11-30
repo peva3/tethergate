@@ -12,6 +12,7 @@ from tethergate.crypto import (
     load_or_create_ca,
     make_server_context,
     new_enrollment_token,
+    renew_client_cert,
     sign_client_csr,
     spki_pin,
     token_hash,
@@ -115,3 +116,39 @@ def test_tokens_are_hashed_and_formatted():
     assert token_hash(token) != token
     assert len(token_hash(token)) == 64
     assert not valid_token_format("short")
+
+
+def test_client_certificate_renewal_keeps_the_public_key(tmp_path):
+    master = load_master_key(tmp_path)
+    ca, ca_key = load_or_create_ca(tmp_path, master)
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(
+            x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "n")])
+        )
+        .sign(key, hashes.SHA256())
+    )
+    node_id = "22222222-2222-4222-8222-222222222222"
+    old_pem, _, _ = sign_client_csr(
+        ca,
+        ca_key,
+        csr.public_bytes(serialization.Encoding.PEM).decode(),
+        node_id,
+        "renew-node",
+    )
+    old_cert = x509.load_pem_x509_certificate(old_pem.encode())
+    new_pem, fingerprint, serial, expires = renew_client_cert(
+        ca,
+        ca_key,
+        old_cert.public_key(),
+        node_id,
+        "renew-node",
+    )
+    new_cert = x509.load_pem_x509_certificate(new_pem.encode())
+    assert len(fingerprint) == 64
+    assert serial
+    assert expires >= int(old_cert.not_valid_after_utc.timestamp())
+    assert new_cert.public_key().public_numbers() == key.public_key().public_numbers()
+    eku = new_cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH in eku

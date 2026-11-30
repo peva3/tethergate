@@ -176,6 +176,50 @@ Verification after this sweep:
   `node reset node-b` cleared quarantine and the agent reconnected.
 - Audit hash chain verified valid with 181 entries after the tests.
 
+## Fleet Readiness — 2026-12-01
+
+Goal: close every remaining gap between the working pilot and fleet deployment.
+
+| # | Status | Task |
+|---|--------|------|
+| F1 | ✅ | Add node certificate expiry tracking to the database, list/status output, and `/healthz` |
+| F2 | ✅ | Automatically renew node client certificates over mTLS inside a 30-day window, accepting the previous fingerprint until the agent saves the new certificate |
+| F3 | ✅ | Add `node rename` and `node retire`; retiring frees the original name for a replacement without resurrecting the old identity |
+| F4 | ✅ | Add versioned agent releases (`/opt/tethergate-agent/releases/<version>` + `current`/`previous` symlinks) in the installer |
+| F5 | ✅ | Push signed/checksummed agent updates over the mTLS channel; verify bundle SHA-256, version, and allowed members |
+| F6 | ✅ | Add `node update` and `node update --rollback` through the CLI/server control API |
+| F7 | ✅ | Add remote `node uninstall` using a transient systemd unit so the agent can remove itself cleanly |
+| F8 | ✅ | Add `tethergate backup create/inspect/restore` for state, CA/TLS material, and the local master key |
+| F9 | ✅ | Add safe audit retention with an HMAC-protected pruning anchor; keep the newest 1,000 entries |
+| F10 | ✅ | Add installer preflight for systemd, Python 3.10, required tools, architecture, OS release, and `--uninstall` |
+| F11 | ✅ | Separate the MCP and admin control sockets and document the dedicated-user host boundary |
+| F12 | ✅ | Add lifecycle/update controls to the `/tethergate` TUI, slash command, RPC service, and tests |
+| F13 | ✅ | Add regression tests for renewal, retire/rename, update/rollback, audit retention, backup, and uninstall |
+| F14 | ✅ | Run full Python/Node/ruff/compileall checks and rebuild the Docker image |
+| F15 | ✅ | Re-enroll a real node with the new versioned installer and verify update, rollback, certificate/status, and uninstall |
+| F16 | ✅ | Write fleet deployment/hardening/backup/upgrade runbooks and update README/ARCHITECTURE/SECURITY/COMMAND-POLICY |
+| F17 | 🔄 | Commit and push each logical unit, then record live verification evidence |
+
+## Fleet Readiness Live Verification — 2026-12-01
+
+- `pytest`: full suite passes; Node plugin tests **8/8**; ruff/compileall clean.
+- Docker image rebuilt and Compose container healthy; `/healthz` reports
+  `nodes_active: 1`, `nodes_online: 1`, `certs_expiring_30d: 0`,
+  `audit_retention_days: 90`.
+- Versioned installer was applied to the real node (`/opt/tethergate-agent/current`
+  points at `releases/0.3.0`).
+- `node update node-c` created and activated `releases/0.3.0-00b891a2`; the
+  release was live and the agent reconnected. `node rollback node-c` restored
+  `releases/0.3.0` and the agent stayed online.
+- `node uninstall node-c` removed the systemd unit, `/opt/tethergate-agent`, and
+  `/etc/tethergate-agent`; the unit became `inactive`/`not-found`.
+- A fresh per-node enrollment (`node-d`) installed the versioned layout from
+  scratch, enrolled over pinned HTTPS, and started under systemd.
+- `node rename node-d node-c` succeeded after retiring the old record; the retired
+  row remains as `node-c.retired-<id>` and the original name is active again.
+- MCP live calls returned the node list, executed `uname -a`, refused `rm -rf /`
+  with the protected-path rule, and the audit chain verified valid.
+
 ## UI notes
 
 - The daemon gate is complete and does not depend on the plugin. A missing menu cannot
@@ -311,3 +355,24 @@ Verification after this sweep:
 - **Test node:** `node-a` from `the test credentials file` (Ubuntu 26.04, systemd, Tailscale,
   passwordless sudo). The last full test installed over Tailscale, verified systemd,
   mTLS, remote exec, policy denial, audit, and revocation, then uninstalled the agent.
+
+
+## Fleet Readiness Verification — 2026-12-01
+
+- `pytest -q`: **225 tests** pass; Node plugin: **8/8** pass; ruff, compileall, and shell syntax checks clean.
+- Docker image rebuilt; Compose container healthy; `/healthz` reports
+  `{"ok":true,"nodes_active":1,"nodes_online":1,"certs_expiring_30d":0,"audit_retention_days":90}`.
+- Master key moved out of the data volume into the 0600 host `.env`; the server continued
+  using the same CA and the existing node reconnected.
+- Real node `node-a` re-enrolled through the versioned installer:
+  `/opt/tethergate-agent/current -> releases/0.3.0`, systemd active.
+- Live update through the OpenCode `/tethergate` flow created
+  `releases/0.3.0-00b891a2`, swapped `current`, and reconnected the agent. Rollback swapped
+  `current` back to `releases/0.3.0` and reconnected.
+- Remote `node uninstall` removed the unit, `/opt/tethergate-agent`, and
+  `/etc/tethergate-agent`; the agent was then re-enrolled as `node-d` from a fresh
+  versioned install. The server record was retired and the fresh node renamed to
+  `node-c`, leaving `node-c.retired-4bec1d01` as an audited tombstone.
+- MCP live calls through the OpenCode session listed the node and executed
+  `uname -a`; `rm -rf /` was denied by the node/session floor and the audit chain
+  verified valid.

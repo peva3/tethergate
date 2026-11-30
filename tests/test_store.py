@@ -265,3 +265,88 @@ def test_session_grant_expiry_and_invalid_inputs(store):
         assert store.get_session_grant("ses_test-expiry") is None
     finally:
         monkeypatch.undo()
+
+
+def test_certificate_renewal_keeps_both_fingerprints_and_expiry(store):
+    node = _node(store, "renew-node", "99999999-9999-4999-8999-999999999999")
+    assert node["status"] == "active"
+    store.set_cert_expiry(node["id"], 1234567890)
+    assert store.get_node(node["id"])["cert_expires_at"] == 1234567890
+    store.record_cert_renewal(node["id"], "a" * 64, "newserial", 1987654321)
+    # A node that reconnects with the old certificate before it saves the new
+    # one is still accepted, then the old fingerprint is cleared.
+    old = store.authenticate_node(node["cert_fingerprint"])
+    assert old is not None
+    renewed = store.authenticate_node("a" * 64)
+    assert renewed is not None
+    assert renewed["cert_expires_at"] == 1987654321
+    assert store.get_node(node["id"])["prev_cert_fingerprint"] is None
+
+
+def test_retire_node_frees_the_name_for_a_replacement(store):
+    node = _node(store, "replace-me", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    with pytest.raises(StoreError, match="revoke or quarantine"):
+        store.retire_node(node["id"])
+    store.revoke_node(node["id"])
+    retired = store.retire_node(node["id"])
+    assert retired["status"] == "retired"
+    assert retired["name"].startswith("replace-me.retired-")
+    token = store.add_enrollment_token("replace-me", 900)
+    replacement = store.consume_enrollment_token(
+        token["token"],
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "host2",
+        "b" * 64,
+        "serial2",
+        "0.3.0",
+    )
+    assert replacement["name"] == "replace-me"
+    assert store.get_node(node["id"])["status"] == "retired"
+
+
+def test_audit_retention_preserves_a_verifiable_anchor(store):
+    for index in range(6):
+        store.append_audit(
+            actor="test",
+            node_id=None,
+            action=f"entry-{index}",
+            outcome="ok",
+            payload={"index": index},
+        )
+    real_time = time.time
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr("tethergate.store.time.time", lambda: real_time() + 100000)
+        pruned = store.prune_audit(86400, keep=2)
+    finally:
+        monkeypatch.undo()
+    assert pruned == 4
+    result = store.verify_audit_chain()
+    assert result["valid"] is True
+    assert result["entries"] == 2
+    assert result["pruned"] == 4
+    assert len(store.audit_tail(10)) == 2
+
+
+def test_audit_retention_tamper_is_detected(store):
+    for index in range(4):
+        store.append_audit(
+            actor="test",
+            node_id=None,
+            action=f"entry-{index}",
+            outcome="ok",
+            payload={},
+        )
+    real_time = time.time
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr("tethergate.store.time.time", lambda: real_time() + 100000)
+        store.prune_audit(86400, keep=2)
+    finally:
+        monkeypatch.undo()
+    assert store.verify_audit_chain()["valid"] is True
+    with store._lock:
+        store._db.execute(
+            "UPDATE meta SET value='tampered' WHERE key='audit_anchor_hmac'"
+        )
+    assert store.verify_audit_chain()["valid"] is False

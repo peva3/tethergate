@@ -44,6 +44,36 @@ export function buildMenuOptions(data) {
       description: "Disable a node certificate immediately",
       category: "Nodes",
     },
+    {
+      title: "Update node agents…",
+      value: "node-update",
+      description: "Push the current release or roll back",
+      category: "Nodes",
+    },
+    {
+      title: "Rename a node…",
+      value: "node-rename",
+      description: "Change the display name without re-enrolling",
+      category: "Nodes",
+    },
+    ...(data.nodes.some(
+      (node) => node.status === "revoked" || node.status === "quarantined",
+    )
+      ? [
+          {
+            title: "Retire a node…",
+            value: "node-retire",
+            description: "Keep audit history and free the name for replacement",
+            category: "Nodes",
+          },
+        ]
+      : []),
+    {
+      title: "Uninstall an agent…",
+      value: "node-uninstall",
+      description: "Remove the service and files from a node",
+      category: "Nodes",
+    },
     ...(data.nodes.some((node) => node.status === "quarantined")
       ? [
           {

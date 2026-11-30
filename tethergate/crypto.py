@@ -467,6 +467,99 @@ def sign_client_csr(
     )
 
 
+def client_certificate_expiry(certificate_pem: str) -> int:
+    try:
+        cert = x509.load_pem_x509_certificate(certificate_pem.encode("ascii"))
+    except (ValueError, UnicodeEncodeError) as exc:
+        raise CryptoError("invalid client certificate PEM") from exc
+    return int(cert.not_valid_after_utc.timestamp())
+
+
+def renew_client_cert(
+    ca_cert: x509.Certificate,
+    ca_key,
+    public_key,
+    node_id: str,
+    node_name: str,
+) -> tuple[str, str, str, int]:
+    """Issue a fresh client certificate for an already-authenticated key."""
+    if not _NODE_NAME_RE.match(node_name):
+        raise CryptoError("invalid node name")
+    if not re.match(
+        r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", node_id
+    ):
+        raise CryptoError("invalid node id")
+    key_encipherment = False
+    if isinstance(public_key, ec.EllipticCurvePublicKey):
+        if public_key.curve.name != "secp256r1":
+            raise CryptoError("only P-256 client keys are accepted")
+    elif isinstance(public_key, rsa.RSAPublicKey):
+        if public_key.key_size < 2048:
+            raise CryptoError("RSA client keys must be at least 2048 bits")
+        key_encipherment = True
+    else:
+        raise CryptoError("unsupported client key type")
+
+    now = _utcnow()
+    subject = x509.Name(
+        [
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "tethergate node"),
+            x509.NameAttribute(NameOID.COMMON_NAME, node_id),
+        ]
+    )
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(ca_cert.subject)
+        .public_key(public_key)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - _dt.timedelta(minutes=5))
+        .not_valid_after(now + _dt.timedelta(days=CLIENT_VALIDITY_DAYS))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=key_encipherment,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False
+        )
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName(f"{node_id}.node.tethergate"),
+                    x509.DNSName(node_name),
+                ]
+            ),
+            critical=False,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()),
+            critical=False,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    der = cert.public_bytes(serialization.Encoding.DER)
+    return (
+        cert.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        hashlib.sha256(der).hexdigest(),
+        format(cert.serial_number, "x"),
+        int(cert.not_valid_after_utc.timestamp()),
+    )
+
+
 def make_server_context(
     cert_path: Path,
     key_path: Path,

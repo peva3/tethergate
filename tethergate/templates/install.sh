@@ -19,9 +19,23 @@ CONFIG=/etc/tethergate-agent/agent.json
 CERT=/etc/tethergate-agent/client.crt
 KEY=/etc/tethergate-agent/client.key
 CA=/etc/tethergate-agent/ca.crt
+AGENT_HOME=/opt/tethergate-agent
+CURRENT="$AGENT_HOME/current"
+SERVICE=/etc/systemd/system/tethergate-agent.service
 
 log() { printf '[tethergate] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+
+if [ "${1:-}" = "--uninstall" ]; then
+  [ "$(id -u)" -eq 0 ] || die "run as root"
+  log "uninstalling tethergate agent"
+  systemctl disable --now tethergate-agent.service >/dev/null 2>&1 || true
+  rm -f "$SERVICE"
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  rm -rf "$AGENT_HOME" /etc/tethergate-agent
+  log "tethergate agent removed; the server-side node record is unchanged"
+  exit 0
+fi
 
 [ "$(id -u)" -eq 0 ] || die "run as root: curl ... | sudo bash"
 [ -d /run/systemd/system ] || die "systemd is required"
@@ -30,16 +44,23 @@ for bin in curl python3 openssl sha256sum tar systemctl install hostname; do
 done
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' \
   || die "Python 3.10 or newer is required"
+case "$(uname -m)" in
+  x86_64|aarch64|arm64) ;;
+  *) die "unsupported architecture: $(uname -m)" ;;
+esac
+[ -r /etc/os-release ] || die "/etc/os-release is required"
+. /etc/os-release
+log "installing on ${PRETTY_NAME:-unknown Linux} ($(uname -m))"
 
 # Re-running the one-liner after a successful enrollment is an idempotent
 # restart. It must happen before downloads because the token is single-use.
 if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ] \
-   && [ -s /opt/tethergate-agent/tethergate/__init__.py ] \
-   && [ -s /opt/tethergate-agent/tethergate/agent.py ] \
-   && [ -s /opt/tethergate-agent/tethergate/policy.py ] \
-   && [ -s /opt/tethergate-agent/tethergate/protocol.py ] \
-   && [ -s /opt/tethergate-agent/tethergate/tripwire.py ] \
-   && [ -s /etc/systemd/system/tethergate-agent.service ]; then
+   && [ -s "$CURRENT/tethergate/__init__.py" ] \
+   && [ -s "$CURRENT/tethergate/agent.py" ] \
+   && [ -s "$CURRENT/tethergate/policy.py" ] \
+   && [ -s "$CURRENT/tethergate/protocol.py" ] \
+   && [ -s "$CURRENT/tethergate/tripwire.py" ] \
+   && [ -s "$SERVICE" ]; then
   python3 - "$CONFIG" "$SERVER_HOST" "$CONTROL_PORT" <<'PY' \
     || die "existing install targets a different server; remove it explicitly first"
 import json, sys
@@ -71,10 +92,23 @@ printf '%s  %s\n' "$BUNDLE_SHA" "$TMP/agent.tar.gz" | sha256sum -c - >/dev/null 
 printf '%s  %s\n' "$CA_SHA" "$TMP/ca.crt" | sha256sum -c - >/dev/null \
   || die "CA checksum mismatch"
 
-install -d -m 0755 /opt/tethergate-agent
+install -d -m 0755 "$AGENT_HOME" "$AGENT_HOME/releases"
 install -d -m 0700 /etc/tethergate-agent
-rm -rf /opt/tethergate-agent/tethergate
-tar -xzf "$TMP/agent.tar.gz" -C /opt/tethergate-agent
+STAGE="$(mktemp -d "$AGENT_HOME/releases/.staging-XXXXXX")"
+trap 'rm -rf "$TMP" "$STAGE"' EXIT
+tar -xzf "$TMP/agent.tar.gz" -C "$STAGE"
+for name in __init__.py agent.py policy.py protocol.py tripwire.py; do
+  [ -s "$STAGE/tethergate/$name" ] || die "agent bundle is missing tethergate/$name"
+done
+[ -s "$STAGE/tethergate-agent.service" ] || die "agent bundle is missing the service unit"
+RELEASE="$AGENT_HOME/releases/$AGENT_VERSION"
+rm -rf "$RELEASE"
+mv "$STAGE" "$RELEASE"
+if [ -L "$CURRENT" ]; then
+  OLD="$(readlink "$CURRENT")"
+  ln -sfn "$OLD" "$AGENT_HOME/previous"
+fi
+ln -sfn "$RELEASE" "$CURRENT"
 install -m 0644 "$TMP/ca.crt" "$CA"
 
 if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ]; then
@@ -168,7 +202,7 @@ with open(config, "w", encoding="utf-8") as handle:
 PY
 chmod 0600 "$CONFIG"
 
-install -m 0644 /opt/tethergate-agent/tethergate-agent.service \
+install -m 0644 "$CURRENT/tethergate-agent.service" \
   /etc/systemd/system/tethergate-agent.service
 systemctl daemon-reload
 systemctl enable tethergate-agent.service >/dev/null 2>&1 \

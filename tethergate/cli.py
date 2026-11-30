@@ -8,9 +8,11 @@ import json
 import logging
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .backup import BackupError, create_backup, inspect_backup, restore_backup
 from .client import ControlError, control_data
 from .crypto import CryptoError
 from .netutil import AddressPolicyError
@@ -70,14 +72,16 @@ def _cmd_node_list(args: argparse.Namespace) -> int:
         print("No nodes enrolled.")
         return 0
     print(
-        f"{'NAME':<20} {'ONLINE':<7} {'STATUS':<8} {'HOSTNAME':<24} "
+        f"{'NAME':<20} {'ONLINE':<7} {'STATUS':<10} {'CERT':<6} {'HOSTNAME':<24} "
         f"{'AGENT':<8} LAST SEEN"
     )
     for node in nodes:
+        cert = node.get("cert_days_left")
         print(
             f"{node.get('name', ''):<20} "
             f"{'yes' if node.get('online') else 'no':<7} "
-            f"{node.get('status', ''):<8} "
+            f"{node.get('status', ''):<10} "
+            f"{(str(cert) + 'd') if cert is not None else '-':<6} "
             f"{(node.get('hostname') or '-'):<24} "
             f"{(node.get('agent_version') or '-'):<8} "
             f"{_format_time(node.get('last_seen'))}"
@@ -102,6 +106,51 @@ def _cmd_node_reset(args: argparse.Namespace) -> int:
         timeout=15,
     )
     print(f"Re-enabled node {data.get('name')} ({data.get('id')}).")
+    return 0
+
+
+def _cmd_node_rename(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "nodes.rename", "node": args.node, "name": args.name},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(f"Renamed node to {data.get('name')} ({data.get('id')}).")
+    return 0
+
+
+def _cmd_node_retire(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "nodes.retire", "node": args.node},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(
+        f"Retired node {data.get('name')} ({data.get('id')}); "
+        "the original name is free for a replacement."
+    )
+    return 0
+
+
+def _cmd_node_update(args: argparse.Namespace) -> int:
+    command = "nodes.rollback" if args.rollback else "nodes.update"
+    data = control_data(
+        {"cmd": command, "node": args.node}, socket_path=args.socket, timeout=100
+    )
+    if not data.get("ok"):
+        print(f"update failed: {data.get('error', 'unknown error')}", file=sys.stderr)
+        return 1
+    print(f"{'Rolled back' if args.rollback else 'Updated'} {data.get('node')} to {data.get('version')}.")
+    return 0
+
+
+def _cmd_node_uninstall(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "nodes.uninstall", "node": args.node},
+        socket_path=args.socket,
+        timeout=30,
+    )
+    print(f"Uninstalled the agent on {data.get('node')}.")
     return 0
 
 
@@ -382,6 +431,32 @@ def build_parser() -> argparse.ArgumentParser:
     node_reset.add_argument("node")
     node_reset.add_argument("--socket")
     node_reset.set_defaults(func=_cmd_node_reset)
+    node_rename = node_sub.add_parser("rename", help="rename an enrolled node")
+    node_rename.add_argument("node")
+    node_rename.add_argument("name")
+    node_rename.add_argument("--socket")
+    node_rename.set_defaults(func=_cmd_node_rename)
+    node_retire = node_sub.add_parser(
+        "retire", help="retire a revoked node and free its name for replacement"
+    )
+    node_retire.add_argument("node")
+    node_retire.add_argument("--socket")
+    node_retire.set_defaults(func=_cmd_node_retire)
+    node_update = node_sub.add_parser(
+        "update", help="push and install the current agent release"
+    )
+    node_update.add_argument("node")
+    node_update.add_argument(
+        "--rollback", action="store_true", help="restore the previous release"
+    )
+    node_update.add_argument("--socket")
+    node_update.set_defaults(func=_cmd_node_update)
+    node_uninstall = node_sub.add_parser(
+        "uninstall", help="remove the agent from a node"
+    )
+    node_uninstall.add_argument("node")
+    node_uninstall.add_argument("--socket")
+    node_uninstall.set_defaults(func=_cmd_node_uninstall)
 
     session = sub.add_parser(
         "session", help="grant or revoke per-OpenCode-session node access"
@@ -458,6 +533,21 @@ def build_parser() -> argparse.ArgumentParser:
     policy_check.add_argument("command")
     policy_check.set_defaults(func=_cmd_policy_check)
 
+    backup = sub.add_parser("backup", help="create or restore encrypted state backups")
+    backup_sub = backup.add_subparsers(dest="backup_command", required=True)
+    backup_create = backup_sub.add_parser("create", help="write a backup archive")
+    backup_create.add_argument("output")
+    backup_create.set_defaults(func=_cmd_backup_create)
+    backup_inspect = backup_sub.add_parser("inspect", help="show backup metadata")
+    backup_inspect.add_argument("archive")
+    backup_inspect.set_defaults(func=_cmd_backup_inspect)
+    backup_restore = backup_sub.add_parser(
+        "restore", help="restore into TETHER_DATA (daemon must be stopped)"
+    )
+    backup_restore.add_argument("archive")
+    backup_restore.add_argument("--force", action="store_true")
+    backup_restore.set_defaults(func=_cmd_backup_restore)
+
     health = sub.add_parser("healthcheck", help="check daemon health")
     health.add_argument("--socket")
     health.set_defaults(func=_cmd_healthcheck)
@@ -467,11 +557,38 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _cmd_backup_create(args: argparse.Namespace) -> int:
+    data_dir = Path(os.environ.get("TETHER_DATA", "/data")).expanduser()
+    info = create_backup(data_dir, Path(args.output))
+    print(f"Backup written: {info['path']} ({info['size']} bytes)")
+    print("Included:", ", ".join(info["included"]) or "(nothing)")
+    print("Keep this archive offline and mode 0600; it can decrypt audit state.")
+    return 0
+
+
+def _cmd_backup_inspect(args: argparse.Namespace) -> int:
+    info = inspect_backup(Path(args.archive))
+    _print_json(info)
+    return 0
+
+
+def _cmd_backup_restore(args: argparse.Namespace) -> int:
+    data_dir = Path(os.environ.get("TETHER_DATA", "/data")).expanduser()
+    info = restore_backup(Path(args.archive), data_dir, force=args.force)
+    print(f"Restored backup into {info['data_dir']}")
+    print("Start the daemon and verify /healthz and the node list.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    level_name = os.environ.get(
+        "TETHER_LOG_LEVEL", "DEBUG" if args.verbose else "INFO"
+    ).upper()
+    level = getattr(logging, level_name, logging.INFO)
     logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
+        level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
@@ -480,7 +597,15 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return int(args.func(args))
-    except (ControlError, StoreError, CryptoError, AddressPolicyError, ServerError, OSError) as exc:
+    except (
+        ControlError,
+        StoreError,
+        CryptoError,
+        AddressPolicyError,
+        ServerError,
+        BackupError,
+        OSError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

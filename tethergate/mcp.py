@@ -1,14 +1,15 @@
 """MCP stdio bridge.
 
 OpenCode launches this process inside the daemon container. It speaks MCP over
-stdin/stdout and forwards tool calls over the local Unix control socket. It
-exposes no enrollment or revocation tools: those are operator-only CLI actions.
+stdin/stdout and forwards tool calls over the MCP-only Unix socket. It exposes no
+enrollment, revocation, update, or uninstall tools: those are operator-only actions.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 from typing import Any
 
@@ -16,6 +17,17 @@ from . import __version__
 from .client import ControlError, control_data
 
 LOG = logging.getLogger("tethergate.mcp")
+DEFAULT_MCP_SOCKET = "/run/tethergate/mcp.sock"
+
+
+def _control(payload: dict[str, Any], *, timeout: float = 15) -> Any:
+    return control_data(
+        payload,
+        socket_path=os.environ.get("TETHER_MCP_SOCKET", DEFAULT_MCP_SOCKET),
+        timeout=timeout,
+    )
+
+
 PROTOCOL_VERSION = "2024-11-05"
 SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18"}
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
@@ -122,7 +134,7 @@ def _call_tool(
 ) -> dict[str, Any]:
     try:
         if name == "remote_list_nodes":
-            data = control_data(
+            data = _control(
                 {
                     "cmd": "nodes.list",
                     "session_id": session_id,
@@ -147,7 +159,7 @@ def _call_tool(
                 return _tool_error("timeout_seconds must be an integer")
             if timeout < 1 or timeout > 300:
                 return _tool_error("timeout_seconds must be between 1 and 300")
-            data = control_data(
+            data = _control(
                 {
                     "cmd": "exec",
                     "actor": "mcp",
@@ -174,7 +186,7 @@ def _call_tool(
             command = arguments.get("command")
             if not isinstance(command, str) or not command:
                 return _tool_error("command is required")
-            data = control_data({"cmd": "policy.check", "command": command}, timeout=15)
+            data = _control({"cmd": "policy.check", "command": command}, timeout=15)
             return _json_text(data)
         if name == "remote_audit_tail":
             raw_limit = arguments.get("limit", 10)
@@ -186,7 +198,7 @@ def _call_tool(
                 return _tool_error("limit must be an integer")
             if limit < 1 or limit > 50:
                 return _tool_error("limit must be between 1 and 50")
-            data = control_data(
+            data = _control(
                 {
                     "cmd": "audit.tail",
                     "limit": limit,
@@ -195,7 +207,7 @@ def _call_tool(
                 },
                 timeout=15,
             )
-            verify = control_data({"cmd": "audit.verify"}, timeout=15)
+            verify = _control({"cmd": "audit.verify"}, timeout=15)
             return _json_text({"entries": data, "chain": verify})
         return _tool_error(f"unknown tool {name!r}")
     except ControlError as exc:

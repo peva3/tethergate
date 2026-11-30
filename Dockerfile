@@ -16,7 +16,8 @@ RUN pip install --no-cache-dir . \
 
 USER tether
 ENV TETHER_DATA=/data \
-    TETHER_SOCKET=/run/tethergate/control.sock
+    TETHER_SOCKET=/run/tethergate/control.sock \
+    TETHER_MCP_SOCKET=/run/tethergate/mcp.sock
 
 VOLUME ["/data"]
 EXPOSE 8787 8788

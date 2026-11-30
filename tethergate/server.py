@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import http.server
+import base64
 import json
 import logging
 import os
@@ -41,10 +42,12 @@ from .bundle import build_agent_bundle, bundle_sha256
 from .crypto import (
     CryptoError,
     ca_fingerprint,
+    client_certificate_expiry,
     ensure_server_cert,
     load_master_key,
     load_or_create_ca,
     make_server_context,
+    renew_client_cert,
     sign_client_csr,
     spki_pin,
     valid_token_format,
@@ -88,9 +91,11 @@ class ServerConfig:
     http_port: int
     control_port: int
     socket_path: Path
+    mcp_socket_path: Path
     public_host: str
     sans: tuple[str, ...]
     control_capability: str | None = None
+    audit_retention_days: int = 0
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -114,6 +119,11 @@ class ServerConfig:
         socket_path = Path(
             os.environ.get("TETHER_SOCKET", str(data_dir / "control.sock"))
         ).expanduser()
+        mcp_socket_path = Path(
+            os.environ.get("TETHER_MCP_SOCKET", str(data_dir / "mcp.sock"))
+        ).expanduser()
+        if mcp_socket_path == socket_path:
+            raise ServerError("admin and MCP control sockets must differ")
         sans: list[str] = [bind, public_host]
         if public_host in ("127.0.0.1", "::1", "localhost"):
             sans.extend(["localhost", "127.0.0.1", "::1"])
@@ -127,17 +137,23 @@ class ServerConfig:
                 raise ServerError(f"TETHER_SANS entry {extra!r} is not private: {exc}") from exc
             sans.append(extra)
         deduped = tuple(dict.fromkeys(sans))
+        try:
+            retention = int(os.environ.get("TETHER_AUDIT_RETENTION_DAYS", "0"))
+        except ValueError as exc:
+            raise ServerError("TETHER_AUDIT_RETENTION_DAYS must be an integer") from exc
         return cls(
             data_dir=data_dir,
             bind=bind,
             http_port=http_port,
             control_port=control_port,
             socket_path=socket_path,
+            mcp_socket_path=mcp_socket_path,
             public_host=public_host,
             sans=deduped,
             control_capability=(
                 os.environ.get("TETHER_CONTROL_CAPABILITY", "").strip() or None
             ),
+            audit_retention_days=max(0, min(retention, 3650)),
         )
 
 
@@ -297,8 +313,9 @@ class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
     daemon_threads = True
     request_queue_size = 32
 
-    def __init__(self, address, handler, app: "TethergateServer") -> None:
+    def __init__(self, address, handler, app: "TethergateServer", role: str) -> None:
         self.app = app
+        self.role = role
         self._slots = threading.BoundedSemaphore(32)
         super().__init__(address, handler)
 
@@ -530,6 +547,43 @@ class _AgentHandler(socketserver.BaseRequestHandler):
             hostname = str(hello.get("hostname", ""))[:255]
             agent_version = str(hello.get("agent_version", ""))[:64]
 
+            peer_cert = x509.load_der_x509_certificate(der)
+            peer_expiry = int(peer_cert.not_valid_after_utc.timestamp())
+            if int(node.get("cert_expires_at") or 0) != peer_expiry:
+                app.store.set_cert_expiry(node["id"], peer_expiry)
+            renewed_certificate: str | None = None
+            if peer_expiry - int(time.time()) <= 30 * 86400:
+                try:
+                    (
+                        renewed_certificate,
+                        new_fingerprint,
+                        new_serial,
+                        new_expiry,
+                    ) = renew_client_cert(
+                        app.ca_cert,
+                        app.ca_key,
+                        peer_cert.public_key(),
+                        node["id"],
+                        node["name"],
+                    )
+                    app.store.record_cert_renewal(
+                        node["id"], new_fingerprint, new_serial, new_expiry
+                    )
+                    app.audit(
+                        actor=f"node:{node['name']}",
+                        node_id=node["id"],
+                        action="cert_renew",
+                        outcome="ok",
+                        payload={
+                            "old_expires_at": peer_expiry,
+                            "new_expires_at": new_expiry,
+                            "new_serial": new_serial,
+                        },
+                    )
+                except (CryptoError, ValueError):
+                    LOG.exception("certificate renewal failed for %s", node["name"])
+                    renewed_certificate = None
+
             connection = NodeConnection(node, sock, self.client_address)  # type: ignore[arg-type]
             app.register_node(connection)
             connection.send(
@@ -540,6 +594,11 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                     "server_version": __version__,
                     "protocol_version": PROTOCOL_VERSION,
                     "server_time": int(time.time()),
+                    **(
+                        {"renewed_certificate": renewed_certificate}
+                        if renewed_certificate
+                        else {}
+                    ),
                 }
             )
             app.store.touch_node(node["id"], hostname, agent_version)
@@ -569,6 +628,12 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                 if kind == "result":
                     app.handle_agent_result(node["id"], message)
                     continue
+                if kind == "update_result":
+                    app.handle_agent_result(node["id"], message)
+                    continue
+                if kind == "uninstall_result":
+                    app.handle_agent_result(node["id"], message)
+                    continue
                 if kind == "pong":
                     continue
                 LOG.debug("unknown message from node %s: %s", node["name"], kind)
@@ -594,6 +659,7 @@ class _AgentHandler(socketserver.BaseRequestHandler):
 class _ControlHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         app: TethergateServer = self.server.app  # type: ignore[attr-defined]
+        role = str(getattr(self.server, "role", "admin"))
         sock: socket.socket = self.request  # type: ignore[assignment]
         try:
             raw_creds = sock.getsockopt(
@@ -619,7 +685,7 @@ class _ControlHandler(socketserver.BaseRequestHandler):
                     message = json.loads(raw.decode("utf-8"))
                     if not isinstance(message, dict):
                         raise ValueError("control message must be an object")
-                    response = app.handle_control(message)
+                    response = app.handle_control(message, role=role)
                 except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                     response = {"ok": False, "error": f"bad request: {exc}"}
                 except Exception as exc:  # noqa: BLE001 - local API boundary
@@ -707,15 +773,16 @@ class TethergateServer:
         self.http_server: _ThreadingHTTPServer | None = None
         self.control_server: _ThreadingTCPServer | None = None
         self.unix_server: _ThreadingUnixServer | None = None
+        self.mcp_server: _ThreadingUnixServer | None = None
         self._threads: list[threading.Thread] = []
         self._started_servers: list[tuple[Any, threading.Thread]] = []
+        self._audit_thread: threading.Thread | None = None
         self.http_port = config.http_port
         self.control_port = config.control_port
 
     # --------------------------------------------------------------- startup
 
-    def _prepare_unix_socket(self) -> None:
-        path = self.config.socket_path
+    def _prepare_unix_socket(self, path: Path) -> None:
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             path.parent.chmod(0o700)
@@ -766,12 +833,17 @@ class TethergateServer:
             )
             self.control_port = int(self.control_server.server_address[1])
 
-            self._prepare_unix_socket()
+            self._prepare_unix_socket(self.config.socket_path)
+            self._prepare_unix_socket(self.config.mcp_socket_path)
             self.unix_server = _ThreadingUnixServer(
-                str(self.config.socket_path), _ControlHandler, self
+                str(self.config.socket_path), _ControlHandler, self, "admin"
+            )
+            self.mcp_server = _ThreadingUnixServer(
+                str(self.config.mcp_socket_path), _ControlHandler, self, "mcp"
             )
             try:
                 os.chmod(self.config.socket_path, 0o600)
+                os.chmod(self.config.mcp_socket_path, 0o600)
             except OSError:
                 pass
 
@@ -779,6 +851,7 @@ class TethergateServer:
                 (self.http_server, "https"),
                 (self.control_server, "agent"),
                 (self.unix_server, "control"),
+                (self.mcp_server, "mcp"),
             ):
                 thread = threading.Thread(
                     target=server.serve_forever,
@@ -789,6 +862,13 @@ class TethergateServer:
                 self._threads.append(thread)
                 self._started_servers.append((server, thread))
             self._started.set()
+            if self.config.audit_retention_days:
+                self._audit_thread = threading.Thread(
+                    target=self._audit_retention_loop,
+                    name="tethergate-audit-retention",
+                    daemon=True,
+                )
+                self._audit_thread.start()
             LOG.info(
                 "tethergate %s listening on %s (https=%s control=%s) socket=%s",
                 __version__,
@@ -821,7 +901,12 @@ class TethergateServer:
                 server.server_close()
             except Exception:  # noqa: BLE001
                 pass
-        for server in (self.http_server, self.control_server, self.unix_server):
+        for server in (
+            self.http_server,
+            self.control_server,
+            self.unix_server,
+            self.mcp_server,
+        ):
             if server is None:
                 continue
             try:
@@ -831,15 +916,27 @@ class TethergateServer:
         self._started_servers.clear()
         for thread in self._threads:
             thread.join(timeout=2)
-        try:
-            self.config.socket_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        for socket_path in (self.config.socket_path, self.config.mcp_socket_path):
+            try:
+                socket_path.unlink(missing_ok=True)
+            except OSError:
+                pass
         try:
             self.store.close()
         except Exception:  # noqa: BLE001 - close is best-effort
             pass
         self._started.clear()
+
+    def _audit_retention_loop(self) -> None:
+        days = max(1, int(self.config.audit_retention_days))
+        while not self.stopping.is_set():
+            try:
+                pruned = self.store.prune_audit(days * 86400, keep=1000)
+                if pruned:
+                    LOG.info("pruned %s old audit entries (retention %s days)", pruned, days)
+            except Exception:  # noqa: BLE001 - retention is best-effort but logged
+                LOG.exception("audit retention failed")
+            self.stopping.wait(6 * 3600)
 
     def serve_forever(self) -> None:
         import signal
@@ -934,11 +1031,17 @@ class TethergateServer:
             raise StoreError("audit log unavailable; refusing the action") from exc
 
     def health(self) -> dict[str, Any]:
+        counts = self.store.node_count()
         return {
             "ok": True,
             "service": "tethergate",
             "version": __version__,
             "protocol_version": PROTOCOL_VERSION,
+            "nodes_active": counts.get("active", 0),
+            "nodes_online": len(self.online_nodes()),
+            "certs_expiring_30d": self.store.count_expiring_certs(30),
+            "audit_retention_days": self.config.audit_retention_days,
+            "uptime_seconds": int(time.time() - self.started_at),
         }
 
     def _audit_session_denied(
@@ -993,15 +1096,18 @@ class TethergateServer:
             "https_port": self.http_port,
             "control_port": self.control_port,
             "socket": str(self.config.socket_path),
+            "mcp_socket": str(self.config.mcp_socket_path),
             "ca_fingerprint": ca_fingerprint(self.ca_cert),
             "spki_pin": self.pin,
             "nodes_active": counts.get("active", 0),
             "nodes_revoked": counts.get("revoked", 0),
             "nodes_quarantined": counts.get("quarantined", 0),
+            "nodes_retired": counts.get("retired", 0),
             "nodes_online": len(online),
             "session_default_access": self.store.get_default_access(),
             "session_grants": self.store.session_count(),
             "audit_entries": self.store.audit_count(),
+            "audit_retention_days": self.config.audit_retention_days,
             "uptime_seconds": int(time.time() - self.started_at),
         }
 
@@ -1155,6 +1261,191 @@ class TethergateServer:
         )
         return node
 
+    def rename_node(self, identifier: str, new_name: str) -> dict[str, Any]:
+        planned = self.store.get_node(identifier)
+        if planned is None:
+            raise StoreError(f"node {identifier!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=planned["id"],
+            action="node_rename",
+            outcome="requested",
+            payload={"from": planned["name"], "to": new_name},
+        )
+        node = self.store.rename_node(identifier, new_name)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=node["id"],
+            action="node_rename",
+            outcome="ok",
+            payload={"from": planned["name"], "to": node["name"]},
+        )
+        return node
+
+    def retire_node(self, identifier: str) -> dict[str, Any]:
+        planned = self.store.get_node(identifier)
+        if planned is None:
+            raise StoreError(f"node {identifier!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=planned["id"],
+            action="node_retire",
+            outcome="requested",
+            payload={"name": planned["name"], "status": planned["status"]},
+        )
+        node = self.store.retire_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} cannot be retired")
+        connection = self.online_nodes().get(node["id"])
+        if connection is not None:
+            connection.close()
+        self.audit(
+            actor="operator:local",
+            node_id=node["id"],
+            action="node_retire",
+            outcome="ok",
+            payload={"name": node["name"], "original_name": planned["name"]},
+        )
+        return node
+
+    def update_agent(self, identifier: str, *, rollback: bool = False) -> dict[str, Any]:
+        node = self.store.get_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        if node["status"] != "active":
+            raise StoreError(f"node {node['name']} is {node['status']}")
+        connection = self._connection_for(node)
+        if connection is None:
+            raise StoreError(f"node {node['name']} is offline")
+        action = "agent_rollback" if rollback else "agent_update"
+        self.audit(
+            actor="operator:local",
+            node_id=node["id"],
+            action=action,
+            outcome="requested",
+            payload={"version": __version__, "rollback": rollback},
+        )
+        if not connection.exec_lock.acquire(blocking=False):
+            raise StoreError(f"node {node['name']} is busy with another command")
+        request_id = str(uuid.uuid4())
+        result_queue: queue.Queue = queue.Queue(maxsize=1)
+        with self._pending_lock:
+            self._pending[request_id] = {
+                "queue": result_queue,
+                "node_id": node["id"],
+                "created_at": time.time(),
+            }
+        try:
+            if rollback:
+                connection.send(
+                    {"type": "rollback_agent", "request_id": request_id}
+                )
+            else:
+                if len(self.bundle) > 1_400_000:
+                    raise ServerError("agent bundle is too large to push")
+                connection.send(
+                    {
+                        "type": "update_agent",
+                        "request_id": request_id,
+                        "version": __version__,
+                        "sha256": self.bundle_sha,
+                        "bundle": base64.b64encode(self.bundle).decode("ascii"),
+                    }
+                )
+            try:
+                result = result_queue.get(timeout=90)
+            except queue.Empty:
+                self.audit(
+                    actor="operator:local",
+                    node_id=node["id"],
+                    action=action,
+                    outcome="timeout",
+                    payload={"version": __version__, "rollback": rollback},
+                )
+                return {
+                    "node": node["name"],
+                    "ok": False,
+                    "error": "timed out waiting for the agent update",
+                }
+            ok = bool(result.get("update_ok"))
+            version = str(result.get("version", ""))
+            error = str(result.get("error", ""))
+            self.audit(
+                actor="operator:local",
+                node_id=node["id"],
+                action=action,
+                outcome="ok" if ok else "error",
+                payload={
+                    "version": version,
+                    "rollback": rollback,
+                    "error": error,
+                },
+            )
+            return {
+                "node": node["name"],
+                "ok": ok,
+                "version": version,
+                "rollback": rollback,
+                "error": error,
+            }
+        finally:
+            with self._pending_lock:
+                self._pending.pop(request_id, None)
+            connection.exec_lock.release()
+
+    def uninstall_agent(self, identifier: str) -> dict[str, Any]:
+        node = self.store.get_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        if node["status"] != "active":
+            raise StoreError(f"node {node['name']} is {node['status']}")
+        connection = self._connection_for(node)
+        if connection is None:
+            raise StoreError(f"node {node['name']} is offline")
+        self.audit(
+            actor="operator:local",
+            node_id=node["id"],
+            action="agent_uninstall",
+            outcome="requested",
+            payload={"name": node["name"]},
+        )
+        if not connection.exec_lock.acquire(blocking=False):
+            raise StoreError(f"node {node['name']} is busy with another command")
+        request_id = str(uuid.uuid4())
+        result_queue: queue.Queue = queue.Queue(maxsize=1)
+        with self._pending_lock:
+            self._pending[request_id] = {
+                "queue": result_queue,
+                "node_id": node["id"],
+                "created_at": time.time(),
+            }
+        try:
+            connection.send({"type": "uninstall", "request_id": request_id})
+            try:
+                result = result_queue.get(timeout=30)
+            except queue.Empty:
+                result = {"uninstall_ok": False, "error": "timed out"}
+            ok = bool(result.get("uninstall_ok"))
+            error = str(result.get("error", ""))
+            self.audit(
+                actor="operator:local",
+                node_id=node["id"],
+                action="agent_uninstall",
+                outcome="ok" if ok else "error",
+                payload={"name": node["name"], "error": error},
+            )
+            return {
+                "node": node["name"],
+                "ok": ok,
+                "error": error,
+            }
+        finally:
+            with self._pending_lock:
+                self._pending.pop(request_id, None)
+            connection.exec_lock.release()
+
     def list_nodes(
         self, session_id: str | None = None, *, gated: bool = False
     ) -> list[dict[str, Any]]:
@@ -1183,6 +1474,22 @@ class TethergateServer:
                     "quarantined_at": node.get("quarantined_at"),
                     "enrolled_at": node.get("enrolled_at"),
                     "last_seen": node.get("last_seen"),
+                    "cert_expires_at": node.get("cert_expires_at") or 0,
+                    "cert_days_left": (
+                        max(
+                            0,
+                            int(
+                                (
+                                    int(node.get("cert_expires_at") or 0)
+                                    - int(time.time())
+                                )
+                                / 86400
+                            ),
+                        )
+                        if node.get("cert_expires_at")
+                        else None
+                    ),
+                    "retired_at": node.get("retired_at"),
                     "connected_at": int(connection.connected_at)
                     if connection is not None
                     else None,
@@ -1554,6 +1861,7 @@ class TethergateServer:
             fingerprint,
             serial,
             agent_version,
+            client_certificate_expiry(certificate),
         )
         self.audit(
             actor="operator:local",
@@ -1618,6 +1926,7 @@ class TethergateServer:
                     fingerprint,
                     serial,
                     agent_version,
+                    client_certificate_expiry(certificate),
                 )
                 break
             except StoreError as exc:
@@ -1775,8 +2084,26 @@ class TethergateServer:
                 "in the daemon and CLI environment"
             )
 
-    def handle_control(self, message: dict[str, Any]) -> dict[str, Any]:
+    def handle_control(
+        self, message: dict[str, Any], *, role: str = "admin"
+    ) -> dict[str, Any]:
         command = message.get("cmd")
+        if role == "mcp":
+            allowed = {
+                "ping",
+                "status",
+                "nodes.list",
+                "policy.check",
+                "exec",
+                "audit.tail",
+                "audit.verify",
+            }
+            if command not in allowed:
+                raise StoreError(
+                    "this command is only available on the local admin socket"
+                )
+            if command == "exec" and str(message.get("actor", "mcp")) != "mcp":
+                raise StoreError("the MCP socket cannot run CLI-origin commands")
         if command == "ping":
             return {"ok": True, "data": {"pong": True}}
         if command == "status":
@@ -1802,6 +2129,40 @@ class TethergateServer:
             self._require_control_capability(message)
             identifier = str(message.get("node", ""))
             return {"ok": True, "data": self.reactivate_node(identifier)}
+        if command == "nodes.rename":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.rename_node(
+                    str(message.get("node", "")), str(message.get("name", ""))
+                ),
+            }
+        if command == "nodes.retire":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.retire_node(str(message.get("node", ""))),
+            }
+        if command == "nodes.update":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.update_agent(str(message.get("node", ""))),
+            }
+        if command == "nodes.rollback":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.update_agent(
+                    str(message.get("node", "")), rollback=True
+                ),
+            }
+        if command == "nodes.uninstall":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.uninstall_agent(str(message.get("node", ""))),
+            }
         if command == "fleet.add":
             self._require_control_capability(message)
             return {

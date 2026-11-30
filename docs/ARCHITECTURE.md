@@ -175,6 +175,10 @@ valid. The CA itself is not reissued.
 
 The MVP is a single daemon with SQLite, one execution per node at a time, and a maximum
 command timeout of 300 seconds. It is designed for a handful to dozens of nodes. It has
-no HA, no multi-tenant isolation, no remote admin API, no agent auto-update, and no
-shell/TTY support. These are deliberate scope limits; see
-[TODO.md](../TODO.md) for future work.
+no HA, no multi-tenant isolation, no remote admin API, and no shell/TTY support. These
+are deliberate scope limits; see [TODO.md](../TODO.md) for future work.
+
+Agent releases are versioned under `/opt/tethergate-agent/releases` with `current` and
+`previous` symlinks. The server pushes the current bundle over mTLS; the agent verifies
+its SHA-256 and version, installs a new release, and restarts. Rollback swaps the symlink
+and restores the release's unit file, so an update does not require re-enrollment.

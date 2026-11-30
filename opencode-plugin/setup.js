@@ -184,7 +184,36 @@ export async function runCommand(rpc, service, sessionID, text) {
       await rpc.nodeReactivate({ node, sessionID })
       return `Re-enabled node ${node}.`
     }
-    return "usage: /tethergate node list | node add NAME | node revoke NAME | node reset NAME"
+    if (sub === "rename") {
+      const node = parts[2]
+      const name = parts[3]
+      if (!node || !name) return "usage: /tethergate node rename OLD NEW"
+      await rpc.nodeRename({ node, name, sessionID })
+      return `Renamed node ${node} to ${name}.`
+    }
+    if (sub === "retire") {
+      const node = parts[2]
+      if (!node) return "usage: /tethergate node retire NAME"
+      await rpc.nodeRetire({ node, sessionID })
+      return `Retired node ${node}; its original name is free for a replacement.`
+    }
+    if (sub === "update" || sub === "rollback") {
+      const node = parts[2]
+      if (!node) return `usage: /tethergate node ${sub} NAME`
+      const result = await rpc.nodeUpdate({
+        node,
+        rollback: sub === "rollback",
+        sessionID,
+      })
+      return result.output
+    }
+    if (sub === "uninstall") {
+      const node = parts[2]
+      if (!node) return "usage: /tethergate node uninstall NAME"
+      const result = await rpc.nodeUninstall({ node, sessionID })
+      return result.output
+    }
+    return "usage: /tethergate node list | node add NAME | node revoke NAME | node reset NAME | node rename OLD NEW | node retire NAME | node update NAME | node rollback NAME | node uninstall NAME"
   }
   return "usage: /tethergate [grant all | grant node1,node2 | revoke | default deny | default all --yes | node add NAME | node list | node revoke NAME]"
 }
@@ -315,6 +344,68 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
         ),
       )
       return service.nodeReactivate(input.node)
+    },
+    nodeRename: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.node)
+      validNode(input.name)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          [`node:${input.node}`, `rename:${input.name}`],
+          `Rename node ${input.node} to ${input.name}?`,
+        ),
+      )
+      return service.nodeRename(input.node, input.name)
+    },
+    nodeRetire: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.node)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          [`node:${input.node}`, "action:retire"],
+          `Retire node ${input.node} and free its name for a replacement?`,
+        ),
+      )
+      return service.nodeRetire(input.node)
+    },
+    nodeUpdate: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.node)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          [
+            `node:${input.node}`,
+            input.rollback ? "action:rollback" : "action:update",
+          ],
+          input.rollback
+            ? `Roll back the agent on ${input.node} to the previous release?`
+            : `Install the current agent release on ${input.node}?`,
+        ),
+      )
+      return service.nodeUpdate(input.node, Boolean(input.rollback))
+    },
+    nodeUninstall: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.node)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          [`node:${input.node}`, "action:uninstall"],
+          `Remove the tethergate agent from ${input.node}? The server record will remain.`,
+        ),
+      )
+      return service.nodeUninstall(input.node)
     },
     fleetList: async () => ({ tokens: await service.fleetList() }),
     fleetRevoke: async (input) => {

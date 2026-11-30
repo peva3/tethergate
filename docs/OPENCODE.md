@@ -1,7 +1,10 @@
 # OpenCode setup
 
 OpenCode talks to `tethergate` over stdio. The bridge process runs inside the
-`tethergate` container and forwards requests to the daemon's Unix socket.
+`tethergate` container and forwards requests to the daemon's `mcp.sock`. That socket
+cannot run admin mutations; the separate `control.sock` is used only by the local admin
+CLI and the plugin. See [FLEET.md](FLEET.md) before running a hostile model as the same
+OS user as the Docker socket.
 
 ## Configuration
 
@@ -65,6 +68,11 @@ Use the OpenCode UI:
 /tethergate node list
 /tethergate node revoke workstation
 /tethergate node reset workstation
+/tethergate node rename old new
+/tethergate node retire old
+/tethergate node update workstation
+/tethergate node rollback workstation
+/tethergate node uninstall workstation
 /tethergate fleet add tailnet
 /tethergate fleet list
 /tethergate fleet revoke flt_...
@@ -147,6 +155,11 @@ Use the OpenCode UI:
 /tethergate node list
 /tethergate node revoke workstation
 /tethergate node reset workstation
+/tethergate node rename old new
+/tethergate node retire old
+/tethergate node update workstation
+/tethergate node rollback workstation
+/tethergate node uninstall workstation
 /tethergate fleet add tailnet
 /tethergate fleet list
 /tethergate fleet revoke flt_...

@@ -40,6 +40,8 @@ export class TethergateService {
       online: Boolean(node.online),
       status: String(node.status),
       quarantine_reason: String(node.quarantine_reason || ""),
+      cert_days_left:
+        typeof node.cert_days_left === "number" ? node.cert_days_left : null,
     }))
   }
 
@@ -64,6 +66,33 @@ export class TethergateService {
     name = TethergateService.validateNode(name)
     await this.run(["node", "reset", name])
     return { node: name }
+  }
+
+  async nodeRename(name, newName) {
+    name = TethergateService.validateNode(name)
+    newName = TethergateService.validateNode(newName)
+    await this.run(["node", "rename", name, newName])
+    return { node: newName }
+  }
+
+  async nodeRetire(name) {
+    name = TethergateService.validateNode(name)
+    await this.run(["node", "retire", name])
+    return { node: name }
+  }
+
+  async nodeUpdate(name, rollback = false) {
+    name = TethergateService.validateNode(name)
+    const args = ["node", "update", name]
+    if (rollback) args.push("--rollback")
+    const output = await this.run(args)
+    return { node: name, rollback, output }
+  }
+
+  async nodeUninstall(name) {
+    name = TethergateService.validateNode(name)
+    const output = await this.run(["node", "uninstall", name])
+    return { node: name, output }
   }
 
   async fleetAdd(label = "", ttlSeconds = 3600, maxUses = 50) {
@@ -140,6 +169,8 @@ export class TethergateService {
         online: Boolean(node.online),
         status: String(node.status),
         quarantine_reason: String(node.quarantine_reason || ""),
+        cert_days_left:
+          typeof node.cert_days_left === "number" ? node.cert_days_left : null,
       })),
     }
   }

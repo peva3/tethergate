@@ -8,6 +8,7 @@ const nodeSchema = {
     online: { type: "boolean" },
     status: { type: "string" },
     quarantine_reason: { type: "string" },
+    cert_days_left: { type: ["integer", "null"] },
   },
   required: ["id", "name", "online", "status"],
   additionalProperties: false,
@@ -133,6 +134,67 @@ export const Tethergate = Rpc.define({
         type: "object",
         properties: { node: { type: "string" } },
         required: ["node"],
+        additionalProperties: false,
+      },
+    },
+    nodeRename: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          node: { type: "string" },
+          name: { type: "string" },
+        },
+        required: ["sessionID", "node", "name"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { node: { type: "string" } },
+        required: ["node"],
+        additionalProperties: false,
+      },
+    },
+    nodeRetire: {
+      input: nodeChangeInput,
+      output: {
+        type: "object",
+        properties: { node: { type: "string" } },
+        required: ["node"],
+        additionalProperties: false,
+      },
+    },
+    nodeUpdate: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          node: { type: "string" },
+          rollback: { type: "boolean" },
+        },
+        required: ["sessionID", "node", "rollback"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          node: { type: "string" },
+          rollback: { type: "boolean" },
+          output: { type: "string" },
+        },
+        required: ["node", "rollback", "output"],
+        additionalProperties: false,
+      },
+    },
+    nodeUninstall: {
+      input: nodeChangeInput,
+      output: {
+        type: "object",
+        properties: {
+          node: { type: "string" },
+          output: { type: "string" },
+        },
+        required: ["node", "output"],
         additionalProperties: false,
       },
     },

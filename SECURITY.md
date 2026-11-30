@@ -53,12 +53,27 @@ it does not make root safe.
   (`CERT_REQUIRED`) signed by the local CA, then maps its SHA-256 fingerprint to an
   active node row. Revoked/unknown fingerprints are rejected before the protocol
   starts.
-- **Local control:** Unix socket mode 0600 in a 0700 directory, `SO_PEERCRED` UID
-  check. Privileged mutations and CLI-origin execution additionally require the
-  `TETHER_CONTROL_CAPABILITY` bearer value, so merely reaching the socket is not
-  enough to grant access. No TCP admin API.
+- **Local control:** two Unix sockets in a 0700 directory, `SO_PEERCRED` UID check.
+  `mcp.sock` admits only status/list/policy/exec/audit and rejects CLI-origin exec;
+  `control.sock` admits admin mutations and requires `TETHER_CONTROL_CAPABILITY`.
+  Merely reaching the admin socket is not enough to grant access. No TCP admin API.
+  The capability is a bearer secret, so do not expose it to an untrusted OpenCode user
+  or embed it in a model-visible environment.
 
 TLS 1.0/1.1 are disabled. Compression and renegotiation are disabled where supported.
+
+### Certificates, audit retention, and backups
+
+- Node certificates are valid for 365 days. The server automatically reissues a
+  certificate for the same public key during the final 30 days over the authenticated
+  mTLS channel; the old fingerprint is accepted until the agent saves the new one.
+  Expiry is shown in `node list` and `/healthz`, and renewal is audited.
+- Audit retention keeps the newest 1,000 rows. The pruned prefix is represented by an
+  HMAC anchor derived from the master key. `audit verify` detects retained-row edits,
+  anchor edits, and count/head mismatches even after pruning.
+- Backups contain the encrypted CA/TLS material and, for a local-key install, the master
+  key. Treat an archive as root-equivalent, keep it mode 0600 and offline, and restore it
+  only with the daemon stopped.
 
 ## Session authorization and rogue-model defenses
 
@@ -80,8 +95,10 @@ tools. The only supported surface is the OpenCode plugin:
 These text guards are defense in depth, not a same-user sandbox. A model that can
 write and execute a script as the OpenCode OS user can bypass the string check and
 call the local control socket. Run OpenCode as a dedicated unprivileged user without
-Docker access when the model itself is in scope as an attacker; the node hard floor
-still prevents irreversible host destruction.
+Docker access when the model itself is in scope as an attacker; give that user access
+only to `mcp.sock`, never `control.sock` or `TETHER_CONTROL_CAPABILITY`. The node hard
+floor still prevents irreversible host destruction. See
+[docs/FLEET.md](docs/FLEET.md) for the strict-mode boundary.
 - The daemon still enforces the session grant, the control capability, and the node
   command policy if a caller bypasses the UI.
 

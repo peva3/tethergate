@@ -1,0 +1,228 @@
+# Fleet Deployment Guide
+
+This is the operator runbook for taking Tethergate from a pilot to a fleet. It covers
+host hardening, master-key custody, backup/restore, enrollment, upgrades, certificate
+renewal, audit retention, and node retirement.
+
+> Tethergate gives an OpenCode session **root command execution** on enrolled nodes.
+> Treat the server host, the master key, and the admin socket as root-equivalent.
+
+## 1. Host boundary
+
+There are two deployment modes. Choose deliberately.
+
+### Trusted-model mode (current Compose default)
+
+The OpenCode process runs on the same host as the Tethergate daemon and can reach the
+Docker socket. The plugin forces an approval prompt for every authorization change, and
+the MCP socket rejects admin commands, but a model that can run arbitrary code as the
+same OS user can still bypass text guards or use Docker. The node hard floor remains the
+last line.
+
+Use this only when the operator trusts the model/tools with host-level access.
+
+### Strict mode (recommended for a hostile model)
+
+- Run OpenCode as a dedicated unprivileged user.
+- Do **not** add that user to the `docker` group and do not expose
+  `/var/run/docker.sock`.
+- Give that user access only to the MCP path, never the admin socket or
+  `TETHER_CONTROL_CAPABILITY`.
+- Keep enrollment, revocation, grants, fleet creation, updates, and uninstalls in a
+  root/admin terminal.
+
+The current Compose layout puts both sockets inside the daemon container. Strict mode
+therefore requires a host-side deployment or a socket proxy that exposes only
+`mcp.sock` to the unprivileged OpenCode user. Do not copy the control capability into
+that user's environment.
+
+The fundamental rule: if the model can read the admin capability or call the admin
+socket, the UI is an accident barrier, not a security boundary.
+
+## 2. Master key and CA custody
+
+Production startup requires `TETHER_MASTER_KEY` (or an existing local key from an older
+install). Generate a 32-byte base64url key:
+
+```bash
+python3 -c 'import base64,secrets;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())'
+```
+
+Store it outside the `tethergate-data` volume, for example in a root-only secret file,
+systemd credential, or password manager. Set `TETHER_ALLOW_LOCAL_KEY=0`.
+
+Losing the master key means losing the encrypted CA key and audit payloads; every node
+must be re-enrolled. Back up the key separately from the state archive.
+
+## 3. Backup and restore
+
+Create a consistent backup while the daemon is running:
+
+```bash
+docker exec tethergate tethergate backup create /data/tethergate-backup-$(date +%F).tar.gz
+docker cp tethergate:/data/tethergate-backup-$(date +%F).tar.gz ./backups/
+```
+
+The archive contains a SQLite snapshot, `ca/`, `tls/`, and `secrets/master.key` when the
+daemon uses a local key. It is mode 0600. Keep it encrypted at rest and offline.
+
+Inspect:
+
+```bash
+docker exec tethergate tethergate backup inspect /data/tethergate-backup-2026-12-01.tar.gz
+```
+
+Restore:
+
+```bash
+docker compose stop tethergate
+docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
+  --entrypoint tethergate tethergate:0.3.0 \
+  backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
+docker compose up -d tethergate
+curl -k https://$TETHER_BIND:8787/healthz
+docker exec tethergate tethergate node list
+```
+
+The daemon must be stopped during restore. Verify the CA fingerprint and node list
+before reconnecting agents.
+
+## 4. Deploy the server
+
+```bash
+git pull
+cp .env.example .env
+# edit TETHER_BIND, TETHER_PUBLIC_HOST, TETHER_MASTER_KEY,
+# and TETHER_CONTROL_CAPABILITY
+chmod 600 .env
+docker compose up -d --build
+docker compose ps
+curl -k https://$TETHER_BIND:8787/healthz
+```
+
+`/healthz` now includes active/online node counts, certificates expiring within 30 days,
+audit retention, and uptime.
+
+## 5. Enroll a pilot
+
+Use the OpenCode `/tethergate` menu or a root admin terminal:
+
+```bash
+docker exec tethergate tethergate node add pilot-1 --ttl 900
+```
+
+Run the printed one-liner on the node. Verify:
+
+```bash
+docker exec tethergate tethergate node list
+docker exec tethergate tethergate node update pilot-1   # versioned installs
+```
+
+Check that the unit is enabled and the config is `0600 root:root` on the node. Reboot the
+node once and confirm it reconnects.
+
+## 6. Fleet enrollment
+
+Create a short-lived fleet installer:
+
+```bash
+docker exec tethergate tethergate fleet add --label tailnet --ttl 3600 --max-uses 20
+```
+
+The bearer one-liner is reusable until the TTL or use limit is reached. Revoke it as soon
+as provisioning finishes. Use the **Manage fleet installers…** menu or:
+
+```bash
+docker exec tethergate tethergate fleet list
+docker exec tethergate tethergate fleet revoke flt_...
+```
+
+The installer preflights Linux architecture, systemd, Python 3.10, OpenSSL, curl, tar,
+and disk paths. It downloads only over pinned HTTPS, verifies the bundle and CA SHA-256,
+enrolls with a fresh key/CSR, and writes the config as `0600 root:root`.
+
+## 7. Upgrade agents
+
+```bash
+docker exec tethergate tethergate node list
+docker exec tethergate tethergate node update node-a
+docker exec tethergate tethergate node update node-a --rollback
+```
+
+The server pushes the current bundle over the existing mTLS channel. The agent checks
+the SHA-256, version, and allowed archive members, installs into a new
+`/opt/tethergate-agent/releases/<version>-<sha>` directory, swaps `current`, writes the
+unit, reloads systemd, acknowledges, and exits for systemd to restart.
+
+Rollback swaps `current` back to `previous` and restores that release's unit file. If a
+new release cannot start, the previous release remains on disk; reconnect and run
+`node update <name> --rollback`. A node that cannot connect must be repaired locally.
+
+Pre-versioned installs must be reinstalled once with the current installer before
+updates are available.
+
+## 8. Certificate renewal
+
+Node certificates are valid for 365 days. The server records `cert_expires_at` from the
+enrollment result and from the live peer certificate. Inside the final 30 days it issues
+a new certificate for the same public key over the authenticated mTLS connection, keeps
+the old fingerprint accepted until the next connection, and the agent writes the new
+certificate atomically.
+
+Watch:
+
+- `cert_days_left` in `node list --json` and the CLI CERT column.
+- `certs_expiring_30d` in `/healthz`.
+- Audit action `cert_renew`.
+
+If a node has been offline beyond expiry, its old certificate cannot authenticate.
+Re-enroll it through the normal flow (retire the old record first if you need the same
+name).
+
+## 9. Audit retention
+
+Compose sets `TETHER_AUDIT_RETENTION_DAYS=90`; `0` disables pruning. The retention loop
+keeps the newest 1,000 entries and records an HMAC-protected anchor for the pruned
+prefix in the same transaction. `audit verify` detects retained-row edits, anchor edits,
+and count/head mismatches.
+
+```bash
+docker exec tethergate tethergate audit verify
+docker exec tethergate tethergate audit tail --limit 50
+```
+
+Export important audit windows before lowering retention. Backups include the current
+retained rows and anchor.
+
+## 10. Replace, rename, retire, and uninstall
+
+```bash
+docker exec tethergate tethergate node rename old-name new-name
+docker exec tethergate tethergate node revoke old-name
+docker exec tethergate tethergate node retire old-name
+docker exec tethergate tethergate node uninstall old-name
+```
+
+Retire only a revoked or quarantined node. It keeps the row and audit history but renames
+the record to `<name>.retired-<id8>`, freeing the original name for a replacement.
+
+Remote uninstall schedules a transient systemd unit, removes the service and agent files,
+and exits. The server record remains; revoke/retire it afterwards.
+
+## 11. Monitoring and incident response
+
+- Poll `/healthz` from the private network.
+- Alert on `nodes_online` dropping, `certs_expiring_30d > 0`, or repeated audit
+  `connect` failures.
+- Revoke a compromised node immediately; revocation closes its live channel and removes
+  it from session grants.
+- `tripwire` events quarantine a node. Review the audit entry, then `node reset`.
+- Keep the daemon, base image, Python, and `cryptography` patched. Rebuild Compose and
+  run `node update` for agents.
+
+## 12. Capacity and limits
+
+The design target is dozens of nodes on one SQLite daemon, with one execution per node
+at a time and a 300-second command timeout. Still not implemented: HA, multi-tenant
+isolation, a remote admin API, shell/TTY sessions, and fleet-wide metrics. For hundreds
+of nodes, move state to PostgreSQL and add pagination/tagging before scaling.

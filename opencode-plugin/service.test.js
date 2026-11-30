@@ -31,6 +31,12 @@ function fakeRunner() {
     if (args[0] === "node" && args[1] === "reset") {
       return ""
     }
+    if (args[0] === "node" && ["rename", "retire", "uninstall"].includes(args[1])) {
+      return `node ${args[1]} ${args[2]}`
+    }
+    if (args[0] === "node" && args[1] === "update") {
+      return `node update ${args[2]}`
+    }
     if (args[0] === "fleet" && args[1] === "add") {
       return JSON.stringify({
         id: "flt_test",
@@ -191,4 +197,24 @@ test("invalid session ids and node names are rejected before spawning", async ()
     /invalid node name/,
   )
   assert.equal(state.calls.length, 0)
+})
+
+test("node lifecycle and update commands are argv-safe", async () => {
+  const { state, service } = fakeRunner()
+  await service.nodeRename("node-a", "node-a-new")
+  await service.nodeRetire("node-a-new")
+  const updated = await service.nodeUpdate("node-a", false)
+  assert.equal(updated.rollback, false)
+  await service.nodeUpdate("node-a", true)
+  await service.nodeUninstall("node-a")
+  const calls = state.calls.map((args) => args.join(" "))
+  assert.ok(calls.includes("node rename node-a node-a-new"))
+  assert.ok(calls.includes("node retire node-a-new"))
+  assert.ok(calls.includes("node update node-a"))
+  assert.ok(calls.includes("node update node-a --rollback"))
+  assert.ok(calls.includes("node uninstall node-a"))
+  await assert.rejects(
+    () => service.nodeRename("node-a", "../bad"),
+    /invalid node name/,
+  )
 })

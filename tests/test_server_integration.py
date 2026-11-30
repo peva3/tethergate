@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from tethergate.client import ControlError, control_data
 from tethergate.server import TethergateServer, ServerConfig, _redact_path
 from tethergate.store import StoreError
+from tethergate import crypto
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,6 +68,7 @@ def running_server(tmp_path, monkeypatch):
         http_port=0,
         control_port=0,
         socket_path=tmp_path / "data" / "control.sock",
+        mcp_socket_path=tmp_path / "data" / "mcp.sock",
         public_host="127.0.0.1",
         sans=("127.0.0.1", "localhost"),
     )
@@ -91,6 +93,7 @@ def test_existing_local_master_key_loads_without_opt_in(tmp_path, monkeypatch):
         http_port=0,
         control_port=0,
         socket_path=tmp_path / "data" / "control.sock",
+        mcp_socket_path=tmp_path / "data" / "mcp.sock",
         public_host="127.0.0.1",
         sans=("127.0.0.1",),
     )
@@ -297,6 +300,7 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
         # MCP stdio bridge against the same daemon.
         env = os.environ.copy()
         env["TETHER_SOCKET"] = str(server.config.socket_path)
+        env["TETHER_MCP_SOCKET"] = str(server.config.mcp_socket_path)
         env["PYTHONPATH"] = str(REPO_ROOT)
         requests = "\n".join(
             json.dumps(message)
@@ -476,6 +480,7 @@ def test_control_capability_blocks_unapproved_mutations(tmp_path, monkeypatch):
         http_port=0,
         control_port=0,
         socket_path=tmp_path / "data" / "control.sock",
+        mcp_socket_path=tmp_path / "data" / "mcp.sock",
         public_host="127.0.0.1",
         sans=("127.0.0.1", "localhost"),
         control_capability="cap-" + "a" * 32,
@@ -517,3 +522,46 @@ def test_audit_failure_blocks_control_mutations(running_server, monkeypatch):
     with pytest.raises(StoreError):
         running_server.set_default_access_control("all", confirm=True)
     assert running_server.store.get_default_access() == "deny"
+
+
+def test_expiring_node_certificate_is_renewed_over_mtls(
+    running_server, tmp_path, monkeypatch
+):
+    server = running_server
+    monkeypatch.setattr(crypto, "CLIENT_VALIDITY_DAYS", 10)
+    _, config_path = _enroll(server, tmp_path, name="renew-e2e")
+    config = json.loads(config_path.read_text())
+    cert_path = Path(config["cert_file"])
+    before = cert_path.read_text()
+    agent = _start_agent(config_path)
+    try:
+        node = _wait_online(server)
+        deadline = time.time() + 5
+        after = before
+        while time.time() < deadline and after == before:
+            after = cert_path.read_text()
+            time.sleep(0.1)
+        assert after != before
+        assert node["cert_days_left"] <= 10
+        actions = [entry["action"] for entry in server.store.audit_tail(20)]
+        assert "cert_renew" in actions
+    finally:
+        agent.terminate()
+        agent.wait(timeout=10)
+
+
+def test_mcp_socket_role_cannot_mutate_access(running_server):
+    server = running_server
+    with pytest.raises(StoreError, match="admin socket"):
+        server.handle_control({"cmd": "nodes.add", "name": "blocked"}, role="mcp")
+    with pytest.raises(StoreError, match="admin socket"):
+        server.handle_control(
+            {"cmd": "sessions.grant", "session_id": "ses_test-one", "all_nodes": True},
+            role="mcp",
+        )
+    with pytest.raises(StoreError, match="CLI-origin"):
+        server.handle_control(
+            {"cmd": "exec", "actor": "cli", "node": "x", "command": "id"},
+            role="mcp",
+        )
+    assert server.store.get_node("blocked") is None

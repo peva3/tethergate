@@ -8,10 +8,14 @@ allows them. Commands are executed as an argv vector, without a shell.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
+import io
 import json
 import logging
 import os
 import random
+import re
 import resource
 import shlex
 import shutil
@@ -21,6 +25,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -45,6 +50,15 @@ EXEC_TIMEOUT_MAX = 300
 MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_PROCESSES = 512
 MAX_OPEN_FILES = 1024
+MAX_UPDATE_BYTES = 1_500_000
+UPDATE_MEMBERS = {
+    "tethergate/__init__.py",
+    "tethergate/agent.py",
+    "tethergate/policy.py",
+    "tethergate/protocol.py",
+    "tethergate/tripwire.py",
+    "tethergate-agent.service",
+}
 
 
 def _apply_resource_limits() -> None:
@@ -138,6 +152,157 @@ def _setup_logging(verbose: bool = False) -> None:
     )
 
 
+def _save_certificate(path: Path, pem: str) -> None:
+    body = pem.strip()
+    if not body.startswith("-----BEGIN CERTIFICATE-----") or not body.endswith(
+        "-----END CERTIFICATE-----"
+    ):
+        raise ProtocolError("server sent an invalid certificate")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    fd, temp_name = tempfile.mkstemp(prefix=".cert-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as handle:
+            handle.write(body + "\n")
+        os.chmod(temp_name, 0o644)
+        os.replace(temp_name, path)
+    except BaseException:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _release_version(release: Path) -> str:
+    try:
+        text = (release / "tethergate" / "__init__.py").read_text(encoding="utf-8")
+    except OSError:
+        return release.name
+    match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    return match.group(1) if match else release.name
+
+
+def _extract_update(
+    data: bytes,
+    version: str,
+    home: Path | None = None,
+    release_name: str | None = None,
+) -> Path:
+    if not re.match(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$", version):
+        raise ValueError("invalid agent version")
+    home = home or Path("/opt/tethergate-agent")
+    if not (home / "current").is_symlink():
+        raise ValueError(
+            "legacy agent layout; reinstall with a current installer before updates"
+        )
+    releases = home / "releases"
+    releases.mkdir(parents=True, exist_ok=True, mode=0o755)
+    stage = Path(tempfile.mkdtemp(prefix=".staging-", dir=str(releases)))
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            members = archive.getmembers()
+            names = {member.name for member in members}
+            if names != UPDATE_MEMBERS:
+                raise ValueError("agent bundle contains unexpected files")
+            for member in members:
+                if not member.isfile() or member.size > MAX_UPDATE_BYTES:
+                    raise ValueError("agent bundle contains unsupported entries")
+                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                    raise ValueError("agent bundle path escapes the release directory")
+                target = stage / member.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                source = archive.extractfile(member)
+                if source is None:
+                    raise ValueError("agent bundle member is unreadable")
+                target.write_bytes(source.read())
+                os.chmod(target, 0o644)
+        init = (stage / "tethergate" / "__init__.py").read_text(encoding="utf-8")
+        match = re.search(r'__version__\s*=\s*"([^"]+)"', init)
+        if match is None or match.group(1) != version:
+            raise ValueError("agent bundle version does not match the update")
+        target = releases / (release_name or version)
+        if target.exists():
+            shutil.rmtree(target)
+        os.replace(stage, target)
+        return target
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+
+
+def _swap_symlink(link: Path, target: Path) -> None:
+    temporary = link.with_name(link.name + ".tmp")
+    try:
+        temporary.unlink()
+    except FileNotFoundError:
+        pass
+    os.symlink(str(target), temporary)
+    os.replace(temporary, link)
+
+
+def _install_update(
+    data: bytes,
+    sha256: str,
+    version: str,
+    home: Path | None = None,
+    service_target: Path | None = None,
+) -> str:
+    if len(data) > MAX_UPDATE_BYTES:
+        raise ValueError("agent bundle is too large")
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError("agent bundle checksum mismatch")
+    home = home or Path("/opt/tethergate-agent")
+    release = _extract_update(
+        data, version, home, release_name=f"{version}-{sha256[:8]}"
+    )
+    current = home / "current"
+    previous = home / "previous"
+    old_target = Path(os.readlink(current))
+    _swap_symlink(previous, old_target)
+    _swap_symlink(current, release)
+    service_source = release / "tethergate-agent.service"
+    target = service_target or Path("/etc/systemd/system/tethergate-agent.service")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(service_source.read_bytes())
+    os.chmod(target, 0o644)
+    subprocess.run(
+        ["systemctl", "daemon-reload"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return version
+
+
+def _rollback_update(
+    home: Path | None = None, service_target: Path | None = None
+) -> str:
+    home = home or Path("/opt/tethergate-agent")
+    current = home / "current"
+    previous = home / "previous"
+    if not current.is_symlink() or not previous.is_symlink():
+        raise ValueError("no previous agent release is available")
+    old_target = Path(os.readlink(current))
+    rollback_target = Path(os.readlink(previous))
+    if not rollback_target.is_dir():
+        raise ValueError("previous agent release is missing")
+    _swap_symlink(current, rollback_target)
+    _swap_symlink(previous, old_target)
+    service_source = rollback_target / "tethergate-agent.service"
+    if service_source.is_file():
+        target = service_target or Path("/etc/systemd/system/tethergate-agent.service")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(service_source.read_bytes())
+        os.chmod(target, 0o644)
+    subprocess.run(
+        ["systemctl", "daemon-reload"],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return _release_version(rollback_target)
+
+
 class Agent:
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
@@ -190,6 +355,10 @@ class Agent:
                 raise ProtocolError(f"unexpected handshake response: {ack.get('type')}")
             if ack.get("node_id") != self.config["node_id"]:
                 raise ProtocolError("server acknowledged a different node id")
+            renewed = ack.get("renewed_certificate")
+            if isinstance(renewed, str) and renewed.strip():
+                _save_certificate(Path(str(self.config["cert_file"])), renewed)
+                LOG.info("installed renewed client certificate")
             LOG.info("connected to server %s", ack.get("server_version", "?"))
             sock.settimeout(1.0)
             self._loop(sock, buffer)
@@ -224,6 +393,12 @@ class Agent:
         kind = message.get("type")
         if kind == "ping":
             self._send({"type": "pong", "ts": int(time.time())})
+            return
+        if kind in ("update_agent", "rollback_agent"):
+            self._handle_update(message, rollback=(kind == "rollback_agent"))
+            return
+        if kind == "uninstall":
+            self._handle_uninstall(message)
             return
         if kind != "exec":
             LOG.debug("ignoring message type %s", kind)
@@ -260,6 +435,119 @@ class Agent:
             daemon=True,
         )
         self.exec_thread.start()
+
+    def _handle_update(self, message: dict[str, Any], rollback: bool) -> None:
+        request_id = str(message.get("request_id", ""))
+        if not request_id:
+            return
+        if self.exec_thread is not None and self.exec_thread.is_alive():
+            self._send(
+                {
+                    "type": "update_result",
+                    "request_id": request_id,
+                    "update_ok": False,
+                    "error": "node is busy with a command",
+                }
+            )
+            return
+        try:
+            if rollback:
+                version = _rollback_update()
+            else:
+                encoded = str(message.get("bundle", ""))
+                try:
+                    data = base64.b64decode(encoded, validate=True)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("invalid update payload") from exc
+                version = _install_update(
+                    data,
+                    str(message.get("sha256", "")),
+                    str(message.get("version", "")),
+                )
+            self._send(
+                {
+                    "type": "update_result",
+                    "request_id": request_id,
+                    "update_ok": True,
+                    "version": version,
+                }
+            )
+            LOG.info("agent update installed: %s", version)
+            self.stop.set()
+        except Exception as exc:  # noqa: BLE001 - report update failure
+            LOG.exception("agent update failed")
+            self._send(
+                {
+                    "type": "update_result",
+                    "request_id": request_id,
+                    "update_ok": False,
+                    "error": str(exc),
+                }
+            )
+
+    def _handle_uninstall(self, message: dict[str, Any]) -> None:
+        request_id = str(message.get("request_id", ""))
+        if not request_id:
+            return
+        if self.exec_thread is not None and self.exec_thread.is_alive():
+            self._send(
+                {
+                    "type": "uninstall_result",
+                    "request_id": request_id,
+                    "uninstall_ok": False,
+                    "error": "node is busy with a command",
+                }
+            )
+            return
+        unit = f"tethergate-uninstall-{os.urandom(4).hex()}"
+        script = (
+            "sleep 2; systemctl disable --now tethergate-agent.service; "
+            "rm -f /etc/systemd/system/tethergate-agent.service; "
+            "systemctl daemon-reload; "
+            "rm -rf /opt/tethergate-agent /etc/tethergate-agent"
+        )
+        try:
+            completed = subprocess.run(
+                [
+                    "systemd-run",
+                    "--quiet",
+                    "--collect",
+                    "--unit",
+                    unit,
+                    "--on-active=3",
+                    "/bin/sh",
+                    "-c",
+                    script,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=15,
+                check=False,
+            )
+            if completed.returncode != 0:
+                detail = completed.stderr.decode("utf-8", errors="replace")[:500]
+                raise RuntimeError(detail or "systemd-run failed")
+        except Exception as exc:  # noqa: BLE001 - report uninstall failure
+            LOG.exception("agent uninstall could not be scheduled")
+            self._send(
+                {
+                    "type": "uninstall_result",
+                    "request_id": request_id,
+                    "uninstall_ok": False,
+                    "error": str(exc),
+                }
+            )
+            return
+        self._send(
+            {
+                "type": "uninstall_result",
+                "request_id": request_id,
+                "uninstall_ok": True,
+            }
+        )
+        LOG.info("agent uninstall scheduled")
+        self.stop.set()
 
     def _run_exec(self, request_id: str, command: str, timeout: int) -> None:
         try:

@@ -49,6 +49,11 @@ to retain state.
   payloads: no disk formatting, raw-device writes, boot/firmware changes, or
   protected-system-tree destruction; no copied-binary bypass.
 - Encrypted-at-rest CA key and audit payloads; enrollment tokens stored as hashes.
+- Versioned agent releases with checksum-verified update/rollback over the existing
+  mTLS channel; no inbound update port.
+- Node lifecycle: rename, retire/replace, and clean remote uninstall.
+- Node certificate expiry visibility and automatic renewal inside a 30-day window.
+- Encrypted state backups and HMAC-anchored audit retention.
 - Administration lives inside OpenCode. The TUI `/tethergate` menu and server-side
   `/tethergate` command are the only supported authorization paths; MCP tools cannot
   enroll, revoke, grant, or re-key nodes.
@@ -62,10 +67,11 @@ to retain state.
 
 ```text
 ┌─────────────────────────────── server host (Docker, host network) ──┐
-│  OpenCode ──stdio──> tethergate mcp ──Unix socket──> tethergate      │
+│  OpenCode ──stdio──> tethergate mcp ──mcp.sock──> tethergate          │
 │                                                        │             │
 │                       HTTPS 8787: installer/enrollment │             │
 │                       mTLS  8788: persistent agents ───┘             │
+│                       control.sock: admin mutations only             │
 │                       /data: CA, encrypted state, audit              │
 └──────────────────────────────────────────────────────────────────────┘
              ▲ outbound TLS from each node (no inbound ports)
@@ -298,13 +304,24 @@ Use `/tethergate` for all access and node changes:
 ```
 
 Revocation closes the live agent connection immediately and makes future mTLS
-connections fail. To re-enroll a revoked name, use a new node name.
+connections fail. To replace a machine or reuse its name, revoke then retire the old
+record; the original name becomes available for a fresh enrollment while the audit
+history remains. The MCP bridge uses a separate `mcp.sock` that rejects enrollment,
+revocation, grants, and fleet-admin commands even if a caller knows the control
+capability. The admin socket is for the local operator CLI and the OpenCode plugin; see
+[docs/FLEET.md](docs/FLEET.md) for the dedicated-user boundary.
 
 For container or audit-log diagnostics, `docker logs -f tethergate` is safe. The local
 CLI still exists for tests, packaging, and break-glass recovery, but it is not the
 supported authorization workflow and the plugin blocks model shell attempts to use it.
 
 ### Uninstall a node
+
+From OpenCode, use `/tethergate node uninstall <name>` or the **Uninstall an agent…**
+menu. The agent schedules a transient systemd unit, removes its service and files, and
+exits. The server record remains until you revoke/retire it.
+
+Manual fallback:
 
 ```bash
 sudo systemctl disable --now tethergate-agent
@@ -321,6 +338,19 @@ state database, and the audit log. Keep the master key safe. Production requires
 opt-in is it stored at `<data>/secrets/master.key` (0600). Losing it means losing the
 CA and re-enrolling every node.
 
+Back up and restore the encrypted state without stopping the daemon:
+
+```bash
+docker exec tethergate tethergate backup create /data/tethergate-backup.tar.gz
+docker cp tethergate:/data/tethergate-backup.tar.gz ./tethergate-backup.tar.gz
+docker exec tethergate tethergate backup inspect /data/tethergate-backup.tar.gz
+```
+
+Restore only while the daemon is stopped; see [docs/FLEET.md](docs/FLEET.md).
+
+Audit retention is enabled at 90 days in Compose. It keeps the newest 1,000 rows and an
+HMAC-protected anchor, so deleting the anchor or retained rows is still detected.
+
 ## Updating
 
 ```bash
@@ -328,8 +358,20 @@ git pull
 docker compose up -d --build
 ```
 
-The CA and state are preserved; existing nodes keep working. The MVP does not push new
-agent code to installed nodes; uninstall/re-enroll a node to update its agent.
+The CA and state are preserved; existing nodes keep working. Push new agent code to
+online nodes without re-enrollment:
+
+```bash
+docker exec tethergate tethergate node update <name>
+docker exec tethergate tethergate node update <name> --rollback
+```
+
+The agent verifies the bundle SHA-256 and version, installs into a new release directory,
+atomically swaps the `current` symlink, and restarts under systemd. Rollback swaps back
+to the previous release. Offline nodes can be updated when they reconnect. Nodes still
+running a pre-versioned layout must be reinstalled once with the current installer.
+
+Use `/tethergate node update <name>` or the **Update node agents…** menu in OpenCode.
 
 ## Development
 
@@ -346,6 +388,7 @@ Docker or a real node.
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md)
+- [Fleet deployment guide](docs/FLEET.md)
 - [OpenCode setup](docs/OPENCODE.md)
 - [Session gating](docs/SESSION-GATING.md)
 - [Command policy](docs/COMMAND-POLICY.md)
