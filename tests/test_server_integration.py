@@ -137,6 +137,48 @@ def _wait_online(server: RemoteMCPServer, timeout=15):
     raise AssertionError("agent did not come online")
 
 
+def _cli(server: RemoteMCPServer, *args: str) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["REMOTE_MCP_SOCKET"] = str(server.config.socket_path)
+    env["PYTHONPATH"] = str(REPO_ROOT)
+    return subprocess.run(
+        [sys.executable, "-m", "remote_mcp", *args],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_cli_json_contract_used_by_opencode_plugin(running_server, tmp_path):
+    server = running_server
+    _enroll(server, tmp_path)
+    session_id = "ses_cli-contract"
+    granted = _cli(
+        server,
+        "session",
+        "grant",
+        session_id,
+        "--node",
+        "node-e2e",
+    )
+    assert granted.returncode == 0, granted.stderr
+    sessions = json.loads(
+        _cli(server, "session", "list", "--json").stdout
+    )
+    assert sessions[0]["session_id"] == session_id
+    assert sessions[0]["node_names"] == ["node-e2e"]
+    access = json.loads(_cli(server, "access", "show", "--json").stdout)
+    assert access["default"] == "deny"
+    assert access["session_grants"][0]["session_id"] == session_id
+    nodes = json.loads(_cli(server, "node", "list", "--json").stdout)
+    assert nodes[0]["name"] == "node-e2e"
+    revoked = _cli(server, "session", "revoke", session_id)
+    assert revoked.returncode == 0, revoked.stderr
+    assert json.loads(_cli(server, "session", "list", "--json").stdout) == []
+
+
 def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
     server = running_server
     token, config_path = _enroll(server, tmp_path)
