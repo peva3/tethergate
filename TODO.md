@@ -55,7 +55,7 @@ an operator-configured remote S3-compatible destination.
 | 5 | ✅ | HTTPS bootstrap/enroll, mTLS agent listener, local Unix control socket |
 | 6 | ✅ | MCP stdio bridge with four tools; admin tools deliberately absent |
 | 7 | ✅ | Stdlib agent, systemd unit, pinned one-liner installer, automatic enrollment |
-| 8 | ✅ | 95 passing tests including live TLS, real agent, MCP bridge, replay/revocation |
+| 8 | ✅ | 112 passing tests including live TLS, real agent, MCP bridge, replay/revocation |
 | 9 | ✅ | Multi-stage-free Docker image, non-root UID 10001, read-only rootfs, host-network Compose |
 | 10 | ✅ | README, architecture, OpenCode, command-policy, Tailscale, security docs |
 | 11 | ✅ | Real node-a deployment over Tailscale: one-liner, systemd, mTLS, 13 MCP checks, revoke, uninstall |
