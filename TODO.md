@@ -553,3 +553,16 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   Node plugin: **58/58**; ruff, compileall, and `git diff --check` clean.
 - GitHub description, topics, issues, discussions, private vulnerability reporting,
   secret scanning, and push protection are enabled.
+
+## Public Repository Published — 2026-12-01
+
+- Repository is public at <https://github.com/peva3/tethergate> with description,
+  topics, issues, discussions, private vulnerability reporting, secret scanning,
+  and push protection enabled.
+- GitHub Release `v0.4.0` is published:
+  <https://github.com/peva3/tethergate/releases/tag/v0.4.0>.
+- History was rewritten to remove internal node names, Tailscale/LAN addresses,
+  and local credential paths; a fresh clone of `main` contains **47 commits** and
+  none of the audited identifiers.
+- Final verification: **238 non-integration Python tests**, **16 integration tests**,
+  **58/58 Node plugin tests**, ruff, compileall, shell syntax, and `git diff --check`.
