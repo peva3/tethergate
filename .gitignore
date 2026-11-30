@@ -1,21 +1,68 @@
+# Python
 __pycache__/
 *.py[cod]
-node_modules/
-opencode-plugin/node_modules/
+*.pyo
+*.pyd
 .venv/
 venv/
+env/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
 dist/
 build/
 *.egg-info/
+
+# Node
+node_modules/
+opencode-plugin/node_modules/
+npm-debug.log*
+
+# Runtime state and local data
 data/
 backups/
 *.db
-*.db-wal
-*.db-shm
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Credentials and keys
+.env
+.env.*
+!.env.example
+.npmrc
+.pypirc
+.netrc
 *.pem
 *.key
 *.crt
 *.csr
-.env
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+id_ecdsa*
+
+# Logs and archives
+*.log
+logs/
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+
+# Editors and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*.tmp

@@ -1,5 +1,10 @@
 # Tethergate
 
+[![npm](https://img.shields.io/npm/v/opencode-tethergate.svg)](https://www.npmjs.com/package/opencode-tethergate)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![MCP](https://img.shields.io/badge/MCP-compatible-6f42c1.svg)](https://modelcontextprotocol.io)
+
 Tethergate is a local MCP server plus a systemd node agent for running allow-listed
 root commands on enrolled LAN or Tailscale machines over mutual TLS. Nodes connect
 outbound to the server, so there is no SSH daemon, inbound node port, or shared VPN
@@ -286,6 +291,9 @@ node --test
 - [docs/OPENCODE.md](docs/OPENCODE.md) — OpenCode integration details
 - [CHANGELOG.md](CHANGELOG.md) — release history
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development and contribution guide
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — community standards
+- [SUPPORT.md](SUPPORT.md) — where to ask for help
+- [AGENTS.md](AGENTS.md) — guidance for AI-assisted contributions
 
 ## License
 

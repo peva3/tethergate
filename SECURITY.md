@@ -2,10 +2,22 @@
 
 ## Reporting
 
-Report vulnerabilities privately to the maintainer (`peva3`) rather than opening a
-public issue with exploit details. Include the version, deployment mode, and a
-minimal reproduction. Please allow time for a fix and coordinated disclosure before
+Report vulnerabilities privately through GitHub Security Advisories at
+<https://github.com/peva3/tethergate/security/advisories/new>. Do not open a public
+issue with exploit details. Include the version, deployment mode, and a minimal
+reproduction. Please allow time for a fix and coordinated disclosure before
 publishing details.
+
+## Supported versions
+
+| Version | Supported |
+| --- | --- |
+| 0.4.x | Yes |
+| 0.3.x and older | No |
+
+Only the latest release receives security fixes. Node agents are updated by the
+server's delayed canary rollout; `node update` and `node rollback` are the manual
+escape hatches.
 
 ## Goals
 

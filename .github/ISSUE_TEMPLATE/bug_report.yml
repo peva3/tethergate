@@ -1,0 +1,67 @@
+name: Bug report
+description: Report a reproducible Tethergate problem
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include secrets, private keys, bearer tokens, installer one-liners,
+        public IP addresses, or sensitive command output. Report security issues
+        privately through the Security link instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and the expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest sequence that reproduces the problem.
+      placeholder: |
+        1. Start Tethergate with ...
+        2. Run /tethergate ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tethergate version
+      description: Output of `tethergate --version` or the Docker image tag.
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      options:
+        - OpenCode plugin / slash command
+        - MCP tools
+        - Web UI
+        - Docker server
+        - Node agent / enrollment
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python/Node versions, deployment mode, and relevant logs with secrets removed.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I removed secrets and sensitive data from this report.
+          required: true
+        - label: I searched existing issues for the same problem.
+          required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/peva3/tethergate/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue with exploit details.
+  - name: Documentation and support
+    url: https://github.com/peva3/tethergate/blob/main/SUPPORT.md
+    about: Read the support guide before opening a question.

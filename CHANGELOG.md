@@ -22,6 +22,7 @@ All notable changes to Tethergate are documented here. The format follows
 
 ### Changed
 
+- Added public repository community files, issue forms, and hardened ignore rules.
 - Admin mutations are isolated from MCP tools through separate control and MCP
   Unix sockets.
 - Node enrollment and fleet installers use the configured public host, including

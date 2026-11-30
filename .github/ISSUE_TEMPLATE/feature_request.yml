@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest a focused improvement to Tethergate
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tethergate is intentionally small and security-first. Explain the problem
+        first; a feature that broadens the attack surface needs a strong case.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what currently blocks it?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the smallest change that solves the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing commands, scripts, or external tools you have tried.
+    validations:
+      required: false
+  - type: textarea
+    id: security
+    attributes:
+      label: Security impact
+      description: Does this add a new network listener, privilege, trust boundary, or command class?
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: This request is not a vulnerability report.
+          required: true
+        - label: I removed secrets and sensitive data from this request.
+          required: true

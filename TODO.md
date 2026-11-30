@@ -529,3 +529,16 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   proxy returned 200 with 200 sessions.
 - Verification: **254 Python tests**, **58/58 Node tests**, ruff/compileall/JS syntax
   and `git diff --check` clean.
+
+## Public Repository Preparation — 2026-12-01
+
+- MCP stdio `exit code 137` was traced to a container restart killing the
+  `docker exec` child, not a bridge crash. Reconnecting the per-location MCP
+  connection restored all four tools; no Tethergate code change was required.
+- Current-tree scrub replaced internal node names, Tailscale/LAN addresses, and
+  local credential paths in tests and the verification log with generic values.
+- Added `CODE_OF_CONDUCT.md`, `SUPPORT.md`, `AGENTS.md`, `.editorconfig`,
+  `.gitattributes`, `.github/CODEOWNERS`, issue forms, and a pull-request template.
+- Hardened `.gitignore` for `.env.*`, `.npmrc`, `.pypirc`, SSH keys, archives,
+  logs, coverage, and editor state while keeping `.env.example` tracked.
+- Final verification and public visibility are recorded in the release commit.
