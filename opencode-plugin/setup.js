@@ -125,7 +125,8 @@ export async function runCommand(rpc, service, sessionID, text) {
     return COMMAND_HELP
   }
   if (action === "status") {
-    return service.describe(await rpc.snapshot({ sessionID }))
+    const data = await rpc.snapshot({ sessionID })
+    return `${service.describe(data)}\n\n${nodeSummary(data.nodes)}`
   }
   if (action === "grant" && parts[1]?.toLowerCase() === "all") {
     const data = await rpc.grantAll({ sessionID })
@@ -243,13 +244,16 @@ export async function runCommand(rpc, service, sessionID, text) {
         rollback: sub === "rollback",
         sessionID,
       })
-      return result.output
+      return (
+        String(result.output || "").trim() ||
+        `${sub === "rollback" ? "Rolled back" : "Updated"} node ${node}.`
+      )
     }
     if (sub === "uninstall") {
       const node = parts[2]
       if (!node) return COMMAND_HELP
       const result = await rpc.nodeUninstall({ node, sessionID })
-      return result.output
+      return String(result.output || "").trim() || `Uninstalled the agent on ${node}.`
     }
     return COMMAND_HELP
   }

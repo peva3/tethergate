@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 
-import { formatError, setupTethergate } from "./setup.js"
+import { formatError, runCommand, setupTethergate } from "./setup.js"
 
 function fakeHarness({ denyPermission = false } = {}) {
   const calls = {
@@ -313,14 +313,17 @@ test("the /tethergate command prints every option when called without a subcomma
   }
 })
 
-test("the /tethergate status command shows the current access", async () => {
+test("the /tethergate status command shows access and nodes", async () => {
   const harness = await setup()
   await harness.commandExecute({
     sessionID: "ses_test-one",
     prompt: { text: "status" },
   })
   assert.deepEqual(harness.calls.synthetic, [
-    { sessionID: "ses_test-one", text: "granted" },
+    {
+      sessionID: "ses_test-one",
+      text: "granted\n\nnode-a: online (active)",
+    },
   ])
 })
 
@@ -377,5 +380,177 @@ test("formatError keeps RPC failures readable", () => {
   assert.equal(
     formatError({ _tag: "StoreError", code: "offline" }),
     '{"_tag":"StoreError","code":"offline"}',
+  )
+})
+
+function commandFixture() {
+  const calls = []
+  const snapshot = {
+    sessionID: "ses_test-one",
+    defaultAccess: "deny",
+    grantAll: false,
+    grantNodes: [],
+    expiresAt: null,
+    nodes: [
+      { id: "n1", name: "node-a", online: true, status: "active" },
+      { id: "n2", name: "node-e", online: false, status: "quarantined" },
+    ],
+  }
+  const rpc = {
+    async snapshot(input) {
+      calls.push(["snapshot", input])
+      return snapshot
+    },
+    async grantAll(input) {
+      calls.push(["grantAll", input])
+      return { ...snapshot, grantAll: true }
+    },
+    async grantNodes(input) {
+      calls.push(["grantNodes", input])
+      return { ...snapshot, grantNodes: input.nodes }
+    },
+    async revoke(input) {
+      calls.push(["revoke", input])
+      return snapshot
+    },
+    async setDefault(input) {
+      calls.push(["setDefault", input])
+      return { default: input.mode }
+    },
+    async nodeList() {
+      calls.push(["nodeList"])
+      return { nodes: snapshot.nodes }
+    },
+    async nodeAdd(input) {
+      calls.push(["nodeAdd", input])
+      return { name: input.name, command: "curl node" }
+    },
+    async nodeRevoke(input) {
+      calls.push(["nodeRevoke", input])
+      return { node: input.node }
+    },
+    async nodeReactivate(input) {
+      calls.push(["nodeReactivate", input])
+      return { node: input.node }
+    },
+    async nodeRename(input) {
+      calls.push(["nodeRename", input])
+      return { node: input.name }
+    },
+    async nodeRetire(input) {
+      calls.push(["nodeRetire", input])
+      return { node: input.node }
+    },
+    async nodeUpdate(input) {
+      calls.push(["nodeUpdate", input])
+      return {
+        output: input.rollback
+          ? `rolled back ${input.node}`
+          : `updated ${input.node}`,
+      }
+    },
+    async nodeUninstall(input) {
+      calls.push(["nodeUninstall", input])
+      return { output: "" }
+    },
+    async fleetAdd(input) {
+      calls.push(["fleetAdd", input])
+      return { command: "curl fleet" }
+    },
+    async fleetList() {
+      calls.push(["fleetList"])
+      return {
+        tokens: [
+          {
+            id: "flt_one",
+            label: "tailnet",
+            uses: 2,
+            maxUses: 50,
+            valid: true,
+          },
+          {
+            id: "flt_two",
+            label: "",
+            uses: 0,
+            maxUses: 3,
+            valid: false,
+          },
+        ],
+      }
+    },
+    async fleetRevoke(input) {
+      calls.push(["fleetRevoke", input])
+      return { id: input.id }
+    },
+  }
+  const service = {
+    describe(data) {
+      const scope = data.grantAll
+        ? "all nodes"
+        : data.grantNodes.length
+          ? data.grantNodes.join(", ")
+          : "no nodes"
+      return `this session has ${scope}`
+    },
+  }
+  return { rpc, service, calls }
+}
+
+test("every slash command returns actionable output", async (t) => {
+  const cases = {
+    status:
+      "this session has no nodes\n\nnode-a: online (active)\nnode-e: offline (quarantined)",
+    "grant all": "this session has all nodes",
+    "grant node-a, node-e": "this session has node-a, node-e",
+    revoke: "this session has no nodes",
+    "default deny": "default access for new sessions: deny",
+    "default all --yes": "default access for new sessions: all",
+    "node list":
+      "node-a: online (active)\nnode-e: offline (quarantined)",
+    "node add node-a": "curl node",
+    "node revoke node-a": "Revoked node node-a.",
+    "node reset node-a": "Re-enabled node node-a.",
+    "node rename node-a node-c": "Renamed node node-a to node-c.",
+    "node retire node-a":
+      "Retired node node-a; its original name is free for a replacement.",
+    "node update node-a": "updated node-a",
+    "node rollback node-a": "rolled back node-a",
+    "node uninstall node-a": "Uninstalled the agent on node-a.",
+    "fleet add tailnet": "curl fleet",
+    "fleet list":
+      "flt_one: tailnet — active, 2/50 uses\nflt_two: (no label) — revoked, 0/3 uses",
+    "fleet revoke flt_one": "Revoked fleet installer flt_one.",
+  }
+  for (const [text, expected] of Object.entries(cases)) {
+    await t.test(text, async () => {
+      const fixture = commandFixture()
+      assert.equal(
+        await runCommand(fixture.rpc, fixture.service, "ses_test-one", text),
+        expected,
+      )
+    })
+  }
+})
+
+test("node update falls back when the CLI output is empty", async () => {
+  const fixture = commandFixture()
+  fixture.rpc.nodeUpdate = async () => ({ output: "" })
+  assert.equal(
+    await runCommand(
+      fixture.rpc,
+      fixture.service,
+      "ses_test-one",
+      "node update node-a",
+    ),
+    "Updated node node-a.",
+  )
+  assert.equal(
+    await runCommand(
+      fixture.rpc,
+      fixture.service,
+      "ses_test-one",
+      "node rollback node-a",
+    ),
+    "Rolled back node node-a.",
   )
 })
