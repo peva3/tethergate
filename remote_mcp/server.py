@@ -12,12 +12,14 @@ Three listeners, all bound to one explicitly configured private address:
 
 from __future__ import annotations
 
+import datetime as _dt
 import hashlib
 import http.server
 import json
 import logging
 import os
 import queue
+import secrets
 import shlex
 import socket
 import socketserver
@@ -39,6 +41,7 @@ from .bundle import build_agent_bundle, bundle_sha256
 from .crypto import (
     CryptoError,
     ca_fingerprint,
+    derive_backup_keys,
     ensure_server_cert,
     load_master_key,
     load_or_create_ca,
@@ -62,6 +65,7 @@ from .protocol import (
     recv_message,
     send_message,
 )
+from .s3 import BackupS3Config, S3ConfigError
 from .store import Store, StoreError
 
 LOG = logging.getLogger("remote_mcp.server")
@@ -444,7 +448,7 @@ class _ControlHandler(socketserver.BaseRequestHandler):
             LOG.warning("cannot verify control socket peer credentials")
             return
         try:
-            sock.settimeout(360)
+            sock.settimeout(3700)
             handle = sock.makefile("rwb")
             while not app.stopping.is_set():
                 raw = handle.readline(MAX_CONTROL_LINE + 1)
@@ -507,6 +511,13 @@ class RemoteMCPServer:
             require_client_cert=True,
         )
         self.store = Store(self.data_dir / "state.db", self.master_key)
+        self.backup_s3: BackupS3Config | None = None
+        self.backup_error = ""
+        try:
+            self.backup_s3 = BackupS3Config.from_env()
+        except S3ConfigError as exc:
+            self.backup_error = str(exc)
+            LOG.error("backup destination configuration is invalid: %s", exc)
         self.bundle = build_agent_bundle()
         self.bundle_sha = bundle_sha256(self.bundle)
         self.ca_bytes = self.ca_path.read_bytes()
@@ -743,6 +754,12 @@ class RemoteMCPServer:
     def status(self) -> dict[str, Any]:
         counts = self.store.node_count()
         online = self.online_nodes()
+        backup_status: dict[str, Any] = {
+            "configured": self.backup_s3 is not None,
+            "error": self.backup_error,
+        }
+        if self.backup_s3 is not None:
+            backup_status["destination"] = self.backup_s3.public_status()
         return {
             "version": __version__,
             "protocol_version": PROTOCOL_VERSION,
@@ -757,6 +774,7 @@ class RemoteMCPServer:
             "nodes_revoked": counts.get("revoked", 0),
             "nodes_online": len(online),
             "audit_entries": self.store.audit_count(),
+            "backup": backup_status,
             "uptime_seconds": int(time.time() - self.started_at),
         }
 
@@ -984,6 +1002,338 @@ class RemoteMCPServer:
         finally:
             connection.exec_lock.release()
 
+    def _node_operation(
+        self,
+        identifier: str,
+        operation: str,
+        payload: dict[str, Any],
+        *,
+        timeout_seconds: int,
+        action: str,
+        audit_request: dict[str, Any],
+        actor: str = "mcp",
+    ) -> dict[str, Any]:
+        node = self.store.get_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        if node["status"] != "active":
+            raise StoreError(f"node {node['name']} is revoked")
+        connection = self._connection_for(node)
+        if connection is None:
+            raise StoreError(f"node {node['name']} is offline")
+        timeout_seconds = max(1, min(int(timeout_seconds), 3600))
+        if not connection.exec_lock.acquire(blocking=False):
+            raise StoreError(f"node {node['name']} is busy with another operation")
+        if not self.audit(
+            actor=actor,
+            node_id=node["id"],
+            action=action,
+            outcome="started",
+            payload=audit_request,
+        ):
+            connection.exec_lock.release()
+            return {
+                "ok": False,
+                "node": node["name"],
+                "error": "audit log unavailable; refusing to run operation",
+            }
+        request_id = str(uuid.uuid4())
+        result_queue: queue.Queue = queue.Queue(maxsize=1)
+        with self._pending_lock:
+            self._pending[request_id] = {
+                "queue": result_queue,
+                "node_id": node["id"],
+                "created_at": time.time(),
+            }
+        try:
+            message = {
+                "type": operation,
+                "request_id": request_id,
+                "timeout": timeout_seconds,
+                **payload,
+            }
+            connection.send(message)
+            try:
+                result = result_queue.get(timeout=timeout_seconds + 10)
+            except queue.Empty:
+                with self._pending_lock:
+                    self._pending.pop(request_id, None)
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action=action,
+                    outcome="timeout",
+                    payload={**audit_request, "timeout": timeout_seconds},
+                )
+                return {
+                    "ok": False,
+                    "node": node["name"],
+                    "error": f"timed out after {timeout_seconds + 10}s",
+                }
+            if "__error" in result:
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action=action,
+                    outcome="error",
+                    payload={**audit_request, "error": str(result["__error"])},
+                )
+                return {
+                    "ok": False,
+                    "node": node["name"],
+                    "error": str(result["__error"]),
+                }
+            if not result.get("ok"):
+                error = str(result.get("error", "operation failed"))
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action=action,
+                    outcome="error",
+                    payload={**audit_request, "error": error[:2000]},
+                )
+                return {"ok": False, "node": node["name"], "error": error}
+            data = result.get("data")
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action=action,
+                outcome="ok",
+                payload={
+                    **audit_request,
+                    "summary": self._operation_summary(operation, data),
+                },
+            )
+            return {"ok": True, "node": node["name"], "data": data}
+        except Exception as exc:
+            with self._pending_lock:
+                self._pending.pop(request_id, None)
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action=action,
+                outcome="error",
+                payload={**audit_request, "error": str(exc)},
+            )
+            if isinstance(exc, (ConnectionClosed, OSError)):
+                connection.close()
+            return {
+                "ok": False,
+                "node": node["name"],
+                "error": f"failed to run operation: {exc}",
+            }
+        finally:
+            connection.exec_lock.release()
+
+    @staticmethod
+    def _operation_summary(operation: str, data: Any) -> dict[str, Any]:
+        if not isinstance(data, dict):
+            return {}
+        if operation == "containers_list":
+            return {
+                "containers": len(data.get("containers") or []),
+                "truncated": data.get("truncated", False),
+            }
+        if operation == "containers_update":
+            return {
+                "dry_run": data.get("dry_run"),
+                "projects": [
+                    item.get("project") for item in data.get("projects") or []
+                ],
+                "updated": [
+                    item.get("project")
+                    for item in data.get("projects") or []
+                    if item.get("updated")
+                ],
+                "errors": data.get("errors") or [],
+                "unmanaged": len(data.get("unmanaged") or []),
+            }
+        if operation == "backup_plan":
+            return {
+                "containers": len(data.get("containers") or []),
+                "volumes": len(data.get("volumes") or []),
+                "bind_mounts": len(data.get("bind_mounts") or []),
+                "compose_projects": len(data.get("compose_projects") or []),
+                "compose_errors": data.get("compose_errors") or [],
+            }
+        if operation == "backup_create":
+            return {
+                "size_bytes": data.get("size_bytes"),
+                "sha256": data.get("sha256"),
+                "uploaded": data.get("uploaded"),
+                "volumes": data.get("volumes"),
+                "bind_mounts": data.get("bind_mounts"),
+            }
+        if operation == "backup_restore":
+            return {
+                "path": data.get("path"),
+                "restored": data.get("restored"),
+                "volumes": [
+                    item.get("name")
+                    for item in (data.get("manifest") or {}).get("volumes") or []
+                ],
+            }
+        return {}
+
+    def containers_list(self, identifier: str) -> dict[str, Any]:
+        return self._node_operation(
+            identifier,
+            "containers_list",
+            {},
+            timeout_seconds=120,
+            action="containers.list",
+            audit_request={},
+        )
+
+    def containers_update(
+        self,
+        identifier: str,
+        *,
+        project: str = "",
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        return self._node_operation(
+            identifier,
+            "containers_update",
+            {"project": project, "dry_run": bool(dry_run)},
+            timeout_seconds=1800,
+            action="containers.update",
+            audit_request={"project": project, "dry_run": bool(dry_run)},
+        )
+
+    def backup_plan(self, identifier: str) -> dict[str, Any]:
+        result = self._node_operation(
+            identifier,
+            "backup_plan",
+            {},
+            timeout_seconds=180,
+            action="backup.plan",
+            audit_request={},
+        )
+        if result.get("ok") and isinstance(result.get("data"), dict):
+            result["data"]["max_bytes"] = (
+                self.backup_s3.max_bytes if self.backup_s3 else None
+            )
+            result["data"]["destination_configured"] = self.backup_s3 is not None
+            result["data"]["destination_error"] = self.backup_error
+        return result
+
+    def backup_create(
+        self,
+        identifier: str,
+        *,
+        volume_names: list[str] | None = None,
+        bind_paths: list[str] | None = None,
+        include_compose: bool = True,
+    ) -> dict[str, Any]:
+        if self.backup_s3 is None:
+            raise StoreError(
+                self.backup_error
+                or "backup destination is not configured; set REMOTE_MCP_BACKUP_S3_*"
+            )
+        node = self.store.get_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        now = _dt.datetime.now(_dt.timezone.utc)
+        backup_id = uuid.uuid4().hex
+        object_key = self.backup_s3.object_key(node["name"], backup_id, now)
+        upload_url = self.backup_s3.presign_put(object_key, now)
+        enc_key, mac_key = derive_backup_keys(self.master_key, backup_id)
+        iv_hex = secrets.token_hex(16)
+        request_audit = {
+            "backup_id": backup_id,
+            "object_key": object_key,
+            "volumes": volume_names if volume_names is not None else ["*all*"],
+            "bind_mounts": bind_paths or [],
+            "include_compose": bool(include_compose),
+        }
+        result = self._node_operation(
+            identifier,
+            "backup_create",
+            {
+                "backup_id": backup_id,
+                "upload_url": upload_url,
+                "enc_key_hex": enc_key,
+                "mac_key_hex": mac_key,
+                "iv_hex": iv_hex,
+                "volume_names": volume_names,
+                "bind_paths": bind_paths or [],
+                "include_compose": bool(include_compose),
+                "max_bytes": self.backup_s3.max_bytes,
+                "allow_http": self.backup_s3.scheme != "https",
+            },
+            timeout_seconds=3600,
+            action="backup.create",
+            audit_request=request_audit,
+        )
+        if not result.get("ok"):
+            return result
+        data = result.get("data") or {}
+        saved = self.store.record_backup(
+            backup_id=backup_id,
+            node_id=node["id"],
+            object_key=object_key,
+            size_bytes=int(data.get("size_bytes") or 0),
+            sha256=str(data.get("sha256") or ""),
+            metadata={
+                "backup_id": backup_id,
+                "node": node["name"],
+                "object_key": object_key,
+                "volumes": data.get("volumes") or [],
+                "bind_mounts": data.get("bind_mounts") or [],
+                "compose_projects": data.get("compose_projects") or [],
+                "size_bytes": data.get("size_bytes"),
+                "sha256": data.get("sha256"),
+            },
+        )
+        return {
+            "ok": True,
+            "node": node["name"],
+            "data": {
+                **data,
+                "object_key": object_key,
+                "backup": saved,
+            },
+        }
+
+    def backup_restore(self, identifier: str, backup_id: str) -> dict[str, Any]:
+        if self.backup_s3 is None:
+            raise StoreError(
+                self.backup_error
+                or "backup destination is not configured; set REMOTE_MCP_BACKUP_S3_*"
+            )
+        node = self.store.get_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        backup = self.store.get_backup(backup_id)
+        if backup is None:
+            raise StoreError(f"backup {backup_id!r} not found")
+        if backup["node_id"] != node["id"]:
+            raise StoreError("backup belongs to a different node")
+        enc_key, mac_key = derive_backup_keys(self.master_key, backup_id)
+        download_url = self.backup_s3.presign_get(backup["object_key"])
+        result = self._node_operation(
+            identifier,
+            "backup_restore",
+            {
+                "backup_id": backup_id,
+                "download_url": download_url,
+                "enc_key_hex": enc_key,
+                "mac_key_hex": mac_key,
+                "allow_http": self.backup_s3.scheme != "https",
+            },
+            timeout_seconds=3600,
+            action="backup.restore",
+            audit_request={
+                "backup_id": backup_id,
+                "object_key": backup["object_key"],
+            },
+        )
+        return result
+
+    def list_backups(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.store.list_backups(limit)
+
     def handle_agent_result(self, node_id: str, message: dict[str, Any]) -> None:
         request_id = str(message.get("request_id", ""))
         if not request_id:
@@ -1123,4 +1473,54 @@ class RemoteMCPServer:
             }
         if command == "audit.verify":
             return {"ok": True, "data": self.store.verify_audit_chain()}
+        if command == "containers.list":
+            return {
+                "ok": True,
+                "data": self.containers_list(str(message.get("node", ""))),
+            }
+        if command == "containers.update":
+            return {
+                "ok": True,
+                "data": self.containers_update(
+                    str(message.get("node", "")),
+                    project=str(message.get("project", "")),
+                    dry_run=bool(message.get("dry_run", True)),
+                ),
+            }
+        if command == "backup.plan":
+            return {
+                "ok": True,
+                "data": self.backup_plan(str(message.get("node", ""))),
+            }
+        if command == "backup.create":
+            volumes = message.get("volumes")
+            binds = message.get("bind_mounts")
+            if volumes is not None and not isinstance(volumes, list):
+                raise ValueError("volumes must be a list")
+            if binds is not None and not isinstance(binds, list):
+                raise ValueError("bind_mounts must be a list")
+            return {
+                "ok": True,
+                "data": self.backup_create(
+                    str(message.get("node", "")),
+                    volume_names=[str(item) for item in volumes]
+                    if volumes is not None
+                    else None,
+                    bind_paths=[str(item) for item in binds] if binds else [],
+                    include_compose=bool(message.get("include_compose", True)),
+                ),
+            }
+        if command == "backup.list":
+            return {
+                "ok": True,
+                "data": self.list_backups(int(message.get("limit", 50))),
+            }
+        if command == "backup.restore":
+            return {
+                "ok": True,
+                "data": self.backup_restore(
+                    str(message.get("node", "")),
+                    str(message.get("backup_id", "")),
+                ),
+            }
         raise ValueError(f"unknown control command {command!r}")

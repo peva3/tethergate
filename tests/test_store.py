@@ -55,6 +55,32 @@ def test_token_expiry(store, monkeypatch):
         )
 
 
+def test_backup_metadata_is_recorded_and_encrypted(store):
+    node_info = store.add_enrollment_token("backup-node", 900)
+    node = store.consume_enrollment_token(
+        node_info["token"],
+        "55555555-5555-4555-8555-555555555555",
+        "host",
+        "b" * 64,
+        "serial",
+        "0.1.0",
+    )
+    store.record_backup(
+        backup_id="abc123",
+        node_id=node["id"],
+        object_key="prefix/node/file.tar.gz.enc",
+        size_bytes=1234,
+        sha256="c" * 64,
+        metadata={"volumes": ["secret-volume-name"]},
+    )
+    rows = store.list_backups()
+    assert rows[0]["node_name"] == "backup-node"
+    assert rows[0]["metadata"]["volumes"] == ["secret-volume-name"]
+    raw = store._db.execute("SELECT metadata FROM backups").fetchone()["metadata"]
+    assert "secret-volume-name" not in raw
+    assert store.get_backup("abc123")["size_bytes"] == 1234
+
+
 def test_node_auth_and_revoke(store):
     info = store.add_enrollment_token("node-three", 900)
     node = store.consume_enrollment_token(

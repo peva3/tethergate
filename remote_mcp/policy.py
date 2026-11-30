@@ -64,7 +64,7 @@ PROTECTED_TREES = (
     "/lib64",
     "/media",
     "/mnt",
-    "/opt/remote-mcp-agent",
+    "/opt",
     "/proc",
     "/root",
     "/sbin",

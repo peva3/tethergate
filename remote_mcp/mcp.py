@@ -94,6 +94,116 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "remote_containers_list",
+        "description": (
+            "List Docker containers on an enrolled node with image, state, ports, "
+            "mounts, and Compose project/service metadata. Read-only; no arbitrary "
+            "docker flags are exposed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"node": {"type": "string"}},
+            "required": ["node"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_containers_update",
+        "description": (
+            "Update Compose-managed containers on a node using their existing "
+            "root-owned Compose projects: pull images, then recreate with "
+            "`docker compose up -d --no-build`. Defaults to a dry-run plan. "
+            "Non-Compose containers are reported but not modified."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {"type": "string"},
+                "project": {
+                    "type": "string",
+                    "description": "Optional Compose project name; omit for all.",
+                },
+                "dry_run": {"type": "boolean", "default": True},
+            },
+            "required": ["node"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_backup_plan",
+        "description": (
+            "Inspect containers, named Docker volumes (with sizes), bind mounts, "
+            "and Compose config files to choose a backup set. Does not create data."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"node": {"type": "string"}},
+            "required": ["node"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_backup_create",
+        "description": (
+            "Create an encrypted tar.gz backup on the node (named volumes, Compose "
+            "files, container metadata, and explicitly selected bind mounts) and "
+            "upload it to the operator-configured S3-compatible destination using "
+            "a short-lived presigned URL. Omit volumes to include all named volumes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {"type": "string"},
+                "volumes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Named Docker volumes from remote_backup_plan.",
+                },
+                "bind_mounts": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Exact bind-mount source paths from the plan.",
+                },
+                "include_compose": {"type": "boolean", "default": True},
+            },
+            "required": ["node"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_backup_restore",
+        "description": (
+            "Download, HMAC-verify, decrypt, and extract a recorded backup into "
+            "`/var/tmp/remote-mcp-restore-<id>` on the node. It does not overwrite "
+            "live volumes; stop the relevant containers and move data manually."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {"type": "string"},
+                "backup_id": {"type": "string"},
+            },
+            "required": ["node", "backup_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_backup_list",
+        "description": "List backups recorded by the server (object key, size, hash, node).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "default": 50,
+                }
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 
@@ -162,6 +272,85 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             data = control_data({"cmd": "audit.tail", "limit": limit}, timeout=15)
             verify = control_data({"cmd": "audit.verify"}, timeout=15)
             return _json_text({"entries": data, "chain": verify})
+        if name == "remote_containers_list":
+            node = arguments.get("node")
+            if not isinstance(node, str) or not node:
+                return _tool_error("node is required")
+            data = control_data({"cmd": "containers.list", "node": node}, timeout=150)
+            return _json_text(data)
+        if name == "remote_containers_update":
+            node = arguments.get("node")
+            if not isinstance(node, str) or not node:
+                return _tool_error("node is required")
+            project = arguments.get("project", "")
+            if not isinstance(project, str):
+                return _tool_error("project must be a string")
+            dry_run = bool(arguments.get("dry_run", True))
+            data = control_data(
+                {
+                    "cmd": "containers.update",
+                    "node": node,
+                    "project": project,
+                    "dry_run": dry_run,
+                },
+                timeout=1830,
+            )
+            return _json_text(data)
+        if name == "remote_backup_plan":
+            node = arguments.get("node")
+            if not isinstance(node, str) or not node:
+                return _tool_error("node is required")
+            data = control_data({"cmd": "backup.plan", "node": node}, timeout=200)
+            return _json_text(data)
+        if name == "remote_backup_create":
+            node = arguments.get("node")
+            if not isinstance(node, str) or not node:
+                return _tool_error("node is required")
+            volumes = arguments.get("volumes")
+            bind_mounts = arguments.get("bind_mounts")
+            if volumes is not None and (
+                not isinstance(volumes, list)
+                or any(not isinstance(item, str) for item in volumes)
+            ):
+                return _tool_error("volumes must be an array of strings")
+            if bind_mounts is not None and (
+                not isinstance(bind_mounts, list)
+                or any(not isinstance(item, str) for item in bind_mounts)
+            ):
+                return _tool_error("bind_mounts must be an array of strings")
+            data = control_data(
+                {
+                    "cmd": "backup.create",
+                    "node": node,
+                    "volumes": volumes,
+                    "bind_mounts": bind_mounts,
+                    "include_compose": bool(arguments.get("include_compose", True)),
+                },
+                timeout=3630,
+            )
+            return _json_text(data)
+        if name == "remote_backup_restore":
+            node = arguments.get("node")
+            backup_id = arguments.get("backup_id")
+            if not isinstance(node, str) or not node:
+                return _tool_error("node is required")
+            if not isinstance(backup_id, str) or not backup_id:
+                return _tool_error("backup_id is required")
+            data = control_data(
+                {
+                    "cmd": "backup.restore",
+                    "node": node,
+                    "backup_id": backup_id,
+                },
+                timeout=3630,
+            )
+            return _json_text(data)
+        if name == "remote_backup_list":
+            limit = int(arguments.get("limit", 50))
+            if limit < 1 or limit > 200:
+                return _tool_error("limit must be between 1 and 200")
+            data = control_data({"cmd": "backup.list", "limit": limit}, timeout=20)
+            return _json_text(data)
         return _tool_error(f"unknown tool {name!r}")
     except ControlError as exc:
         return _tool_error(str(exc))
