@@ -31,3 +31,10 @@ def test_bundle_is_deterministic_and_contains_only_agent_files():
             assert member.mtime == 0
             assert member.mode == 0o644
             assert archive.extractfile(member).read()
+        service = archive.extractfile("tethergate-agent.service").read().decode()
+        assert "LimitCORE=0" in service
+        assert "LimitFSIZE=256M" in service
+        assert "LimitNOFILE=1024" in service
+        agent = archive.extractfile("tethergate/agent.py").read().decode()
+        assert "preexec_fn=" not in agent
+        assert "_apply_resource_limits()" in agent

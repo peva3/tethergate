@@ -22,7 +22,10 @@ TimeoutStopSec=20
 TasksMax=1024
 MemoryMax=4G
 CPUQuota=400%
-LimitNOFILE=4096
+LimitCORE=0
+LimitFSIZE=256M
+LimitNPROC=512
+LimitNOFILE=1024
 
 [Install]
 WantedBy=multi-user.target

@@ -48,7 +48,11 @@ MAX_OPEN_FILES = 1024
 
 
 def _apply_resource_limits() -> None:
-    """Bound accidental or malicious resource exhaustion in the child."""
+    """Bound accidental or malicious resource exhaustion for this process tree.
+
+    The agent applies these once at startup. Every command child inherits the
+    limits, so no ``preexec_fn`` is needed in the threaded agent.
+    """
     for kind, value in (
         (resource.RLIMIT_CORE, 0),
         (resource.RLIMIT_FSIZE, MAX_FILE_BYTES),
@@ -460,7 +464,6 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             env=env,
             start_new_session=True,
             close_fds=True,
-            preexec_fn=_apply_resource_limits,
         )
         out_thread = threading.Thread(
             target=_read_capped,
@@ -542,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
+    _apply_resource_limits()
     try:
         config = _load_config(Path(args.config))
     except ConfigError as exc:
