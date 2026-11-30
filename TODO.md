@@ -19,7 +19,7 @@
 | 5 | ✅ | Server daemon: pinned HTTPS installer/enrollment, mTLS agent control channel, Unix control socket |
 | 6 | ✅ | MCP stdio bridge: `remote_list_nodes`, `remote_node_exec`, `remote_policy_check`, `remote_audit_tail` |
 | 7 | ✅ | Node agent + one-command curl installer + systemd unit + automatic enrollment |
-| 8 | ✅ | Tests: unit, policy bypass cases, TLS rejection, token replay/expiry, end-to-end agent exec (95 tests) |
+| 8 | ✅ | Tests: unit, policy bypass cases, TLS rejection, token replay/expiry, end-to-end agent exec (112 tests) |
 | 9 | ✅ | Docker image + compose (host network, private bind only, non-root, read-only rootfs) |
 | 10 | ✅ | Documentation: quick start, OpenCode config, Tailscale/LAN security model, command policy |
 | 11 | ✅ | Deploy agent to real SSH node, verify systemd + mTLS + policy enforcement + uninstall |
