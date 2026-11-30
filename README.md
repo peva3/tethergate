@@ -26,7 +26,7 @@ not for untrusted multi-tenant hosts.
 
 - **No inbound node ports.** The agent opens an outbound TLS connection to the
   server and stays connected.
-- **Mutual TLS.** A local EC P-256 CA issues short-lived node certificates. A node
+- **Mutual TLS.** A local EC P-256 CA issues node certificates that rotate automatically. A node
   is authenticated by its certificate, not a shared password.
 - **One-command enrollment.** The server prints a curl one-liner with a
   short-lived, single-use or fleet token.
