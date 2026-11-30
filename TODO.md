@@ -100,7 +100,7 @@ regression test unless noted.
 | ✅ | Trusted executable lookup no longer searches `/usr/local` first |
 | ✅ | systemd unit no longer makes `/home` read-only or forces mode 077 on service files |
 | ✅ | Fleet label prompt cancellation does not create a token |
-| ⬜ | Fleet list/revoke UI (CLI exists; TUI only creates) |
+| ✅ | Fleet list/revoke UI: TUI **Manage fleet installers…**, `/tethergate fleet list`, `/tethergate fleet revoke ID`, permission-gated RPC |
 | ⚠️ | Control-socket actor/session id is client-asserted. Same-UID callers can forge it; the real boundary is the OpenCode permission prompt plus the node hard floor. Documented in SECURITY.md. |
 
 ### P3 — low / maintainability
@@ -113,7 +113,8 @@ regression test unless noted.
 | ✅ | Expired tokens are purged at startup |
 | ✅ | Audit payload fields are truncated to 8 KiB |
 | ✅ | Fleet revocation no longer returns the token hash |
-| ⬜ | Dependency/base-image pinning and remaining MCP framing nits |
+| ✅ | Pinned `cryptography==46.0.3` and the Python base image digest; test tools pinned |
+| ✅ | MCP framing: version negotiation, shutdown exit, notification-only batches, invalid batch members, 2 MiB request cap, per-line error isolation, finite integer validation |
 | ⬜ | Live node-a re-test after this remediation batch |
 
 ## UI notes

@@ -10,10 +10,10 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "peva3" }]
-dependencies = ["cryptography>=42"]
+dependencies = ["cryptography==46.0.3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest==9.0.2", "ruff==0.15.1"]
 
 [project.scripts]
 tethergate = "tethergate.cli:main"

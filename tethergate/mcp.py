@@ -17,6 +17,9 @@ from .client import ControlError, control_data
 
 LOG = logging.getLogger("tethergate.mcp")
 PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18"}
+MAX_REQUEST_BYTES = 2 * 1024 * 1024
+_SHUTDOWN = False
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -135,7 +138,13 @@ def _call_tool(
                 return _tool_error("node is required")
             if not isinstance(command, str) or not command:
                 return _tool_error("command is required")
-            timeout = int(arguments.get("timeout_seconds", 30))
+            raw_timeout = arguments.get("timeout_seconds", 30)
+            if isinstance(raw_timeout, bool):
+                return _tool_error("timeout_seconds must be an integer")
+            try:
+                timeout = int(raw_timeout)
+            except (TypeError, ValueError, OverflowError):
+                return _tool_error("timeout_seconds must be an integer")
             if timeout < 1 or timeout > 300:
                 return _tool_error("timeout_seconds must be between 1 and 300")
             data = control_data(
@@ -168,7 +177,13 @@ def _call_tool(
             data = control_data({"cmd": "policy.check", "command": command}, timeout=15)
             return _json_text(data)
         if name == "remote_audit_tail":
-            limit = int(arguments.get("limit", 10))
+            raw_limit = arguments.get("limit", 10)
+            if isinstance(raw_limit, bool):
+                return _tool_error("limit must be an integer")
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError, OverflowError):
+                return _tool_error("limit must be an integer")
             if limit < 1 or limit > 50:
                 return _tool_error("limit must be between 1 and 50")
             data = control_data(
@@ -198,11 +213,17 @@ def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(params, dict):
         return _text_error(request_id, -32602, "params must be an object")
     if method == "initialize":
+        requested = params.get("protocolVersion")
+        version = (
+            requested
+            if requested in SUPPORTED_PROTOCOL_VERSIONS
+            else PROTOCOL_VERSION
+        )
         return {
             "jsonrpc": "2.0",
             "id": request_id,
             "result": {
-                "protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
+                "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": "tethergate", "version": __version__},
             },
@@ -230,6 +251,8 @@ def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": request_id, "result": {}}
     if method == "shutdown":
+        global _SHUTDOWN
+        _SHUTDOWN = True
         return {"jsonrpc": "2.0", "id": request_id, "result": None}
     if method == "notifications/cancelled":
         return None
@@ -252,27 +275,46 @@ def _process(raw: bytes) -> dict[str, Any] | list[dict[str, Any]] | None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return _text_error(None, -32700, "parse error")
     if isinstance(payload, list):
+        if not payload:
+            return _text_error(None, -32600, "invalid request")
         responses = []
         for item in payload:
-            if isinstance(item, dict):
-                response = _handle(item)
-                if response is not None:
-                    responses.append(response)
-        return responses
+            if not isinstance(item, dict):
+                responses.append(_text_error(None, -32600, "invalid request"))
+                continue
+            response = _handle(item)
+            if response is not None:
+                responses.append(response)
+        return responses or None
     if not isinstance(payload, dict):
         return _text_error(None, -32600, "invalid request")
     return _handle(payload)
 
 
+def _write(response: dict[str, Any] | list[dict[str, Any]]) -> None:
+    sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
 def serve_stdio() -> int:
-    for line in sys.stdin.buffer:
+    while not _SHUTDOWN:
+        line = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
+        if not line:
+            break
+        if len(line) > MAX_REQUEST_BYTES:
+            while line and not line.endswith(b"\n"):
+                line = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
+            _write(_text_error(None, -32600, "request too large"))
+            continue
         if not line.strip():
             continue
-        response = _process(line)
-        if response is None:
-            continue
-        sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
-        sys.stdout.flush()
+        try:
+            response = _process(line)
+        except Exception:
+            LOG.exception("MCP request failed")
+            response = _text_error(None, -32603, "internal error")
+        if response is not None:
+            _write(response)
     return 0
 
 

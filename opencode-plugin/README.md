@@ -57,6 +57,7 @@ Run `/tethergate`:
 - **Revoke this session** — remove the explicit grant.
 - **Enroll a node…** — create a one-time installer and display the command.
 - **Create fleet installer…** — create one reusable one-liner for all machines.
+- **Manage fleet installers…** — review use counts and revoke a reusable one-liner.
 - **Revoke a node…** — disable a node certificate immediately.
 - **Re-enable a quarantined node…** — appears when a tripwire has isolated a node.
   Review the audit entry before clearing the quarantine.

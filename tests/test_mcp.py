@@ -1,0 +1,122 @@
+import json
+
+import pytest
+
+from tethergate import mcp
+
+
+def _process(payload):
+    return mcp._process(json.dumps(payload).encode())
+
+
+def test_initialize_negotiates_a_supported_version():
+    response = _process(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2099-01-01"},
+        }
+    )
+    assert response["result"]["protocolVersion"] == mcp.PROTOCOL_VERSION
+    assert response["result"]["serverInfo"]["name"] == "tethergate"
+
+
+def test_batch_with_only_notifications_has_no_response():
+    response = _process(
+        [{"jsonrpc": "2.0", "method": "notifications/initialized"}]
+    )
+    assert response is None
+
+
+def test_batch_reports_invalid_members():
+    response = _process(
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            "not-an-object",
+        ]
+    )
+    assert response[0]["result"] == {}
+    assert response[1]["error"]["code"] == -32600
+
+
+def test_oversized_timeout_is_rejected_not_crashed():
+    response = _process(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "remote_node_exec",
+                "arguments": {
+                    "node": "node",
+                    "command": "true",
+                    "timeout_seconds": 1e999,
+                },
+            },
+        }
+    )
+    assert response["result"]["isError"] is True
+    assert "integer" in response["result"]["content"][0]["text"]
+
+
+def test_boolean_limit_is_rejected():
+    response = _process(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "remote_audit_tail",
+                "arguments": {"limit": True},
+            },
+        }
+    )
+    assert response["result"]["isError"] is True
+
+
+def test_shutdown_sets_exit_flag():
+    mcp._SHUTDOWN = False
+    response = _process(
+        {"jsonrpc": "2.0", "id": 1, "method": "shutdown"}
+    )
+    assert response["result"] is None
+    assert mcp._SHUTDOWN is True
+    mcp._SHUTDOWN = False
+
+
+def test_oversized_request_is_rejected(monkeypatch, capsys):
+    class Input:
+        def __init__(self):
+            self.lines = [
+                b"{" + b" " * (mcp.MAX_REQUEST_BYTES + 1),
+                b"",
+            ]
+
+        def readline(self, _limit):
+            return self.lines.pop(0) if self.lines else b""
+
+    monkeypatch.setattr(mcp.sys, "stdin", type("In", (), {"buffer": Input()})())
+    assert mcp.serve_stdio() == 0
+    error = json.loads(capsys.readouterr().out)
+    assert error["error"]["code"] == -32600
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+def test_infinite_timeout_is_rejected(value):
+    response = _process(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "remote_node_exec",
+                "arguments": {
+                    "node": "node",
+                    "command": "true",
+                    "timeout_seconds": value,
+                },
+            },
+        }
+    )
+    assert response["result"]["isError"] is True

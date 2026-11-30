@@ -64,6 +64,8 @@ Use the OpenCode UI:
 /tethergate node revoke workstation
 /tethergate node reset workstation
 /tethergate fleet add tailnet
+/tethergate fleet list
+/tethergate fleet revoke flt_...
 ```
 
 In the TUI, `/tethergate` opens a menu with the same actions. Every grant, node
@@ -141,6 +143,8 @@ Use the OpenCode UI:
 /tethergate node revoke workstation
 /tethergate node reset workstation
 /tethergate fleet add tailnet
+/tethergate fleet list
+/tethergate fleet revoke flt_...
 ```
 
 Node enrollment, revocation, and quarantine reset force an OpenCode permission prompt

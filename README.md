@@ -136,8 +136,9 @@ Or open `/tethergate` and choose **Create fleet installer…**. Run the returned
 on each machine. The server names each node from its hostname and appends a suffix if
 the name is already taken. The installer is reusable until its TTL expires or it reaches
 the use limit (default: 1 hour, 50 uses). `/tethergate node reset` is only for
-quarantined nodes; fleet tokens are revoked with the local `tethergate fleet revoke ID`
-break-glass command.
+quarantined nodes. Fleet installers are listed and revoked from the TUI **Manage fleet
+installers…** dialog, or with `/tethergate fleet list` and `/tethergate fleet revoke ID`.
+The local admin CLI remains an operator break-glass path, not the normal workflow.
 
 The reusable token is a bearer secret. Keep it short-lived and revoke it when the fleet
 rollout is done. The existing per-node `/tethergate node add NAME` flow remains the
@@ -280,6 +281,8 @@ Use `/tethergate` for all access and node changes:
 /tethergate node revoke NAME    revoke a node certificate
 /tethergate node reset NAME     clear a safety-tripwire quarantine
 /tethergate fleet add LABEL     create a reusable fleet one-liner
+/tethergate fleet list          list fleet installers and use counts
+/tethergate fleet revoke ID     revoke a reusable fleet one-liner
 ```
 
 Revocation closes the live agent connection immediately and makes future mTLS
