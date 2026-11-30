@@ -76,55 +76,6 @@ the final word.
 Returns recent decrypted audit entries and the hash-chain verification result. Output
 is capped at 50 entries.
 
-### `remote_containers_list`
-
-Lists containers with image, state, ports, mounts, and Compose project/service labels.
-Read-only.
-
-### `remote_containers_update`
-
-Arguments:
-
-```json
-{"node": "workstation", "project": "ollama", "dry_run": true}
-```
-
-`dry_run` defaults to **true**. It returns the Compose projects and images that would be
-pulled/recreated. Applying requires `dry_run: false`. Only Compose-managed containers
-are updated; unmanaged containers are reported but not touched. The tool refuses
-projects outside protected, non-writable paths.
-
-### `remote_backup_plan`
-
-Lists named volumes (with sizes), bind mounts, Compose projects, and any projects that
-could not be validated. Use this before creating a backup.
-
-### `remote_backup_create`
-
-Arguments:
-
-```json
-{
-  "node": "workstation",
-  "volumes": ["app_data"],
-  "bind_mounts": [],
-  "include_compose": true
-}
-```
-
-Creates an encrypted tar.gz on the node and uploads it to the server-configured
-S3-compatible bucket. If `volumes` is omitted, all named volumes are selected; prefer
-an explicit list. Bind mounts must be exact source paths from the plan. The result
-contains `backup_id`, `object_key`, `size_bytes`, and `sha256`.
-
-### `remote_backup_list` / `remote_backup_restore`
-
-List recorded backups, or download/verify/decrypt a backup into
-`/var/lib/remote-mcp/restores/remote-mcp-restore-<id>` on the node. Restore does not
-overwrite live volumes.
-
-See [DOCKER-AND-BACKUPS.md](DOCKER-AND-BACKUPS.md) for the full strategy.
-
 ## Operator actions are not tools
 
 There is intentionally no `remote_node_add`, `remote_node_revoke`, or policy-editing

@@ -27,8 +27,6 @@ from pathlib import Path
 from typing import Any
 
 from . import PROTOCOL_VERSION, __version__
-from . import backup as backup_ops
-from . import containers as container_ops
 from .policy import SAFE_PATH, evaluate
 from .protocol import (
     ConnectionClosed,
@@ -180,15 +178,6 @@ class Agent:
         if kind == "ping":
             self._send({"type": "pong", "ts": int(time.time())})
             return
-        if kind in {
-            "containers_list",
-            "containers_update",
-            "backup_plan",
-            "backup_create",
-            "backup_restore",
-        }:
-            self._start_job(kind, message)
-            return
         if kind != "exec":
             LOG.debug("ignoring message type %s", kind)
             return
@@ -220,92 +209,6 @@ class Agent:
             daemon=True,
         )
         self.exec_thread.start()
-
-    def _start_job(self, kind: str, message: dict[str, Any]) -> None:
-        request_id = str(message.get("request_id", ""))
-        if not request_id:
-            return
-        if self.exec_thread is not None and self.exec_thread.is_alive():
-            self._send(
-                {
-                    "type": "result",
-                    "request_id": request_id,
-                    "ok": False,
-                    "error": "node is busy with another operation",
-                }
-            )
-            return
-        self.current_request = request_id
-        self.exec_thread = threading.Thread(
-            target=self._run_job,
-            args=(request_id, kind, message),
-            name=f"job-{request_id[:8]}",
-            daemon=True,
-        )
-        self.exec_thread.start()
-
-    def _run_job(self, request_id: str, kind: str, message: dict[str, Any]) -> None:
-        try:
-            if kind == "containers_list":
-                data = container_ops.list_containers()
-            elif kind == "containers_update":
-                timeout = max(
-                    30,
-                    min(int(message.get("timeout", 900)), 1800),
-                )
-                data = container_ops.update_containers(
-                    project_filter=str(message.get("project", "")),
-                    dry_run=bool(message.get("dry_run", True)),
-                    timeout=timeout,
-                )
-            elif kind == "backup_plan":
-                data = container_ops.plan_backup()
-            elif kind == "backup_create":
-                data = backup_ops.create_backup(
-                    backup_id=str(message.get("backup_id", "")),
-                    upload_url=str(message.get("upload_url", "")),
-                    enc_key_hex=str(message.get("enc_key_hex", "")),
-                    mac_key_hex=str(message.get("mac_key_hex", "")),
-                    iv_hex=str(message.get("iv_hex", "")),
-                    volume_names=message.get("volume_names"),
-                    bind_paths=message.get("bind_paths"),
-                    include_compose=bool(message.get("include_compose", True)),
-                    max_bytes=int(
-                        message.get("max_bytes", backup_ops.DEFAULT_MAX_BYTES)
-                    ),
-                    allow_http=bool(message.get("allow_http", False)),
-                )
-            elif kind == "backup_restore":
-                data = backup_ops.restore_backup(
-                    backup_id=str(message.get("backup_id", "")),
-                    download_url=str(message.get("download_url", "")),
-                    enc_key_hex=str(message.get("enc_key_hex", "")),
-                    mac_key_hex=str(message.get("mac_key_hex", "")),
-                    allow_http=bool(message.get("allow_http", False)),
-                )
-            else:
-                raise ValueError(f"unknown operation {kind}")
-            result: dict[str, Any] = {
-                "type": "result",
-                "request_id": request_id,
-                "ok": True,
-                "data": data,
-            }
-        except Exception as exc:  # noqa: BLE001 - report, never kill the agent
-            LOG.exception("node operation %s failed", kind)
-            result = {
-                "type": "result",
-                "request_id": request_id,
-                "ok": False,
-                "error": str(exc),
-            }
-        try:
-            self._send(result)
-        except (OSError, ConnectionClosed, ProtocolError) as exc:
-            LOG.warning("could not send result for %s: %s", request_id, exc)
-        finally:
-            if self.current_request == request_id:
-                self.current_request = None
 
     def _run_exec(self, request_id: str, command: str, timeout: int) -> None:
         try:

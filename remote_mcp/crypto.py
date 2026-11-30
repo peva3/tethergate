@@ -120,21 +120,6 @@ def derive_fernet(master_key: bytes, info: str) -> Fernet:
     return Fernet(b64e(key))
 
 
-def derive_backup_keys(master_key: bytes, backup_id: str) -> tuple[str, str]:
-    """Derive per-backup AES and HMAC keys as hex strings.
-
-    The node receives these only over the authenticated mTLS channel. The server
-    can re-derive them from the master key and backup id for verification/restore.
-    """
-    material = HKDF(
-        algorithm=hashes.SHA256(),
-        length=64,
-        salt=None,
-        info=f"remote-mcp/backup/v1/{backup_id}".encode("utf-8"),
-    ).derive(master_key)
-    return material[:32].hex(), material[32:].hex()
-
-
 def encrypt_text(fernet: Fernet, text: str) -> str:
     return fernet.encrypt(text.encode("utf-8")).decode("ascii")
 

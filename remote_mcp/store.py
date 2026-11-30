@@ -50,7 +50,6 @@ class Store:
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._fernet = derive_fernet(master_key, "remote-mcp/audit/v1")
-        self._backup_fernet = derive_fernet(master_key, "remote-mcp/backup/meta/v1")
         self._init_schema()
         try:
             path.chmod(0o600)
@@ -99,17 +98,6 @@ class Store:
                     prev_hash TEXT NOT NULL,
                     entry_hash TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS backups (
-                    id TEXT PRIMARY KEY,
-                    node_id TEXT NOT NULL,
-                    object_key TEXT NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    size_bytes INTEGER NOT NULL,
-                    sha256 TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    metadata TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_backups_created ON backups(created_at);
                 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
                 CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status);
                 """
@@ -418,82 +406,3 @@ class Store:
         with self._lock:
             row = self._db.execute("SELECT COUNT(*) AS n FROM audit").fetchone()
         return int(row["n"])
-
-    # --------------------------------------------------------------- backups
-
-    def record_backup(
-        self,
-        *,
-        backup_id: str,
-        node_id: str,
-        object_key: str,
-        size_bytes: int,
-        sha256: str,
-        metadata: dict[str, Any],
-        status: str = "uploaded",
-    ) -> dict[str, Any]:
-        body = json.dumps(metadata, sort_keys=True, separators=(",", ":"), default=str)
-        encrypted = encrypt_text(self._backup_fernet, body)
-        now = int(time.time())
-        with self._lock:
-            self._db.execute(
-                "INSERT INTO backups"
-                "(id,node_id,object_key,created_at,size_bytes,sha256,status,metadata)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (
-                    backup_id,
-                    node_id,
-                    object_key,
-                    now,
-                    int(size_bytes),
-                    sha256,
-                    status,
-                    encrypted,
-                ),
-            )
-        return {
-            "id": backup_id,
-            "node_id": node_id,
-            "object_key": object_key,
-            "created_at": now,
-            "size_bytes": int(size_bytes),
-            "sha256": sha256,
-            "status": status,
-        }
-
-    def _backup_row(self, row: sqlite3.Row) -> dict[str, Any]:
-        try:
-            metadata = json.loads(decrypt_text(self._backup_fernet, row["metadata"]))
-        except (CryptoError, json.JSONDecodeError):
-            metadata = {"error": "backup metadata unavailable"}
-        return {
-            "id": row["id"],
-            "node_id": row["node_id"],
-            "node_name": row["node_name"] if "node_name" in row.keys() else "",
-            "object_key": row["object_key"],
-            "created_at": row["created_at"],
-            "size_bytes": row["size_bytes"],
-            "sha256": row["sha256"],
-            "status": row["status"],
-            "metadata": metadata,
-        }
-
-    def list_backups(self, limit: int = 50) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 200))
-        with self._lock:
-            rows = self._db.execute(
-                "SELECT b.*, n.name AS node_name FROM backups b "
-                "LEFT JOIN nodes n ON n.id=b.node_id "
-                "ORDER BY b.created_at DESC LIMIT ?",
-                (limit,),
-            ).fetchall()
-        return [self._backup_row(row) for row in rows]
-
-    def get_backup(self, backup_id: str) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._db.execute(
-                "SELECT b.*, n.name AS node_name FROM backups b "
-                "LEFT JOIN nodes n ON n.id=b.node_id WHERE b.id=?",
-                (backup_id,),
-            ).fetchone()
-        return self._backup_row(row) if row else None

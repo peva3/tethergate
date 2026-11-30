@@ -82,23 +82,6 @@ when its connection closes; the server does not rely on a heartbeat for correctn
   symlink/glob resolution and trusted-executable enforcement. The node decision is
   authoritative.
 
-## Docker and backup operations
-
-The agent exposes fixed operational RPCs in addition to `exec`:
-
-- `containers_list` — `docker ps -aq` + `docker inspect`, sanitized.
-- `containers_update` — validates Compose labels and protected project paths, then runs
-  fixed `docker compose ... pull` and `up -d --no-build` argv vectors.
-- `backup_plan` — enumerates containers, named volumes (with `du` size estimates), bind
-  mounts, and valid Compose projects.
-- `backup_create` — builds a tar.gz on the node, encrypts it (AES-256-CTR + HMAC), and
-  uploads via a server-presigned S3 PUT URL.
-- `backup_restore` — downloads a presigned GET, verifies/decrypts, and extracts to a
-  private `/var/tmp/remote-mcp-restore-<id>` directory.
-
-The server derives per-backup keys from the master key and sends them only over mTLS.
-S3 credentials stay on the server. See [DOCKER-AND-BACKUPS.md](DOCKER-AND-BACKUPS.md).
-
 ## State and secrets
 
 `/data` layout:

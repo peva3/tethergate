@@ -196,7 +196,7 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
         )
         responses = [json.loads(line) for line in bridge.stdout.splitlines() if line]
         assert responses[0]["result"]["serverInfo"]["name"] == "remote-mcp"
-        assert len(responses[1]["result"]["tools"]) == 10
+        assert len(responses[1]["result"]["tools"]) == 4
         assert "via-mcp" in responses[2]["result"]["content"][0]["text"]
 
         # Token replay is rejected.

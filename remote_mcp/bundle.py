@@ -10,8 +10,6 @@ from pathlib import Path
 _AGENT_FILES = (
     "__init__.py",
     "agent.py",
-    "backup.py",
-    "containers.py",
     "policy.py",
     "protocol.py",
 )
