@@ -22,6 +22,44 @@ The server exposes four MCP tools to OpenCode:
 Commands run as root on the node. Tethergate is for machines you own and control,
 not for untrusted multi-tenant hosts.
 
+## Get started right now
+
+Paste this into your OpenCode session on the machine that will host Tethergate:
+
+```text
+Please set up Tethergate on this machine from
+https://github.com/peva3/tethergate. Read the README, SECURITY.md, and
+docs/FLEET.md first, then do the following:
+
+1. Confirm Docker with Compose and a private LAN or Tailscale address on this
+   host. If either is missing, stop and tell me what I need to install.
+2. Clone the repository and create .env with mode 0600. Generate fresh
+   TETHER_MASTER_KEY and TETHER_CONTROL_CAPABILITY values. Never print, paste,
+   commit, or log those secrets.
+3. Set TETHER_BIND and TETHER_PUBLIC_HOST to the private address nodes will use.
+   Leave the web UI disabled unless I ask for it. Refuse wildcard or public
+   binds.
+4. Start the server with `docker compose up -d --build`, wait for health, and
+   verify the /healthz endpoint.
+5. Install the OpenCode plugin with `opencode plugin add opencode-tethergate`
+   and add the local MCP server named "tethergate" using
+   `docker exec -i tethergate tethergate mcp`. Start a new OpenCode session
+   after changing the MCP configuration.
+6. Ask me for the first node's name and how to run a root command on that
+   machine. Use `/tethergate node add <name>`, run the printed installer on the
+   node, and then grant this session access with `/tethergate grant <name>`.
+   If I do not have a second machine, stop after the server is healthy and tell
+   me what to do next.
+7. Verify with `remote_node_exec` running `uname -a`, then report the node name,
+   online status, and any remaining manual steps. Do not weaken the command
+   safety floor, expose the service publicly, or create GitHub Actions.
+
+Do not show me secrets or installer tokens in your response. If a step fails,
+diagnose it and fix it rather than disabling a security control.
+```
+
+Prefer to run it yourself? The full manual steps are below.
+
 ## Security at a glance
 
 - **No inbound node ports.** The agent opens an outbound TLS connection to the
