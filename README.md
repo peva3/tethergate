@@ -293,14 +293,26 @@ and [SECURITY.md](SECURITY.md) for the full list and limits.
 Use `/tethergate` for all access and node changes:
 
 ```text
-/tethergate                     show this session's access
-/tethergate node list           show enrolled nodes
-/tethergate node add NAME       create a one-time installer
-/tethergate node revoke NAME    revoke a node certificate
-/tethergate node reset NAME     clear a safety-tripwire quarantine
-/tethergate fleet add LABEL     create a reusable fleet one-liner
-/tethergate fleet list          list fleet installers and use counts
-/tethergate fleet revoke ID     revoke a reusable fleet one-liner
+/tethergate                        show this help
+/tethergate help                   show this help
+/tethergate status                 show this session's access and nodes
+/tethergate grant all              grant this session every enrolled node
+/tethergate grant NODE[,NODE]      grant this session specific nodes
+/tethergate revoke                 revoke this session's node access
+/tethergate default deny           new sessions get no node access
+/tethergate default all --yes      new sessions get every node
+/tethergate node list              list enrolled nodes
+/tethergate node add NAME          create a one-command enrollment token
+/tethergate node revoke NAME       revoke a node
+/tethergate node reset NAME        clear quarantine and re-enable a node
+/tethergate node rename OLD NEW    rename a node
+/tethergate node retire NAME       retire a node and free its name
+/tethergate node update NAME       update a node agent to this server version
+/tethergate node rollback NAME     roll back a node agent
+/tethergate node uninstall NAME    remove the agent from a node
+/tethergate fleet add [LABEL]      create a reusable fleet installer
+/tethergate fleet list             list fleet installers
+/tethergate fleet revoke ID        revoke a fleet installer
 ```
 
 Revocation closes the live agent connection immediately and makes future mTLS

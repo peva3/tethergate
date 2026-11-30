@@ -278,6 +278,62 @@ test("model shell attempts to authorize are blocked", async () => {
   )
 })
 
+test("the /tethergate command prints every option when called without a subcommand", async () => {
+  const harness = await setup()
+  await harness.commandExecute({
+    sessionID: "ses_test-one",
+    prompt: { text: "" },
+  })
+  assert.deepEqual(harness.calls.permissions, [])
+  assert.deepEqual(harness.calls.service, [])
+  const text = harness.calls.synthetic[0].text
+  for (const expected of [
+    "/tethergate help",
+    "/tethergate status",
+    "/tethergate grant all",
+    "/tethergate grant NODE[,NODE]",
+    "/tethergate revoke",
+    "/tethergate default deny",
+    "/tethergate default all --yes",
+    "/tethergate node list",
+    "/tethergate node add NAME",
+    "/tethergate node revoke NAME",
+    "/tethergate node reset NAME",
+    "/tethergate node rename OLD NEW",
+    "/tethergate node retire NAME",
+    "/tethergate node update NAME",
+    "/tethergate node rollback NAME",
+    "/tethergate node uninstall NAME",
+    "/tethergate fleet add [LABEL]",
+    "/tethergate fleet list",
+    "/tethergate fleet revoke ID",
+  ]) {
+    assert.ok(text.includes(expected), `missing ${expected}`)
+  }
+})
+
+test("the /tethergate status command shows the current access", async () => {
+  const harness = await setup()
+  await harness.commandExecute({
+    sessionID: "ses_test-one",
+    prompt: { text: "status" },
+  })
+  assert.deepEqual(harness.calls.synthetic, [
+    { sessionID: "ses_test-one", text: "granted" },
+  ])
+})
+
+test("an unknown /tethergate command prints the full help", async () => {
+  const harness = await setup()
+  await harness.commandExecute({
+    sessionID: "ses_test-one",
+    prompt: { text: "wat" },
+  })
+  const text = harness.calls.synthetic[0].text
+  assert.match(text, /Unknown command: wat/)
+  assert.match(text, /\/tethergate node uninstall NAME/)
+})
+
 test("formatError keeps RPC failures readable", () => {
   assert.equal(formatError(new Error("node is offline")), "node is offline")
   assert.equal(formatError("node is offline"), "node is offline")

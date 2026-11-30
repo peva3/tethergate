@@ -202,7 +202,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 
 ## Fleet Readiness Live Verification — 2026-12-01
 
-- `pytest`: full suite passes; Node plugin tests **18/18**; ruff/compileall clean.
+- `pytest`: full suite passes; Node plugin tests **30/30**; ruff/compileall clean.
 - Docker image rebuilt and Compose container healthy; `/healthz` reports
   `nodes_active: 1`, `nodes_online: 1`, `certs_expiring_30d: 0`,
   `audit_retention_days: 90`.
@@ -231,6 +231,8 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - TUI: `/tethergate` uses `ctx.ui.router.current()`, `ctx.ui.dialog.select/confirm`,
   and `ctx.keymap.layer`, mirroring DCP's V2 TUI pattern. It also enrolls/revokes
   nodes. No footer pill yet.
+- Web/Desktop: `/tethergate` with no arguments prints the full command list like
+  `--help`; `/tethergate status` shows the current session's access.
 - Web/Desktop: the server plugin registers `/tethergate` as a server command, so it
   works without browser GUI plugin loading. Browser GUI panels are still experimental
   upstream (OpenCode 2.4.x); do not depend on them.
@@ -359,7 +361,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 
 ## Fleet Readiness Verification — 2026-12-01
 
-- `pytest -q`: **225 tests** pass; Node plugin: **18/18** pass; ruff, compileall, and shell syntax checks clean.
+- `pytest -q`: **225 tests** pass; Node plugin: **30/30** pass; ruff, compileall, and shell syntax checks clean.
 - Docker image rebuilt; Compose container healthy; `/healthz` reports
   `{"ok":true,"nodes_active":1,"nodes_online":1,"certs_expiring_30d":0,"audit_retention_days":90}`.
 - Master key moved out of the data volume into the 0600 host `.env`; the server continued

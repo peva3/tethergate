@@ -102,15 +102,43 @@ function nodeSummary(nodes) {
     .join("\n")
 }
 
+export const COMMAND_HELP = `Tethergate commands:
+  /tethergate                        Show this help
+  /tethergate help                   Show this help
+  /tethergate status                 Show this session's access and nodes
+  /tethergate grant all              Grant this session every enrolled node
+  /tethergate grant NODE[,NODE]      Grant this session specific nodes
+  /tethergate revoke                 Revoke this session's node access
+  /tethergate default deny           New sessions get no node access
+  /tethergate default all --yes      New sessions get every node
+  /tethergate node list              List enrolled nodes
+  /tethergate node add NAME          Create a one-command enrollment token
+  /tethergate node revoke NAME       Revoke a node
+  /tethergate node reset NAME        Clear quarantine and re-enable a node
+  /tethergate node rename OLD NEW    Rename a node
+  /tethergate node retire NAME       Retire a node and free its name
+  /tethergate node update NAME       Update a node agent to this server version
+  /tethergate node rollback NAME     Roll back a node agent
+  /tethergate node uninstall NAME    Remove the agent from a node
+  /tethergate fleet add [LABEL]      Create a reusable fleet installer
+  /tethergate fleet list             List fleet installers
+  /tethergate fleet revoke ID        Revoke a fleet installer`
+
 export async function runCommand(rpc, service, sessionID, text) {
   const parts = String(text || "")
     .trim()
     .split(/\s+/)
     .filter(Boolean)
   if (parts.length === 0) {
-    return service.describe(await rpc.snapshot({ sessionID }))
+    return COMMAND_HELP
   }
   const action = parts[0].toLowerCase()
+  if (action === "help") {
+    return COMMAND_HELP
+  }
+  if (action === "status") {
+    return service.describe(await rpc.snapshot({ sessionID }))
+  }
   if (action === "grant" && parts[1]?.toLowerCase() === "all") {
     const data = await rpc.grantAll({ sessionID })
     return service.describe(data)
@@ -123,7 +151,7 @@ export async function runCommand(rpc, service, sessionID, text) {
       .map((name) => name.trim())
       .filter(Boolean)
     if (names.length === 0) {
-      return "usage: /tethergate grant all | grant node1,node2 | revoke | default all --yes | default deny | node add NAME"
+      return COMMAND_HELP
     }
     const data = await rpc.grantNodes({ sessionID, nodes: names })
     return service.describe(data)
@@ -139,10 +167,10 @@ export async function runCommand(rpc, service, sessionID, text) {
   if (action === "default") {
     const mode = (parts[1] || "").toLowerCase()
     if (mode !== "deny" && mode !== "all") {
-      return "usage: /tethergate default deny | default all --yes"
+      return COMMAND_HELP
     }
     if (mode === "all" && !parts.includes("--yes")) {
-      return "refusing default-all without --yes; run /tethergate default all --yes"
+      return `refusing default-all without --yes; run /tethergate default all --yes\n\n${COMMAND_HELP}`
     }
     const result = await rpc.setDefault({
       mode,
@@ -167,12 +195,12 @@ export async function runCommand(rpc, service, sessionID, text) {
     }
     if (sub === "revoke") {
       const id = parts[2]
-      if (!id) return "usage: /tethergate fleet revoke ID"
+      if (!id) return COMMAND_HELP
       await rpc.fleetRevoke({ sessionID, id })
       return `Revoked fleet installer ${id}.`
     }
     if (sub !== "add") {
-      return "usage: /tethergate fleet add [label] | fleet list | fleet revoke ID"
+      return COMMAND_HELP
     }
     const data = await rpc.fleetAdd({
       sessionID,
@@ -191,39 +219,39 @@ export async function runCommand(rpc, service, sessionID, text) {
     }
     if (sub === "add") {
       const name = parts[2]
-      if (!name) return "usage: /tethergate node add NAME"
+      if (!name) return COMMAND_HELP
       const data = await rpc.nodeAdd({ name, sessionID })
       const path = stashInstaller(data.command, data.name)
       return `Enrollment token created for ${data.name}. The one-liner was written to ${path} (mode 0600) so it is not stored in this session transcript.`
     }
     if (sub === "revoke") {
       const node = parts[2]
-      if (!node) return "usage: /tethergate node revoke NAME"
+      if (!node) return COMMAND_HELP
       await rpc.nodeRevoke({ node, sessionID })
       return `Revoked node ${node}.`
     }
     if (sub === "reset") {
       const node = parts[2]
-      if (!node) return "usage: /tethergate node reset NAME"
+      if (!node) return COMMAND_HELP
       await rpc.nodeReactivate({ node, sessionID })
       return `Re-enabled node ${node}.`
     }
     if (sub === "rename") {
       const node = parts[2]
       const name = parts[3]
-      if (!node || !name) return "usage: /tethergate node rename OLD NEW"
+      if (!node || !name) return COMMAND_HELP
       await rpc.nodeRename({ node, name, sessionID })
       return `Renamed node ${node} to ${name}.`
     }
     if (sub === "retire") {
       const node = parts[2]
-      if (!node) return "usage: /tethergate node retire NAME"
+      if (!node) return COMMAND_HELP
       await rpc.nodeRetire({ node, sessionID })
       return `Retired node ${node}; its original name is free for a replacement.`
     }
     if (sub === "update" || sub === "rollback") {
       const node = parts[2]
-      if (!node) return `usage: /tethergate node ${sub} NAME`
+      if (!node) return COMMAND_HELP
       const result = await rpc.nodeUpdate({
         node,
         rollback: sub === "rollback",
@@ -233,13 +261,13 @@ export async function runCommand(rpc, service, sessionID, text) {
     }
     if (sub === "uninstall") {
       const node = parts[2]
-      if (!node) return "usage: /tethergate node uninstall NAME"
+      if (!node) return COMMAND_HELP
       const result = await rpc.nodeUninstall({ node, sessionID })
       return result.output
     }
-    return "usage: /tethergate node list | node add NAME | node revoke NAME | node reset NAME | node rename OLD NEW | node retire NAME | node update NAME | node rollback NAME | node uninstall NAME"
+    return COMMAND_HELP
   }
-  return "usage: /tethergate [grant all | grant node1,node2 | revoke | default deny | default all --yes | node add NAME | node list | node revoke NAME]"
+  return `Unknown command: ${parts[0]}\n\n${COMMAND_HELP}`
 }
 
 export async function setupTethergate(ctx, service, rpcDefinition) {
