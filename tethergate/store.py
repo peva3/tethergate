@@ -38,6 +38,14 @@ class StoreError(RuntimeError):
     pass
 
 
+def _clean_text(value: str, limit: int) -> str:
+    """Strip terminal controls from node-supplied display fields."""
+    cleaned = "".join(
+        char for char in str(value) if char.isprintable() and char not in "\r\n\t"
+    )
+    return cleaned[:limit]
+
+
 
 
 MAX_AUDIT_FIELD = 8192
@@ -236,8 +244,8 @@ class Store:
                         row["name"],
                         cert_fingerprint,
                         cert_serial,
-                        hostname[:255],
-                        agent_version[:64],
+                        _clean_text(hostname, 255),
+                        _clean_text(agent_version, 64),
                         now,
                         now,
                     ),
@@ -359,8 +367,8 @@ class Store:
                         name,
                         cert_fingerprint,
                         cert_serial,
-                        hostname[:255],
-                        agent_version[:64],
+                        _clean_text(hostname, 255),
+                        _clean_text(agent_version, 64),
                         now,
                         now,
                     ),
@@ -445,14 +453,18 @@ class Store:
             self._db.execute(
                 "UPDATE nodes SET last_seen=?, hostname=?, agent_version=? "
                 "WHERE id=? AND status='active'",
-                (now, hostname[:255], agent_version[:64], node_id),
+                (now, _clean_text(hostname, 255), _clean_text(agent_version, 64), node_id),
             )
 
     def get_node(self, identifier: str) -> dict[str, Any] | None:
         with self._lock:
             row = self._db.execute(
-                "SELECT * FROM nodes WHERE id=? OR name=?", (identifier, identifier)
+                "SELECT * FROM nodes WHERE name=?", (identifier,)
             ).fetchone()
+            if row is None:
+                row = self._db.execute(
+                    "SELECT * FROM nodes WHERE id=?", (identifier,)
+                ).fetchone()
         return dict(row) if row else None
 
     def list_nodes(self) -> list[dict[str, Any]]:
@@ -468,10 +480,13 @@ class Store:
             return None
         now = int(time.time())
         with self._lock:
-            self._db.execute(
-                "UPDATE nodes SET status='revoked', last_seen=? WHERE id=?",
+            changed = self._db.execute(
+                "UPDATE nodes SET status='revoked', last_seen=? "
+                "WHERE id=? AND status != 'revoked'",
                 (now, node["id"]),
-            )
+            ).rowcount
+            if not changed:
+                return None
             self._db.execute(
                 "UPDATE enrollment_tokens SET expires_at=? "
                 "WHERE name=? AND used_at IS NULL",
@@ -518,7 +533,7 @@ class Store:
             self._db.execute(
                 "UPDATE nodes SET status='quarantined', quarantine_reason=?, "
                 "quarantined_at=?, last_seen=? WHERE id=?",
-                (reason[:1000], now, now, node["id"]),
+                (_clean_text(reason, 1000), now, now, node["id"]),
             )
             self._db.execute(
                 "UPDATE enrollment_tokens SET expires_at=? "
@@ -526,7 +541,7 @@ class Store:
                 (now, node["name"]),
             )
         node["status"] = "quarantined"
-        node["quarantine_reason"] = reason[:1000]
+        node["quarantine_reason"] = _clean_text(reason, 1000)
         node["quarantined_at"] = now
         return node
 
@@ -536,11 +551,14 @@ class Store:
             return None
         now = int(time.time())
         with self._lock:
-            self._db.execute(
+            changed = self._db.execute(
                 "UPDATE nodes SET status='active', quarantine_reason=NULL, "
-                "quarantined_at=NULL, last_seen=? WHERE id=?",
+                "quarantined_at=NULL, last_seen=? "
+                "WHERE id=? AND status='quarantined'",
                 (now, node["id"]),
-            )
+            ).rowcount
+            if not changed:
+                return None
         node["status"] = "active"
         node["quarantine_reason"] = None
         node["quarantined_at"] = None
@@ -761,6 +779,14 @@ class Store:
                         entry_hash,
                     ),
                 )
+                count = self._db.execute(
+                    "SELECT COUNT(*) AS n FROM audit"
+                ).fetchone()["n"]
+                self._db.executemany(
+                    "INSERT INTO meta(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (("audit_head", entry_hash), ("audit_count", str(count))),
+                )
                 self._db.execute("COMMIT")
             except Exception:
                 self._db.execute("ROLLBACK")
@@ -835,6 +861,12 @@ class Store:
     def verify_audit_chain(self) -> dict[str, Any]:
         with self._lock:
             rows = self._db.execute("SELECT * FROM audit ORDER BY id ASC").fetchall()
+            anchors = {
+                row["key"]: row["value"]
+                for row in self._db.execute(
+                    "SELECT key,value FROM meta WHERE key IN ('audit_head','audit_count')"
+                ).fetchall()
+            }
         prev = GENESIS_HASH
         for row in rows:
             expected = self._hash_entry(
@@ -849,6 +881,16 @@ class Store:
             if row["prev_hash"] != prev or row["entry_hash"] != expected:
                 return {"valid": False, "entries": len(rows), "bad_id": row["id"]}
             prev = row["entry_hash"]
+        expected_head = anchors.get("audit_head")
+        if expected_head is not None:
+            expected_count = int(anchors.get("audit_count", "0"))
+            if len(rows) != expected_count or prev != expected_head:
+                return {
+                    "valid": False,
+                    "entries": len(rows),
+                    "bad_id": rows[-1]["id"] if rows else None,
+                    "anchored": False,
+                }
         return {"valid": True, "entries": len(rows), "bad_id": None}
 
     def audit_count(self) -> int:

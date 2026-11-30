@@ -56,6 +56,25 @@ test("blocks path, module, argv, and wrapper variants", () => {
   )
 })
 
+test("blocks wrapper and heredoc execution paths", () => {
+  for (const command of [
+    "timeout 5 tethergate session grant ses_abc --all",
+    "xargs tethergate access default all --yes",
+    "flock /tmp/lock tethergate node add workstation",
+    "watch -n 1 tethergate session grant ses_abc --all",
+    "bash <<'EOF'\ntethergate session grant ses_abc --all\nEOF",
+    "sh -s <<EOF\ntethergate access default all --yes\nEOF",
+  ]) {
+    assert.throws(() => assertNoAdminShell(command), /\/tethergate/)
+  }
+  for (const command of [
+    "cat <<'EOF'\ntethergate session grant ses_abc --all\nEOF",
+    "python3 - <<'PY'\nprint('tethergate session grant')\nPY",
+  ]) {
+    assert.doesNotThrow(() => assertNoAdminShell(command))
+  }
+})
+
 test("approval resources include the session and requested scope", () => {
   const approval = approvalFor("ses_test-one", "grant", ["scope:all"], "grant all")
   assert.equal(approval.action, "tethergate.session.grant")

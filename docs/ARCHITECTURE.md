@@ -117,7 +117,7 @@ when its connection closes; the server does not rely on a heartbeat for correctn
 `/data` layout:
 
 ```text
-secrets/master.key       32-byte master key (0600) unless TETHER_MASTER_KEY is set
+secrets/master.key       32-byte master key (0600) only with TETHER_ALLOW_LOCAL_KEY=1
 ca/ca.key                CA private key, encrypted with the master key (0600)
 ca/ca.crt                CA certificate (public, 0644)
 tls/server.key           server key, encrypted with the master key (0600)

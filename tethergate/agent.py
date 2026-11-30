@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from . import PROTOCOL_VERSION, __version__
-from .policy import SAFE_PATH, evaluate
+from .policy import SAFE_PATH, evaluate, resolve_trusted_executable
 from .tripwire import detect_tripwire
 from .protocol import (
     MAX_LINE_BYTES,
@@ -148,7 +148,15 @@ class Agent:
         if sock is None:
             raise ConnectionClosed("not connected")
         with self.send_lock:
-            send_message(sock, message)
+            previous = sock.gettimeout()
+            try:
+                sock.settimeout(30.0)
+                send_message(sock, message)
+            finally:
+                try:
+                    sock.settimeout(previous)
+                except OSError:
+                    pass
 
     def _session(self) -> None:
         context = _tls_context(self.config)
@@ -322,6 +330,51 @@ def _read_capped(pipe, sink: bytearray, total: list[int]) -> None:
             sink.extend(chunk[:room])
 
 
+def _descendants(pid: int) -> list[int]:
+    children: dict[int, list[int]] = {}
+    try:
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat = Path(entry.path, "stat").read_text(encoding="utf-8")
+            except OSError:
+                continue
+            close = stat.rfind(")")
+            if close < 0:
+                continue
+            fields = stat[close + 2 :].split()
+            if len(fields) < 2:
+                continue
+            try:
+                parent = int(fields[1])
+                child = int(entry.name)
+            except ValueError:
+                continue
+            children.setdefault(parent, []).append(child)
+    except OSError:
+        return []
+    found: list[int] = []
+    pending = list(children.get(pid, []))
+    while pending:
+        child = pending.pop()
+        if child in found:
+            continue
+        found.append(child)
+        pending.extend(children.get(child, []))
+    return found
+
+
+def _kill_descendants(pid: int) -> None:
+    for child in reversed(_descendants(pid)):
+        try:
+            os.kill(child, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            pass
+
+
 def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
     started = time.monotonic()
     decision = evaluate(command, resolve_paths=True, enforce_exec=True)
@@ -365,6 +418,21 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             "timed_out": False,
             "truncated": False,
         }
+
+    executable, exec_error = resolve_trusted_executable(argv[0])
+    if exec_error:
+        return {
+            "allowed": False,
+            "reason": exec_error,
+            "rule": "untrusted-executable",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": exec_error,
+            "duration_ms": int((time.monotonic() - started) * 1000),
+            "timed_out": False,
+            "truncated": False,
+        }
+    argv[0] = executable
 
     cwd = tempfile.mkdtemp(prefix="tethergate-exec-")
     os.chmod(cwd, 0o700)
@@ -414,6 +482,7 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            _kill_descendants(process.pid)
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:

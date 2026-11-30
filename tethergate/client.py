@@ -27,6 +27,9 @@ def control_request(
         raise ControlError(
             f"control socket {path} not found; is the tethergate daemon running?"
         )
+    capability = os.environ.get("TETHER_CONTROL_CAPABILITY", "").strip()
+    if capability and "capability" not in payload:
+        payload = {**payload, "capability": capability}
     message = (json.dumps(payload) + "\n").encode("utf-8")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)

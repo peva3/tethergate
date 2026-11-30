@@ -1,11 +1,12 @@
 export function buildMenuOptions(data) {
-  const options = [
-    {
+  const options = []
+  if (data.defaultAccess !== "all") {
+    options.push({
       title: "Choose nodes…",
       value: "choose",
       description: "Select a subset for this session",
-    },
-  ]
+    })
+  }
 
   if (
     data.defaultAccess !== "all" &&

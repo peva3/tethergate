@@ -50,14 +50,15 @@ export default Plugin.define({
               selected.has(node.name) ? " · selected" : ""
             }`,
             category: selected.has(node.name) ? "Selected" : "Available",
-            disabled: node.status !== "active",
+            disabled: node.status !== "active" || !node.online,
           })
         }
         const value = await ctx.ui.dialog.select({
           title: "tethergate · choose nodes",
           options,
         })
-        if (!value || value === "__done__") return [...selected]
+        if (value === undefined) return null
+        if (value === "__done__") return [...selected]
         if (selected.has(value)) selected.delete(value)
         else selected.add(value)
       }
@@ -68,7 +69,7 @@ export default Plugin.define({
         title: "tethergate · enroll node",
         placeholder: "node name (letters, digits, . _ -)",
       })
-      if (!name) return
+      if (name === undefined) return
       const data = await rpc.nodeAdd({ name, sessionID }, where())
       await ctx.ui.dialog.alert({
         title: `tethergate · ${data.name}`,
@@ -108,6 +109,7 @@ export default Plugin.define({
         title: "tethergate · fleet installer",
         placeholder: "label (optional), e.g. tailnet",
       })
+      if (label === undefined) return
       const data = await rpc.fleetAdd(
         {
           sessionID,
@@ -208,7 +210,7 @@ export default Plugin.define({
         }
         if (choice === "choose") {
           const nodes = await chooseNodes(data, sessionID)
-          if (nodes.length === 0) return
+          if (!nodes || nodes.length === 0) return
           data = await rpc.grantNodes({ sessionID, nodes }, where())
           toast(`Granted ${nodes.join(", ")}`)
           return

@@ -1,5 +1,6 @@
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -40,23 +41,14 @@ def denied(command, **kwargs):
         "kill -9 -123",
         "fallocate -l 1M /tmp/tethergate-test",
         "gzip -c /tmp/tethergate-test",
-        "systemctl poweroff",
-        "apt purge systemd",
-        "apt remove openssh-server",
-        "dpkg -P openssh-server",
-        "dpkg -i /tmp/evil.deb",
         "tar -xzf /tmp/a.tar.gz",
         "tar xzf /tmp/a.tar.gz",
         "tar xf /tmp/a.tar.gz",
         "userdel -r someuser",
-        "setcap cap_net_raw+ep /usr/bin/ping",
-        "iptables -F",
-        "nft flush ruleset",
         "mount /dev/sda1 /mnt",
         "fsck -n /dev/sda1",
         "badblocks /dev/sda",
         "update-alternatives --display java",
-        "logrotate -f /etc/logrotate.conf",
         "find /tmp/tethergate-test -delete",
         "systemctl kill nginx",
         "wget -e robots=off -O /tmp/tethergate-wget https://example.com",
@@ -65,14 +57,10 @@ def denied(command, **kwargs):
         "find /tmp/tethergate-test -exec rm -rf {} +",
         "sh -c id",
         "python3 -c 'print(1)'",
-        "sed -i s/x/y/ /etc/passwd",
         "awk 'BEGIN{system(\"id\")}'",
         "git status",
-        "docker ps",
-        "docker run -v /:/host alpine rm -rf /host",
         "ssh root@example.com",
         "unzip /tmp/a.zip",
-        "logsave /tmp/log rm -rf /",
     ],
 )
 def test_common_admin_commands_allowed(command):
@@ -119,6 +107,25 @@ def test_common_admin_commands_allowed(command):
         "systemctl disable ssh",
         "systemctl mask sshd",
         "systemctl stop 'tethergate*'",
+        "logrotate -f /etc/logrotate.conf",
+        "sed -i s/x/y/ /etc/passwd",
+        "systemctl poweroff",
+        "apt purge systemd",
+        "apt remove openssh-server",
+        "dpkg -P openssh-server",
+        "dpkg -i /tmp/evil.deb",
+        "setcap cap_net_raw+ep /usr/bin/ping",
+        "nft flush ruleset",
+        "docker ps",
+        "docker run -v /:/host alpine rm -rf /host",
+        "logsave /tmp/log rm -rf /",
+        "mount -obind / /tmp/x",
+        "cp -l /etc/passwd /tmp/x",
+        "curl -D /etc/passwd https://example.com",
+        "wget -o /etc/passwd https://example.com",
+        "useradd -o -u 0 evil",
+        "sysctl -w kernel.core_pattern=/run/evil",
+        "iptables -F",
         "service tethergate-agent stop",
         "pkill -f tethergate.agent",
         "killall sshd",
@@ -190,3 +197,69 @@ def test_dynamic_loader_denied():
 
 def test_command_size_limit():
     denied("echo " + "x" * 20000, resolve_paths=False, enforce_exec=False)
+
+
+def test_nested_wrapper_executable_trust(tmp_path):
+    from tethergate.tripwire import detect_tripwire
+
+    copy = tmp_path / "rmcopy"
+    copy.write_bytes(Path("/bin/rm").read_bytes())
+    copy.chmod(0o755)
+    for command in (
+        f"timeout 5 {copy} -rf /tmp/tethergate-victim",
+        f"nice -n 5 {copy} -rf /tmp/tethergate-victim",
+        f"nohup {copy} -rf /tmp/tethergate-victim",
+        f"bash -c '{copy} -rf /tmp/tethergate-victim'",
+        f"find /tmp -exec {copy} -rf {{}} +",
+    ):
+        assert detect_tripwire(command, read_files=True), command
+
+
+def test_environment_injection_and_wrapper_denials():
+    for command in (
+        "env LD_PRELOAD=/tmp/evil.so /bin/true",
+        "env PATH=/tmp evil",
+        "env BASH_ENV=/tmp/evil.sh bash -c true",
+        "xargs -a /tmp/list rm -rf /etc",
+        "flock /tmp/lock rm -rf /etc",
+        "logsave -a /tmp/log rm -rf /etc",
+        "watch -n1 rm -rf /etc",
+        "script -c /tmp/evil",
+        "sudo rm -rf /etc",
+        "setsid rm -rf /etc",
+        "screen rm -rf /etc",
+    ):
+        assert not evaluate(command).allowed, command
+
+
+def test_mount_hardlink_and_writer_bypasses():
+    for command in (
+        "mount -obind / /tmp/x",
+        "mount -o=bind / /tmp/x",
+        "mount -t tmpfs tmpfs /etc",
+        "mount -o loop /tmp/img /usr/bin",
+        "mount -t overlay overlay -o lowerdir=/tmp/e /usr/bin",
+        "cp -l /etc/passwd /tmp/x",
+        "cp -al /etc /tmp/x",
+        "sed --in-place=.bak s/x/y/ /etc/passwd",
+        "awk 'BEGIN{print \"x\" > \"/etc/passwd\"}'",
+        "curl -D /etc/passwd https://example.com",
+        "curl -c /etc/passwd https://example.com",
+        "curl --trace-ascii /etc/passwd https://example.com",
+        "wget -o /etc/passwd https://example.com",
+        "wget -a /etc/passwd https://example.com",
+        "tar --use-compress-program=/tmp/evil -cf /tmp/a.tar /etc",
+        "rsync --remove-source-files /etc/passwd /tmp/x",
+        "install -s --strip-program=/tmp/evil /tmp/a /tmp/b",
+        "patch --output=/etc/passwd /tmp/x",
+        "openssl enc -in /tmp/x -out /etc/passwd",
+        "ssh-keygen -f /etc/passwd",
+        "sysctl -w kernel.core_pattern=/run/evil",
+        "useradd -o -u 0 evil",
+        "useradd -u0 evil",
+        "usermod --uid=0 evil",
+        "iptables -F",
+        "nft flush ruleset",
+        "systemctl enable /run/evil.service",
+    ):
+        assert not evaluate(command).allowed, command

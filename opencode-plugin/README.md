@@ -23,9 +23,11 @@ Add the plugin directory to `plugins` in the global or project
     "the repository/opencode-plugin"
   ],
   "mcp": {
-    "tethergate": {
-      "type": "local",
-      "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"]
+    "servers": {
+      "tethergate": {
+        "type": "local",
+        "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"]
+      }
     }
   }
 }

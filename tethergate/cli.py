@@ -15,6 +15,7 @@ from .client import ControlError, control_data
 from .crypto import CryptoError
 from .netutil import AddressPolicyError
 from .policy import evaluate
+from .server import ServerError
 from .store import StoreError
 
 LOG = logging.getLogger("tethergate.cli")
@@ -479,7 +480,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         return int(args.func(args))
-    except (ControlError, StoreError, CryptoError, AddressPolicyError, OSError) as exc:
+    except (ControlError, StoreError, CryptoError, AddressPolicyError, ServerError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

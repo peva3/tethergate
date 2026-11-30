@@ -8,6 +8,7 @@ from typing import Any
 
 MAX_LINE_BYTES = 2 * 1024 * 1024
 MAX_MESSAGES_PER_FEED = 256
+MAX_BUFFERED_BYTES = 8 * 1024 * 1024
 
 
 class ProtocolError(RuntimeError):
@@ -51,6 +52,7 @@ class LineBuffer:
         self._buffer = bytearray()
         self._limit = limit
         self._messages: list[dict[str, Any]] = []
+        self._message_bytes = 0
 
     def feed(self, chunk: bytes) -> None:
         if not chunk:
@@ -67,17 +69,27 @@ class LineBuffer:
             if not raw.strip():
                 continue
             self._messages.append(decode(raw))
-            if len(self._messages) > MAX_MESSAGES_PER_FEED:
-                raise ProtocolError("too many messages in one read")
+            self._message_bytes += len(raw)
+            if (
+                len(self._messages) > MAX_MESSAGES_PER_FEED
+                or self._message_bytes > MAX_BUFFERED_BYTES
+            ):
+                self._messages = []
+                self._message_bytes = 0
+                raise ProtocolError("too many buffered messages")
 
     def pop(self) -> dict[str, Any] | None:
         if not self._messages:
             return None
-        return self._messages.pop(0)
+        message = self._messages.pop(0)
+        if not self._messages:
+            self._message_bytes = 0
+        return message
 
     def pop_all(self) -> list[dict[str, Any]]:
         messages = self._messages
         self._messages = []
+        self._message_bytes = 0
         return messages
 
 

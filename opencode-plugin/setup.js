@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process"
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { promisify } from "node:util"
 
 import {
@@ -37,6 +40,32 @@ export function makeRunner(ctx) {
 
 async function requireApproval(ctx, request) {
   await ctx.permission.assert(request)
+}
+
+const SESSION_RE = /^ses_[A-Za-z0-9_-]{4,128}$/
+const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+function validSession(sessionID) {
+  if (typeof sessionID !== "string" || !SESSION_RE.test(sessionID)) {
+    throw new Error("invalid OpenCode session id")
+  }
+  return sessionID
+}
+
+function validNode(name) {
+  if (typeof name !== "string" || !NODE_RE.test(name)) {
+    throw new Error("invalid node name")
+  }
+  return name
+}
+
+function stashInstaller(command, label) {
+  const dir = mkdtempSync(join(tmpdir(), "tethergate-installer-"))
+  chmodSync(dir, 0o700)
+  const safe = String(label || "node").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 40)
+  const path = join(dir, `${safe || "node"}.sh`)
+  writeFileSync(path, String(command), { mode: 0o600 })
+  return path
 }
 
 function nodeSummary(nodes) {
@@ -127,7 +156,8 @@ export async function runCommand(rpc, service, sessionID, text) {
       ttlSeconds: 3600,
       maxUses: 50,
     })
-    return `Fleet installer ${data.id}.\n\nRun on each node:\n\n${data.command}`
+    const path = stashInstaller(data.command, data.id)
+    return `Fleet installer ${data.id}. The bearer one-liner was written to ${path} (mode 0600) so it is not stored in this session transcript.`
   }
   if (action === "node") {
     const sub = (parts[1] || "").toLowerCase()
@@ -139,7 +169,8 @@ export async function runCommand(rpc, service, sessionID, text) {
       const name = parts[2]
       if (!name) return "usage: /tethergate node add NAME"
       const data = await rpc.nodeAdd({ name, sessionID })
-      return `Enrollment token created for ${data.name}.\n\nRun on the node:\n\n${data.command}`
+      const path = stashInstaller(data.command, data.name)
+      return `Enrollment token created for ${data.name}. The one-liner was written to ${path} (mode 0600) so it is not stored in this session transcript.`
     }
     if (sub === "revoke") {
       const node = parts[2]
@@ -162,31 +193,41 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
   // Access changes are user decisions. Force every Tethergate authorization
   // action through OpenCode's native permission prompt, even when the user's
   // agent rules would otherwise auto-allow it. An explicit deny still wins.
-  await ctx.permission.hook("evaluate", (event) => {
-    if (event.action.startsWith("tethergate.") && event.effect !== "deny") {
-      event.effect = "ask"
-      event.message =
-        "Tethergate access changes require explicit approval in OpenCode."
-    }
-  })
+  const disposers = []
+  disposers.push(
+    await ctx.permission.hook("evaluate", (event) => {
+      if (event.action.startsWith("tethergate.") && event.effect !== "deny") {
+        event.effect = "ask"
+        const scoped = event.metadata && event.metadata.message
+        event.message = scoped
+          ? `${scoped} (Tethergate access changes require explicit approval.)`
+          : "Tethergate access changes require explicit approval in OpenCode."
+      }
+    }),
+  )
 
   // A model with a shell tool must not be able to bypass the UI by running
   // the admin CLI or `docker exec` itself.
-  await ctx.tool.hook("execute.before", (event) => {
+  disposers.push(
+    await ctx.tool.hook("execute.before", (event) => {
     // File-edit tools are data, not process launches. Inspect every other
     // tool so custom/renamed shell tools cannot bypass the guard.
     if (/^(edit|write|read|patch|apply_patch|multiedit|compress|todowrite|todoread|question|search)$/i.test(String(event.tool || ""))) {
       return
     }
-    assertNoAdminShell(commandFromInput(event.input))
-  })
-  await ctx.shell.hook("create.before", (event) => {
-    assertNoAdminShell(event.command)
-  })
+      assertNoAdminShell(commandFromInput(event.input))
+    }),
+  )
+  disposers.push(
+    await ctx.shell.hook("create.before", (event) => {
+      assertNoAdminShell(event.command)
+    }),
+  )
 
   const registration = await ctx.rpc.register(rpcDefinition, {
-    snapshot: async (input) => service.snapshot(input.sessionID),
+    snapshot: async (input) => service.snapshot(validSession(input.sessionID)),
     grantAll: async (input) => {
+      validSession(input.sessionID)
       await requireApproval(
         ctx,
         approvalFor(
@@ -199,6 +240,15 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       return service.grantAll(input.sessionID)
     },
     grantNodes: async (input) => {
+      validSession(input.sessionID)
+      if (!Array.isArray(input.nodes) || input.nodes.length === 0) {
+        throw new Error("at least one node is required")
+      }
+      input.nodes.forEach(validNode)
+      const current = await service.snapshot(input.sessionID)
+      if (current.defaultAccess === "all") {
+        throw new Error("default-all is active; set default deny before choosing nodes")
+      }
       await requireApproval(
         ctx,
         approvalFor(
@@ -211,6 +261,7 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       return service.grantNodes(input.sessionID, input.nodes)
     },
     revoke: async (input) => {
+      validSession(input.sessionID)
       await requireApproval(
         ctx,
         approvalFor(
@@ -224,6 +275,8 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
     },
     nodeList: async () => ({ nodes: await service.nodeList() }),
     nodeAdd: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.name)
       await requireApproval(
         ctx,
         approvalFor(
@@ -236,6 +289,8 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       return service.nodeAdd(input.name)
     },
     nodeRevoke: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.node)
       await requireApproval(
         ctx,
         approvalFor(
@@ -248,6 +303,8 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       return service.nodeRevoke(input.node)
     },
     nodeReactivate: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.node)
       await requireApproval(
         ctx,
         approvalFor(
@@ -261,6 +318,10 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
     },
     fleetList: async () => ({ tokens: await service.fleetList() }),
     fleetRevoke: async (input) => {
+      validSession(input.sessionID)
+      if (typeof input.id !== "string" || !/^flt_[A-Za-z0-9_-]{4,128}$/.test(input.id)) {
+        throw new Error("invalid fleet installer id")
+      }
       await requireApproval(
         ctx,
         approvalFor(
@@ -273,6 +334,7 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       return service.fleetRevoke(input.id)
     },
     fleetAdd: async (input) => {
+      validSession(input.sessionID)
       await requireApproval(
         ctx,
         approvalFor(
@@ -289,6 +351,7 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       )
     },
     setDefault: async (input) => {
+      validSession(input.sessionID)
       await requireApproval(
         ctx,
         approvalFor(
@@ -307,7 +370,8 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
 
   // This command runs in the server plugin, not through the model. It is
   // available in the TUI, web, and desktop clients.
-  await ctx.command.transform((editor) => {
+  disposers.push(
+    await ctx.command.transform((editor) => {
     editor.add({
       name: "tethergate",
       description: "Manage tethergate access for the current session",
@@ -322,10 +386,21 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
         }
         await ctx.session.synthetic({ sessionID, text: message })
       },
-    })
-  })
+      })
+    }),
+  )
 
   return async () => {
+    for (const dispose of disposers.reverse()) {
+      try {
+        if (typeof dispose === "function") await dispose()
+        else if (dispose && typeof dispose.dispose === "function") {
+          await dispose.dispose()
+        }
+      } catch {
+        // best-effort cleanup during plugin reload
+      }
+    }
     await registration.dispose()
   }
 }

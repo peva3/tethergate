@@ -13,6 +13,7 @@ Three listeners, all bound to one explicitly configured private address:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import http.server
 import json
 import logging
@@ -89,6 +90,7 @@ class ServerConfig:
     socket_path: Path
     public_host: str
     sans: tuple[str, ...]
+    control_capability: str | None = None
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -133,6 +135,9 @@ class ServerConfig:
             socket_path=socket_path,
             public_host=public_host,
             sans=deduped,
+            control_capability=(
+                os.environ.get("TETHER_CONTROL_CAPABILITY", "").strip() or None
+            ),
         )
 
 
@@ -192,7 +197,28 @@ class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     def __init__(self, address, handler, app: "TethergateServer", context) -> None:
         self.app = app
         self.tls_context = context
+        self._slots = threading.BoundedSemaphore(128)
         super().__init__(address, handler)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            LOG.warning("connection limit reached; refusing %s", client_address[0])
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def finish_request(self, request, client_address) -> None:
         wrapped = None
@@ -223,7 +249,28 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     def __init__(self, address, handler, app: "TethergateServer", context) -> None:
         self.app = app
         self.tls_context = context
+        self._slots = threading.BoundedSemaphore(128)
         super().__init__(address, handler)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            LOG.warning("connection limit reached; refusing %s", client_address[0])
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def finish_request(self, request, client_address) -> None:
         wrapped = None
@@ -252,10 +299,44 @@ class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
 
     def __init__(self, address, handler, app: "TethergateServer") -> None:
         self.app = app
+        self._slots = threading.BoundedSemaphore(32)
         super().__init__(address, handler)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.close()
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
     def handle_error(self, request, client_address) -> None:
         LOG.debug("control socket connection error")
+
+
+_TOKEN_PATH_RE = re.compile(
+    r"/(?:install|download|enroll)/[A-Za-z0-9_-]{8,}|"
+    r"/fleet/(?:install|enroll)/[A-Za-z0-9_-]{8,}",
+    re.IGNORECASE,
+)
+
+
+def _redact_text(value: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        return "/".join(match.group(0).split("/")[:-1]) + "/<redacted>"
+
+    return _TOKEN_PATH_RE.sub(replace, value)
 
 
 def _redact_path(path: str) -> str:
@@ -263,11 +344,11 @@ def _redact_path(path: str) -> str:
         path = urlsplit(path).path
     path = re.sub(r"/+", "/", path)
     parts = path.split("/")
-    if len(parts) >= 3 and parts[1] in {"install", "download", "enroll"}:
+    if len(parts) >= 3 and parts[1].lower() in {"install", "download", "enroll"}:
         return f"/{parts[1]}/<redacted>"
-    if len(parts) >= 4 and parts[1] == "fleet":
+    if len(parts) >= 4 and parts[1].lower() == "fleet":
         return f"/fleet/{parts[2]}/<redacted>"
-    return path
+    return _redact_text(path)
 
 
 class _HttpHandler(http.server.BaseHTTPRequestHandler):
@@ -280,7 +361,12 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
         return self.server.app  # type: ignore[attr-defined]
 
     def log_message(self, fmt: str, *args) -> None:
-        LOG.info("http %s %s", self.address_string(), fmt % args)
+        LOG.info("http %s %s", self.address_string(), _redact_text(fmt % args))
+
+    def send_error(self, code, message=None, explain=None) -> None:
+        if message:
+            message = _redact_text(str(message))
+        super().send_error(code, message, explain)
 
     def log_request(self, code="-", size="-") -> None:
         LOG.info(
@@ -553,6 +639,7 @@ class _ControlHandler(socketserver.BaseRequestHandler):
 class TethergateServer:
     def __init__(self, config: ServerConfig) -> None:
         self.config = config
+        self._denied_audit: dict[tuple[str, str], float] = {}
         self.data_dir = config.data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
@@ -621,6 +708,7 @@ class TethergateServer:
         self.control_server: _ThreadingTCPServer | None = None
         self.unix_server: _ThreadingUnixServer | None = None
         self._threads: list[threading.Thread] = []
+        self._serving_servers: list[Any] = []
         self.http_port = config.http_port
         self.control_port = config.control_port
 
@@ -699,6 +787,7 @@ class TethergateServer:
                 )
                 thread.start()
                 self._threads.append(thread)
+                self._serving_servers.append(server)
             self._started.set()
             LOG.info(
                 "tethergate %s listening on %s (https=%s control=%s) socket=%s",
@@ -716,9 +805,7 @@ class TethergateServer:
         self.stopping.set()
         for connection in list(self._nodes.values()):
             connection.close()
-        for server in (self.http_server, self.control_server, self.unix_server):
-            if server is None:
-                continue
+        for server in self._serving_servers:
             try:
                 server.shutdown()
             except Exception:  # noqa: BLE001 - shutdown is best-effort
@@ -727,6 +814,14 @@ class TethergateServer:
                 server.server_close()
             except Exception:  # noqa: BLE001
                 pass
+        for server in (self.http_server, self.control_server, self.unix_server):
+            if server is None:
+                continue
+            try:
+                server.server_close()
+            except Exception:  # noqa: BLE001 - close is best-effort
+                pass
+        self._serving_servers.clear()
         for thread in self._threads:
             thread.join(timeout=2)
         try:
@@ -842,6 +937,12 @@ class TethergateServer:
     def _audit_session_denied(
         self, session_id: str | None, action: str, reason: str
     ) -> None:
+        now = time.monotonic()
+        key = (session_id or "", action)
+        last = self._denied_audit.get(key, 0.0)
+        if now - last < 30.0:
+            return
+        self._denied_audit[key] = now
         self.audit(
             actor="mcp",
             node_id=None,
@@ -1095,7 +1196,26 @@ class TethergateServer:
         actor: str = "mcp",
         session_id: str | None = None,
     ) -> dict[str, Any]:
+        grant = None
+        if actor == "mcp":
+            grant = self._require_session_grant(session_id, "exec")
         node = self.store.get_node(identifier)
+        if actor == "mcp" and grant is not None:
+            # Do not reveal whether a node exists outside the session grant.
+            if not grant["all_nodes"] and (
+                node is None or node["id"] not in grant["node_ids"]
+            ):
+                reason = (
+                    f"this OpenCode session is not granted access to node "
+                    f"{identifier!r}"
+                )
+                self._audit_session_denied(session_id, "exec", reason)
+                return {
+                    "allowed": False,
+                    "node": identifier,
+                    "reason": reason,
+                    "rule": "session-access",
+                }
         if node is None:
             raise StoreError(f"node {identifier!r} not found")
         if node["status"] == "quarantined":
@@ -1105,29 +1225,33 @@ class TethergateServer:
             )
         if node["status"] != "active":
             raise StoreError(f"node {node['name']} is revoked")
-        if actor == "mcp":
-            grant = self._require_session_grant(session_id, "exec")
-            if not grant["all_nodes"] and node["id"] not in grant["node_ids"]:
-                reason = (
-                    f"this OpenCode session is not granted access to node "
-                    f"{node['name']}"
-                )
-                self._audit_session_denied(session_id, "exec", reason)
-                return {
-                    "allowed": False,
-                    "node": node["name"],
-                    "reason": reason,
-                    "rule": "session-access",
-                }
         connection = self._connection_for(node)
         if connection is None:
             raise StoreError(f"node {node['name']} is offline")
         timeout_seconds = max(1, min(int(timeout_seconds), 300))
         tripwire = detect_tripwire(command, resolve_paths=False)
         if tripwire:
-            return self._tripwire_quarantine(
-                node, tripwire, actor, command, session_id
+            # The server precheck is advisory: it may not see node-only
+            # binaries or files. Deny here; only the node agent can quarantine
+            # after its authoritative scan.
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action="exec",
+                outcome="denied",
+                payload={
+                    "command": command,
+                    "session_id": session_id,
+                    "reason": tripwire,
+                    "rule": "tripwire",
+                },
             )
+            return {
+                "allowed": False,
+                "node": node["name"],
+                "reason": f"blocked by the safety tripwire: {tripwire}",
+                "rule": "tripwire",
+            }
         decision = evaluate(command, resolve_paths=False, enforce_exec=False)
         if not decision.allowed:
             self.audit(
@@ -1150,23 +1274,21 @@ class TethergateServer:
             }
         if not connection.exec_lock.acquire(blocking=False):
             raise StoreError(f"node {node['name']} is busy with another command")
-        if not self.audit(
-            actor=actor,
-            node_id=node["id"],
-            action="exec",
-            outcome="started",
-            payload={
-                "command": command,
-                "session_id": session_id,
-                "timeout": timeout_seconds,
-            },
-        ):
+        try:
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action="exec",
+                outcome="started",
+                payload={
+                    "command": command,
+                    "session_id": session_id,
+                    "timeout": timeout_seconds,
+                },
+            )
+        except BaseException:
             connection.exec_lock.release()
-            return {
-                "allowed": False,
-                "node": node["name"],
-                "error": "audit log unavailable; refusing to execute",
-            }
+            raise
         request_id = str(uuid.uuid4())
         result_queue: queue.Queue = queue.Queue(maxsize=1)
         with self._pending_lock:
@@ -1527,7 +1649,7 @@ class TethergateServer:
         return {**grant, "node_names": names}
 
     def revoke_session_control(self, session_id: str) -> dict[str, Any]:
-        if self.store.get_default_access() == "all" and not self.store.get_session_grant(session_id):
+        if self.store.get_default_access() == "all":
             raise StoreError(
                 "default-all is active; set the default to deny before revoking a session"
             )
@@ -1568,6 +1690,17 @@ class TethergateServer:
                 node_ids = list(grant["node_ids"])
         return self.store.audit_tail(limit, node_ids)
 
+    def _require_control_capability(self, message: dict[str, Any]) -> None:
+        expected = self.config.control_capability
+        if not expected:
+            return
+        supplied = str(message.get("capability", ""))
+        if not supplied or not hmac.compare_digest(supplied, expected):
+            raise StoreError(
+                "control capability required; set TETHER_CONTROL_CAPABILITY "
+                "in the daemon and CLI environment"
+            )
+
     def handle_control(self, message: dict[str, Any]) -> dict[str, Any]:
         command = message.get("cmd")
         if command == "ping":
@@ -1583,16 +1716,20 @@ class TethergateServer:
                 ),
             }
         if command == "nodes.add":
+            self._require_control_capability(message)
             name = str(message.get("name", ""))
             ttl = int(message.get("ttl_seconds", 900))
             return {"ok": True, "data": self.add_node(name, ttl)}
         if command == "nodes.revoke":
+            self._require_control_capability(message)
             identifier = str(message.get("node", ""))
             return {"ok": True, "data": self.revoke_node(identifier)}
         if command == "nodes.reactivate":
+            self._require_control_capability(message)
             identifier = str(message.get("node", ""))
             return {"ok": True, "data": self.reactivate_node(identifier)}
         if command == "fleet.add":
+            self._require_control_capability(message)
             return {
                 "ok": True,
                 "data": self.add_fleet(
@@ -1604,6 +1741,7 @@ class TethergateServer:
         if command == "fleet.list":
             return {"ok": True, "data": self.store.list_fleet_tokens()}
         if command == "fleet.revoke":
+            self._require_control_capability(message)
             return {
                 "ok": True,
                 "data": self.revoke_fleet(str(message.get("id", ""))),
@@ -1614,9 +1752,11 @@ class TethergateServer:
                 "data": self.policy_check(str(message.get("command", ""))),
             }
         if command == "exec":
-            actor = str(message.get("actor", "cli"))
+            actor = str(message.get("actor", "mcp"))
             if actor not in ("mcp", "cli"):
                 raise ValueError("actor must be mcp or cli")
+            if actor == "cli":
+                self._require_control_capability(message)
             session_id = message.get("session_id")
             if session_id is not None:
                 session_id = str(session_id)
@@ -1643,6 +1783,7 @@ class TethergateServer:
         if command == "sessions.list":
             return {"ok": True, "data": self.list_session_grants()}
         if command == "sessions.grant":
+            self._require_control_capability(message)
             nodes = message.get("nodes") or []
             if not isinstance(nodes, list):
                 raise ValueError("nodes must be a list")
@@ -1657,6 +1798,7 @@ class TethergateServer:
                 ),
             }
         if command == "sessions.revoke":
+            self._require_control_capability(message)
             return {
                 "ok": True,
                 "data": self.revoke_session_control(
@@ -1672,6 +1814,7 @@ class TethergateServer:
                 },
             }
         if command == "access.set":
+            self._require_control_capability(message)
             return {
                 "ok": True,
                 "data": self.set_default_access_control(

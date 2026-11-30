@@ -110,13 +110,98 @@ _CODE_RE = (
         r"['\"]rm['\"]\s*,\s*['\"]-rf['\"]\s*,\s*['\"]/\s*['\"]"
     ),
     re.compile(r"(?:rm\s+-rf|mkfs\.\w+|dd\s+.*of=/dev/\w+)\s+['\"]?/(?:etc|boot|usr|bin|sbin|lib)"),
+    re.compile(
+        rf"(?:writeFileSync|writeFile|appendFile|createWriteStream|openSync)\s*\([^)]*['\"]/(?:{_PROTECTED})"
+    ),
+    re.compile(
+        rf"(?:unlinkSync|rmSync|rmdirSync|removeSync)\s*\([^)]*['\"]/(?:{_PROTECTED})"
+    ),
 )
 _REDIRECT_RE = re.compile(rf">\s*/(?:{_PROTECTED})(?:/|\s|$)")
 _PIPE_SHELL_RE = re.compile(r"\|\s*(?:ba|z|k|da)?sh\b")
+_DANGEROUS_ENV = re.compile(
+    r"^(?:LD_|PYTHON|PERL5|RUBY|NODE_|BASH_ENV$|ENV$|GIT_|SSH_|SHELLOPTS$|"
+    r"IFS$|PATH$|CDPATH$|GLOBIGNORE$|BASH_FUNC_|JAVA_TOOL_OPTIONS$|"
+    r"_JAVA_OPTIONS$|CLASSPATH$|DOTNET_|GEM_|BUNDLE_|PHP_)",
+    re.IGNORECASE,
+)
+
+
+def _has_shell_control(code: str) -> bool:
+    """True when the line has shell operators outside quotes/comments."""
+    quote: str | None = None
+    escaped = False
+    for char in code:
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        if char in ";|&`\n$()":
+            return True
+        if char == "#":
+            break
+    return False
+
+
+def _split_segments(code: str) -> list[str]:
+    """Split on unquoted shell control operators, preserving quoted payloads."""
+    segments: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    index = 0
+    while index < len(code):
+        char = code[index]
+        if escaped:
+            current.append(char)
+            escaped = False
+            index += 1
+            continue
+        if char == "\\" and quote != "'":
+            current.append(char)
+            escaped = True
+            index += 1
+            continue
+        if quote:
+            current.append(char)
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in ("'", '"'):
+            quote = char
+            current.append(char)
+            index += 1
+            continue
+        if char == "#" and not current:
+            break
+        if code.startswith("&&", index) or code.startswith("||", index):
+            segments.append("".join(current))
+            current = []
+            index += 2
+            continue
+        if char in ";|\n()":
+            segments.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    segments.append("".join(current))
+    return segments
 
 
 def _denial(command: str, *, resolve_paths: bool) -> str | None:
-    decision = evaluate(command, resolve_paths=resolve_paths, enforce_exec=False)
+    decision = evaluate(command, resolve_paths=resolve_paths, enforce_exec=True)
     if not decision.allowed:
         return f"{decision.rule}: {decision.reason}"
     return None
@@ -167,13 +252,20 @@ SHELL_KEYWORDS = {
 }
 
 
+SCRIPT_READ_LIMIT = 2 * 1024 * 1024
+
+
 def _read_script(path: str) -> str | None:
     try:
         if not path.startswith("/"):
             return None
-        data = open(path, "rb").read(512 * 1024)
+        with open(path, "rb") as handle:
+            data = handle.read(SCRIPT_READ_LIMIT + 1)
     except OSError:
         return None
+    if len(data) > SCRIPT_READ_LIMIT:
+        # Never scan a prefix of a script: the destructive tail would execute.
+        return "\x00SCRIPT_TOO_LARGE"
     return data.decode("utf-8", errors="replace")
 
 
@@ -189,6 +281,9 @@ def _scan_shell_code(
             r"(?:^|[;\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;|&]+)", code
         )
     }
+    for name in assignments:
+        if _DANGEROUS_ENV.match(name):
+            return f"environment assignment {name} can inject code"
     for name, value in assignments.items():
         code = re.sub(rf"\${{\s*{re.escape(name)}\s*}}|\${re.escape(name)}\b", value, code)
 
@@ -200,7 +295,7 @@ def _scan_shell_code(
         if nested:
             return f"command substitution ({nested})"
 
-    for raw_segment in re.split(r"(?<!\\)(?:;|&&|\|\||\||\n|\(|\))", code):
+    for raw_segment in _split_segments(code):
         segment = raw_segment.strip()
         if not segment:
             continue
@@ -288,18 +383,26 @@ def _detect_argv(
 
     if executable in INTERPRETERS:
         for index, value in enumerate(args):
-            if value in ("-c", "-e", "--eval", "-E", "-r") and index + 1 < len(args):
+            attached = None
+            for flag in ("-c", "-e", "-E", "-r"):
+                if value.startswith(flag) and len(value) > len(flag):
+                    attached = value[len(flag) :]
+                    break
+            if attached is not None:
+                code = attached
+            elif value in ("-c", "-e", "--eval", "-E", "-r") and index + 1 < len(args):
                 code = args[index + 1]
+            else:
+                code = None
+            if code is not None:
                 for pattern in _CODE_RE:
                     if pattern.search(code):
                         return "interpreter payload writes or deletes a protected path"
                 if _REDIRECT_RE.search(code):
                     return "interpreter payload redirects to a protected path"
-                nested = _scan_shell_code(
-                    code, resolve_paths=resolve_paths, read_files=read_files
-                )
-                if nested:
-                    return f"interpreter payload ({nested})"
+                # Interpreter code is not shell code. The _CODE_RE patterns
+                # above cover process/file APIs; scanning it as shell creates
+                # false positives such as python3 -c 'print(1)'.
                 return None
             if value == "-m" and index + 1 < len(args):
                 return "interpreter module execution cannot be inspected"
@@ -312,6 +415,8 @@ def _detect_argv(
             contents = _read_script(script)
             if contents is None:
                 return "interpreter script cannot be inspected"
+            if contents == "\x00SCRIPT_TOO_LARGE":
+                return "interpreter script exceeds the inspection limit"
             for pattern in _CODE_RE:
                 if pattern.search(contents):
                     return "interpreter script writes or deletes a protected path"
@@ -434,7 +539,10 @@ def _detect_argv(
     if executable in {"sed", "awk"}:
         joined = " ".join(args)
         if executable == "sed" and any(
-            value == "-i" or value.startswith("-i") or value == "--in-place"
+            value == "-i"
+            or value.startswith("-i")
+            or value == "--in-place"
+            or value.startswith("--in-place=")
             for value in args
         ):
             if any(
@@ -444,6 +552,14 @@ def _detect_argv(
                 return "sed in-place write targets a protected path"
         if re.search(r"\bsystem\s*\(|getline|\|\s*['\"]?(?:ba)?sh", joined):
             return "awk/sed executes a shell or command"
+        if executable == "awk" and ">" in joined and any(
+            is_protected_path(value, resolve_paths=resolve_paths) for value in args
+        ):
+            return "awk redirection writes a protected path"
+        if executable == "sed" and any(
+            re.search(rf"\bw\s+/(?:{_PROTECTED})", value) for value in args
+        ):
+            return "sed write command targets a protected path"
         return None
 
     if executable in {"unzip", "cpio", "pax", "7z", "7za", "7zr"}:
@@ -502,11 +618,14 @@ def detect_tripwire(
         return None
     if not argv:
         return None
-    if _BLOCK_RE.search(command) and re.search(
-        r"\b(?:dd|cp|cat|tee|shred|fallocate|truncate|mount)\b", command
+    if re.search(
+        r"(?:of=|>\s*)/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|mapper|md|loop|nbd|dm-)",
+        command,
     ):
         return "raw block device write"
-    if re.search(r"[;|&$`\n]|\b(?:eval|exec|command|source|builtin)\b", command):
+    if _has_shell_control(command) or re.search(
+        r"\b(?:eval|exec|command|source|builtin)\b", command
+    ):
         shell_payload = _scan_shell_code(
             command, resolve_paths=resolve_paths, read_files=read_files
         )

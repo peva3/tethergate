@@ -25,7 +25,7 @@ die() { log "ERROR: $*"; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root: curl ... | sudo bash"
 [ -d /run/systemd/system ] || die "systemd is required"
-for bin in curl python3 openssl sha256sum tar systemctl install; do
+for bin in curl python3 openssl sha256sum tar systemctl install hostname; do
   command -v "$bin" >/dev/null 2>&1 || die "missing required command: $bin"
 done
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' \
@@ -34,7 +34,11 @@ python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)
 # Re-running the one-liner after a successful enrollment is an idempotent
 # restart. It must happen before downloads because the token is single-use.
 if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ] \
+   && [ -s /opt/tethergate-agent/tethergate/__init__.py ] \
    && [ -s /opt/tethergate-agent/tethergate/agent.py ] \
+   && [ -s /opt/tethergate-agent/tethergate/policy.py ] \
+   && [ -s /opt/tethergate-agent/tethergate/protocol.py ] \
+   && [ -s /opt/tethergate-agent/tethergate/tripwire.py ] \
    && [ -s /etc/systemd/system/tethergate-agent.service ]; then
   python3 - "$CONFIG" "$SERVER_HOST" "$CONTROL_PORT" <<'PY' \
     || die "existing install targets a different server; remove it explicitly first"
@@ -167,7 +171,8 @@ chmod 0600 "$CONFIG"
 install -m 0644 /opt/tethergate-agent/tethergate-agent.service \
   /etc/systemd/system/tethergate-agent.service
 systemctl daemon-reload
-systemctl enable tethergate-agent.service >/dev/null 2>&1
+systemctl enable tethergate-agent.service >/dev/null 2>&1 \
+  || die "failed to enable tethergate-agent.service"
 systemctl restart tethergate-agent.service
 sleep 2
 if ! systemctl is-active --quiet tethergate-agent.service; then

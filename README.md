@@ -87,13 +87,20 @@ peer-UID checked.
 
 ```bash
 cp .env.example .env
+chmod 600 .env
 # Set TETHER_BIND to the host's Tailscale or LAN IP.
+# Generate the two required secrets:
+python3 -c 'import base64,secrets;print("TETHER_MASTER_KEY="+base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())' >> .env
+echo "TETHER_CONTROL_CAPABILITY=$(openssl rand -hex 32)" >> .env
 docker compose up -d --build
 docker compose ps
 ```
 
 The bind must be a literal private IP. `0.0.0.0`, `::`, public addresses, and public
-DNS names are rejected.
+DNS names are rejected. Production requires `TETHER_MASTER_KEY`; set
+`TETHER_ALLOW_LOCAL_KEY=1` only for a single-host development install that keeps the
+key in the data volume. `TETHER_CONTROL_CAPABILITY` is a separate bearer secret used
+by the local admin UI/CLI; the model never needs it.
 
 ### 2. Install the OpenCode plugin
 
@@ -309,9 +316,10 @@ sudo systemctl daemon-reload
 ## Server state
 
 The `tethergate-data` volume contains the CA key (encrypted with the master key), the
-state database, and the audit log. Keep the master key safe: if `TETHER_MASTER_KEY`
-is unset, it is in `<data>/secrets/master.key` (0600). Losing it means losing the CA
-and re-enrolling every node.
+state database, and the audit log. Keep the master key safe. Production requires
+`TETHER_MASTER_KEY`; only with the explicit `TETHER_ALLOW_LOCAL_KEY=1` development
+opt-in is it stored at `<data>/secrets/master.key` (0600). Losing it means losing the
+CA and re-enrolling every node.
 
 ## Updating
 

@@ -17,6 +17,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from tethergate.client import ControlError, control_data
 from tethergate.server import TethergateServer, ServerConfig, _redact_path
 from tethergate.store import StoreError
 
@@ -246,6 +247,20 @@ def test_fleet_installer_enrolls_multiple_hostnames(running_server, tmp_path):
     assert {node["name"] for node in server.list_nodes()} == set(names)
 
 
+def test_installer_script_is_fully_rendered_and_pinned(running_server):
+    server = running_server
+    info = server.add_node("installer-node", 900)
+    script = server.installer_script(info["token"])
+    assert script is not None
+    assert "@@" not in script
+    assert "--pinnedpubkey" in script
+    assert "--proto-redir '=https'" in script
+    assert "tethergate/tripwire.py" in script
+    assert "systemctl enable tethergate-agent.service >/dev/null 2>&1 \\" in script
+    assert "failed to enable tethergate-agent.service" in script
+    assert script.count(info["token"]) >= 2
+
+
 def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
     server = running_server
     token, config_path = _enroll(server, tmp_path)
@@ -379,10 +394,20 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
             )
         assert exc.value.code == 403
 
-        # A hidden destructive payload in an otherwise allowed shell command
-        # quarantines the node instead of running.
-        tripwire = server.execute_node(
+        # The server precheck denies obvious payloads without quarantining.
+        precheck = server.execute_node(
             "node-e2e", "bash -c 'rm -rf /'", 10, session_id=session_id
+        )
+        assert precheck["allowed"] is False
+        assert precheck["rule"] == "tripwire"
+        assert server.store.get_node("node-e2e")["status"] == "active"
+
+        # A payload hidden in a script file is invisible to the server
+        # precheck; the node agent reads it, trips, and quarantines.
+        evil = tmp_path / "evil.sh"
+        evil.write_text("rm -rf /etc\n", encoding="utf-8")
+        tripwire = server.execute_node(
+            "node-e2e", f"bash {evil}", 10, session_id=session_id
         )
         assert tripwire["tripwire"] is True
         assert tripwire["allowed"] is False
@@ -441,3 +466,39 @@ def test_stalled_tls_handshake_does_not_block_health(running_server):
         assert body["ok"] is True
     finally:
         stalled.close()
+
+
+def test_control_capability_blocks_unapproved_mutations(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETHER_ALLOW_LOCAL_KEY", "1")
+    config = ServerConfig(
+        data_dir=tmp_path / "data",
+        bind="127.0.0.1",
+        http_port=0,
+        control_port=0,
+        socket_path=tmp_path / "data" / "control.sock",
+        public_host="127.0.0.1",
+        sans=("127.0.0.1", "localhost"),
+        control_capability="cap-" + "a" * 32,
+    )
+    server = TethergateServer(config)
+    server.start()
+    try:
+        monkeypatch.delenv("TETHER_CONTROL_CAPABILITY", raising=False)
+        with pytest.raises(ControlError):
+            control_data(
+                {"cmd": "sessions.grant", "session_id": "ses_capability1", "all_nodes": True},
+                socket_path=config.socket_path,
+            )
+        with pytest.raises(ControlError):
+            control_data(
+                {"cmd": "exec", "node": "x", "command": "id"},
+                socket_path=config.socket_path,
+            )
+        monkeypatch.setenv("TETHER_CONTROL_CAPABILITY", config.control_capability or "")
+        granted = control_data(
+            {"cmd": "sessions.grant", "session_id": "ses_capability1", "all_nodes": True},
+            socket_path=config.socket_path,
+        )
+        assert granted["all_nodes"] is True
+    finally:
+        server.stop()

@@ -54,7 +54,9 @@ it does not make root safe.
   active node row. Revoked/unknown fingerprints are rejected before the protocol
   starts.
 - **Local control:** Unix socket mode 0600 in a 0700 directory, `SO_PEERCRED` UID
-  check. No TCP admin API.
+  check. Privileged mutations and CLI-origin execution additionally require the
+  `TETHER_CONTROL_CAPABILITY` bearer value, so merely reaching the socket is not
+  enough to grant access. No TCP admin API.
 
 TLS 1.0/1.1 are disabled. Compression and renegotiation are disabled where supported.
 
@@ -80,8 +82,8 @@ write and execute a script as the OpenCode OS user can bypass the string check a
 call the local control socket. Run OpenCode as a dedicated unprivileged user without
 Docker access when the model itself is in scope as an attacker; the node hard floor
 still prevents irreversible host destruction.
-- The daemon still enforces the session grant and the node still enforces its command
-  policy if a caller bypasses the UI.
+- The daemon still enforces the session grant, the control capability, and the node
+  command policy if a caller bypasses the UI.
 
 **Residual boundary:** a process running as the OpenCode user with unrestricted host
 shell and Docker control is outside the plugin's trust boundary. It can call the
@@ -143,8 +145,9 @@ interface could expose it.
 
 ## At-rest encryption
 
-- Master key: 32 bytes, from `TETHER_MASTER_KEY` (base64url) or
-  `/data/secrets/master.key` (0600).
+- Master key: 32 bytes, from `TETHER_MASTER_KEY` (base64url). A local development
+  install may opt in to `/data/secrets/master.key` (0600) with
+  `TETHER_ALLOW_LOCAL_KEY=1`; production requires the environment key.
 - CA and server private keys: PKCS#8 encrypted with the master key.
 - Audit payloads: Fernet (AES-CBC + HMAC) with an HKDF-SHA256-derived per-purpose key.
 - Audit integrity: SHA-256 hash chain over encrypted rows; `audit verify` detects

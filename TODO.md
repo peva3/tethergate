@@ -117,6 +117,32 @@ regression test unless noted.
 | ✅ | MCP framing: version negotiation, shutdown exit, notification-only batches, invalid batch members, 2 MiB request cap, per-line error isolation, finite integer validation |
 | ✅ | Live node-a re-test: fresh installer on Ubuntu 26.04, systemd enabled/active, mTLS root exec, policy denials, tripwire quarantine/reset, revocation, audit chain valid |
 
+## Second Sweep Remediation — 2026-11-30
+
+A second full-codebase sweep (server/store/crypto, policy/agent/tripwire,
+plugin/installer) found the following. Every confirmed item is fixed with a regression
+test or a documented limitation.
+
+| Status | Area | Item |
+|--------|------|------|
+| ✅ | Policy | Nested wrappers (`env`, `xargs`, `flock`, `logsave`, `watch`, `script`, `parallel`) no longer hide destructive commands; nested evaluation enforces trusted executables |
+| ✅ | Policy | `mount -obind`, `cp -l` hardlinks, sed/awk/interpreter writes, curl/wget output files, tar/rsync/install/patch/openssl/ssh-keygen paths, sysctl helpers, useradd UID 0, firewall flush, and critical-unit aliases are denied |
+| ✅ | Policy | `/run` and `/var/spool` are protected; shell builtins are distinguished from binaries so nested `cd`/`echo` still work |
+| ✅ | Tripwire | Quote-aware segment splitting, dangerous environment assignment detection, attached interpreter flags, 2 MiB script fail-closed, Node write/unlink patterns, and server-side deny-without-quarantine |
+| ✅ | Agent | Trusted executable is resolved to an absolute path before `Popen`; `timeout` can no longer parse non-numeric values; oversized results are shrunk to fit the line limit |
+| ✅ | Server | Audit head/count anchors detect tail truncation; audit failure releases the per-node exec lock; startup/shutdown cannot deadlock on a failed listener |
+| ✅ | Server | Control capability (`TETHER_CONTROL_CAPABILITY`) is required for privileged mutations and CLI-origin exec; actor defaults to `mcp`; ungranted sessions cannot probe node status |
+| ✅ | Server | Node name/id lookup is deterministic; revoke/reactivate are atomic; node metadata strips terminal control characters; token paths are redacted from logs and errors case-insensitively |
+| ✅ | Server | Audit denial spam is throttled; TLS accept loops have bounded worker semaphores; protocol buffers have an 8 MiB aggregate cap; HTTP/control sockets have timeouts |
+| ✅ | Plugin | Guard blocks wrappers, heredoc-to-shell, path/module/compact forms, Docker exec/run/create, and unresolved admin verbs while allowing documentation heredocs |
+| ✅ | Plugin | TUI cancellation aborts, offline nodes are disabled, `Choose nodes` is hidden under default-all, RPC input is validated, hooks are disposed on reload, installer tokens are written to a 0600 file instead of the transcript |
+| ✅ | Installer | Idempotent fast path checks every agent file; `systemctl enable` failure is fatal; systemd unit adds start-rate, task, memory, CPU, and file limits |
+| ✅ | Docs | README/plugin docs use the working `mcp.servers.tethergate` shape; master key and control capability requirements are documented; plugin never stores a bearer token in model-visible context |
+| ⚠️ | Boundary | Same-OS-user code can still bypass text guards and reach the control socket. The capability protects mutations, and the node hard floor remains; run OpenCode as a dedicated unprivileged user without Docker access. |
+
+Verification after this sweep: Python suite passes, Node plugin tests pass, ruff and
+compileall are clean, and the bundle test pins the exact shipped agent files.
+
 ## Post-remediation live verification — 2026-11-30
 
 - Docker image rebuilt from the pinned base digest and recreated with Compose;
