@@ -26,6 +26,9 @@ without opening nodes to inbound traffic.
   writes, no protected-system-tree mutations, no copied-binary bypass.
 - Encrypted-at-rest CA key and audit payloads; enrollment tokens stored as hashes.
 - Local-only administration. MCP tools cannot enroll, revoke, or re-key nodes.
+- **Per-session access is deny-by-default.** A session gets no nodes until the operator
+  grants it all nodes or a named subset; a global "allow all sessions" default is an
+  explicit opt-in.
 - Wildcard and public binds are refused at startup.
 
 ## Architecture
@@ -79,7 +82,30 @@ enrolls a P-256 client certificate, installs `/opt/remote-mcp-agent`, enables
 docker exec remote-mcp remote-mcp node list
 ```
 
-### 3. Connect OpenCode
+### 3. Grant the OpenCode session access
+
+MCP calls from OpenCode include the session id (`ses_...`), and the server refuses
+them unless that session has a grant:
+
+```bash
+docker exec remote-mcp remote-mcp session grant ses_... --all
+# or a named subset:
+docker exec remote-mcp remote-mcp session grant ses_... --node workstation --ttl 3600
+docker exec remote-mcp remote-mcp session list
+docker exec remote-mcp remote-mcp access show
+```
+
+The default for a session without a grant is deny. To opt in to allowing every
+session by default, which is intentionally a separate explicit action:
+
+```bash
+docker exec remote-mcp remote-mcp access default all --yes
+```
+
+See [docs/SESSION-GATING.md](docs/SESSION-GATING.md) for the full model, UI plans, and
+the security boundary around the session id.
+
+### 4. Connect OpenCode
 
 Add this to a project `opencode.json` or `~/.config/opencode/opencode.json`:
 
@@ -105,17 +131,39 @@ Then ask OpenCode to call `remote_list_nodes`, or run:
 remote_node_exec(node="workstation", command="uname -a")
 ```
 
+### Optional OpenCode menu
+
+The `opencode-plugin/` directory adds a TUI `/remote-mcp` panel and a server-side
+slash command. Add the plugin path beside the MCP server:
+
+```json
+{
+  "plugins": ["/app/plugins/remote-mcp/opencode-plugin"]
+}
+```
+
+Use `/remote-mcp` in the TUI to grant all nodes, choose a subset, revoke, or opt in to
+the default-all policy. In the web UI the same `/remote-mcp` command works through the
+server plugin; a browser GUI panel is waiting on stable upstream web GUI plugin support.
+See [opencode-plugin/README.md](opencode-plugin/README.md).
+
 ## MCP tools
 
 | Tool | Purpose |
 |------|---------|
-| `remote_list_nodes` | Enrolled nodes, online state, hostname, agent version, last seen |
-| `remote_node_exec` | Run an argv command as root on one node, subject to policy |
-| `remote_policy_check` | Check a command without executing it |
-| `remote_audit_tail` | Recent decrypted audit entries plus hash-chain status |
+| `remote_list_nodes` | Nodes granted to this session, online state, hostname, agent version |
+| `remote_node_exec` | Run an argv command as root on a granted node, subject to policy |
+| `remote_policy_check` | Check a command without executing it (not node-gated) |
+| `remote_audit_tail` | Decrypted audit entries for granted nodes plus chain status |
 
-Deliberately absent: tools to enroll, revoke, rotate, or change policy. A model cannot
-expand its own access. Those operations are local CLI/socket actions.
+`remote_list_nodes`, `remote_node_exec`, and `remote_audit_tail` require a session
+grant. `remote_list_nodes` returns
+an error, not the full inventory, when the session has no grant. `remote_audit_tail`
+filters to a subset grant so one session cannot read another node's command history.
+
+Deliberately absent: tools to enroll, revoke, rotate, change policy, grant sessions, or
+change the default. A model cannot expand its own access. Those are local CLI/socket
+actions.
 
 ## Using it
 

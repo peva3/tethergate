@@ -68,6 +68,10 @@ LOG = logging.getLogger("remote_mcp.server")
 MAX_ENROLL_BODY = 32 * 1024
 MAX_CONTROL_LINE = 1024 * 1024
 AUDIT_OUTPUT_LIMIT = 8192
+SESSION_ACCESS_DENIED = (
+    "this OpenCode session has no remote-mcp grant; run /remote-mcp, or "
+    "`remote-mcp session grant <ses_...> --all` on the host"
+)
 
 
 class ServerError(RuntimeError):
@@ -740,6 +744,41 @@ class RemoteMCPServer:
             "protocol_version": PROTOCOL_VERSION,
         }
 
+    def _audit_session_denied(
+        self, session_id: str | None, action: str, reason: str
+    ) -> None:
+        self.audit(
+            actor="mcp",
+            node_id=None,
+            action="session_denied",
+            outcome="denied",
+            payload={
+                "session_id": session_id,
+                "requested": action,
+                "reason": reason,
+            },
+        )
+
+    def _require_session_grant(
+        self, session_id: str | None, action: str
+    ) -> dict[str, Any]:
+        if not session_id:
+            reason = (
+                "OpenCode did not include a session id; refusing a gated "
+                "remote-mcp call"
+            )
+            self._audit_session_denied(None, action, reason)
+            raise StoreError(reason)
+        try:
+            grant = self.store.get_session_grant(session_id)
+        except StoreError as exc:
+            self._audit_session_denied(session_id, action, str(exc))
+            raise
+        if grant is None:
+            self._audit_session_denied(session_id, action, SESSION_ACCESS_DENIED)
+            raise StoreError(SESSION_ACCESS_DENIED)
+        return grant
+
     def status(self) -> dict[str, Any]:
         counts = self.store.node_count()
         online = self.online_nodes()
@@ -756,6 +795,8 @@ class RemoteMCPServer:
             "nodes_active": counts.get("active", 0),
             "nodes_revoked": counts.get("revoked", 0),
             "nodes_online": len(online),
+            "session_default_access": self.store.get_default_access(),
+            "session_grants": self.store.session_count(),
             "audit_entries": self.store.audit_count(),
             "uptime_seconds": int(time.time() - self.started_at),
         }
@@ -805,10 +846,19 @@ class RemoteMCPServer:
         )
         return node
 
-    def list_nodes(self) -> list[dict[str, Any]]:
+    def list_nodes(
+        self, session_id: str | None = None, *, gated: bool = False
+    ) -> list[dict[str, Any]]:
+        allowed_node_ids: set[str] | None = None
+        if gated:
+            grant = self._require_session_grant(session_id, "nodes.list")
+            if not grant["all_nodes"]:
+                allowed_node_ids = set(grant["node_ids"])
         online = self.online_nodes()
         result: list[dict[str, Any]] = []
         for node in self.store.list_nodes():
+            if allowed_node_ids is not None and node["id"] not in allowed_node_ids:
+                continue
             connection = online.get(node["id"])
             result.append(
                 {
@@ -845,12 +895,27 @@ class RemoteMCPServer:
         command: str,
         timeout_seconds: int = 30,
         actor: str = "mcp",
+        session_id: str | None = None,
     ) -> dict[str, Any]:
         node = self.store.get_node(identifier)
         if node is None:
             raise StoreError(f"node {identifier!r} not found")
         if node["status"] != "active":
             raise StoreError(f"node {node['name']} is revoked")
+        if actor == "mcp":
+            grant = self._require_session_grant(session_id, "exec")
+            if not grant["all_nodes"] and node["id"] not in grant["node_ids"]:
+                reason = (
+                    f"this OpenCode session is not granted access to node "
+                    f"{node['name']}"
+                )
+                self._audit_session_denied(session_id, "exec", reason)
+                return {
+                    "allowed": False,
+                    "node": node["name"],
+                    "reason": reason,
+                    "rule": "session-access",
+                }
         connection = self._connection_for(node)
         if connection is None:
             raise StoreError(f"node {node['name']} is offline")
@@ -864,6 +929,7 @@ class RemoteMCPServer:
                 outcome="denied",
                 payload={
                     "command": command,
+                    "session_id": session_id,
                     "reason": decision.reason,
                     "rule": decision.rule,
                 },
@@ -881,7 +947,11 @@ class RemoteMCPServer:
             node_id=node["id"],
             action="exec",
             outcome="started",
-            payload={"command": command, "timeout": timeout_seconds},
+            payload={
+                "command": command,
+                "session_id": session_id,
+                "timeout": timeout_seconds,
+            },
         ):
             connection.exec_lock.release()
             return {
@@ -916,7 +986,11 @@ class RemoteMCPServer:
                     node_id=node["id"],
                     action="exec",
                     outcome="timeout",
-                    payload={"command": command, "timeout": timeout_seconds},
+                    payload={
+                        "command": command,
+                        "session_id": session_id,
+                        "timeout": timeout_seconds,
+                    },
                 )
                 return {
                     "allowed": True,
@@ -933,7 +1007,11 @@ class RemoteMCPServer:
                     node_id=node["id"],
                     action="exec",
                     outcome="error",
-                    payload={"command": command, "error": result["__error"]},
+                    payload={
+                        "command": command,
+                        "session_id": session_id,
+                        "error": result["__error"],
+                    },
                 )
                 return {
                     "allowed": False,
@@ -954,6 +1032,7 @@ class RemoteMCPServer:
                 outcome=outcome,
                 payload={
                     "command": command,
+                    "session_id": session_id,
                     "allowed": result.get("allowed"),
                     "exit_code": result.get("exit_code"),
                     "timed_out": result.get("timed_out", False),
@@ -972,7 +1051,11 @@ class RemoteMCPServer:
                 node_id=node["id"],
                 action="exec",
                 outcome="error",
-                payload={"command": command, "error": str(exc)},
+                payload={
+                    "command": command,
+                    "session_id": session_id,
+                    "error": str(exc),
+                },
             )
             if isinstance(exc, (ConnectionClosed, OSError)):
                 connection.close()
@@ -1085,6 +1168,88 @@ class RemoteMCPServer:
 
     # ----------------------------------------------------------- local control
 
+    def list_session_grants(self) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for grant in self.store.list_session_grants():
+            names: list[str] = []
+            for node_id in grant["node_ids"]:
+                node = self.store.get_node(node_id)
+                names.append(node["name"] if node else node_id)
+            result.append({**grant, "node_names": names})
+        return result
+
+    def grant_session_control(
+        self,
+        session_id: str,
+        *,
+        all_nodes: bool = False,
+        nodes: list[str] | None = None,
+        ttl_seconds: int = 0,
+        label: str | None = None,
+    ) -> dict[str, Any]:
+        grant = self.store.grant_session(
+            session_id,
+            all_nodes=all_nodes,
+            node_ids=nodes,
+            ttl_seconds=ttl_seconds,
+            label=label,
+        )
+        names: list[str] = []
+        for node_id in grant["node_ids"]:
+            node = self.store.get_node(node_id)
+            names.append(node["name"] if node else node_id)
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="session_grant",
+            outcome="ok",
+            payload={
+                "session_id": session_id,
+                "all_nodes": grant["all_nodes"],
+                "nodes": names,
+                "expires_at": grant["expires_at"],
+            },
+        )
+        return {**grant, "node_names": names}
+
+    def revoke_session_control(self, session_id: str) -> dict[str, Any]:
+        revoked = self.store.revoke_session(session_id)
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="session_revoke",
+            outcome="ok" if revoked else "not_found",
+            payload={"session_id": session_id},
+        )
+        return {"session_id": session_id, "revoked": revoked}
+
+    def set_default_access_control(self, mode: str, confirm: bool) -> dict[str, Any]:
+        if mode == "all" and not confirm:
+            raise StoreError("changing the default to all requires explicit confirmation")
+        value = self.store.set_default_access(mode)
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="session_default_change",
+            outcome="ok",
+            payload={"mode": value, "confirmed": bool(confirm)},
+        )
+        return {"default": value}
+
+    def audit_tail_control(
+        self,
+        limit: int,
+        *,
+        session_id: str | None = None,
+        gated: bool = False,
+    ) -> list[dict[str, Any]]:
+        node_ids: list[str] | None = None
+        if gated:
+            grant = self._require_session_grant(session_id, "audit.tail")
+            if not grant["all_nodes"]:
+                node_ids = list(grant["node_ids"])
+        return self.store.audit_tail(limit, node_ids)
+
     def handle_control(self, message: dict[str, Any]) -> dict[str, Any]:
         command = message.get("cmd")
         if command == "ping":
@@ -1092,7 +1257,13 @@ class RemoteMCPServer:
         if command == "status":
             return {"ok": True, "data": self.status()}
         if command == "nodes.list":
-            return {"ok": True, "data": self.list_nodes()}
+            return {
+                "ok": True,
+                "data": self.list_nodes(
+                    message.get("session_id"),
+                    gated=bool(message.get("gated", False)),
+                ),
+            }
         if command == "nodes.add":
             name = str(message.get("name", ""))
             ttl = int(message.get("ttl_seconds", 900))
@@ -1109,18 +1280,66 @@ class RemoteMCPServer:
             actor = str(message.get("actor", "cli"))
             if actor not in ("mcp", "cli"):
                 actor = "cli"
+            session_id = message.get("session_id")
+            if session_id is not None:
+                session_id = str(session_id)
             result = self.execute_node(
                 str(message.get("node", "")),
                 str(message.get("command", "")),
                 int(message.get("timeout_seconds", 30)),
                 actor=actor,
+                session_id=session_id,
             )
             return {"ok": True, "data": result, "actor": actor}
         if command == "audit.tail":
+            session_id = message.get("session_id")
             return {
                 "ok": True,
-                "data": self.store.audit_tail(int(message.get("limit", 20))),
+                "data": self.audit_tail_control(
+                    int(message.get("limit", 20)),
+                    session_id=str(session_id) if session_id is not None else None,
+                    gated=bool(message.get("gated", False)),
+                ),
             }
         if command == "audit.verify":
             return {"ok": True, "data": self.store.verify_audit_chain()}
+        if command == "sessions.list":
+            return {"ok": True, "data": self.list_session_grants()}
+        if command == "sessions.grant":
+            nodes = message.get("nodes") or []
+            if not isinstance(nodes, list):
+                raise ValueError("nodes must be a list")
+            return {
+                "ok": True,
+                "data": self.grant_session_control(
+                    str(message.get("session_id", "")),
+                    all_nodes=bool(message.get("all_nodes", False)),
+                    nodes=[str(node) for node in nodes],
+                    ttl_seconds=int(message.get("ttl_seconds", 0)),
+                    label=message.get("label"),
+                ),
+            }
+        if command == "sessions.revoke":
+            return {
+                "ok": True,
+                "data": self.revoke_session_control(
+                    str(message.get("session_id", ""))
+                ),
+            }
+        if command == "access.get":
+            return {
+                "ok": True,
+                "data": {
+                    "default": self.store.get_default_access(),
+                    "session_grants": self.list_session_grants(),
+                },
+            }
+        if command == "access.set":
+            return {
+                "ok": True,
+                "data": self.set_default_access_control(
+                    str(message.get("mode", "deny")),
+                    bool(message.get("confirm", False)),
+                ),
+            }
         raise ValueError(f"unknown control command {command!r}")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -27,6 +28,8 @@ from .crypto import (
 
 SCHEMA_VERSION = 1
 GENESIS_HASH = "GENESIS"
+DEFAULT_ACCESS_KEY = "session_default_access"
+_SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]{4,128}$")
 
 
 class StoreError(RuntimeError):
@@ -97,6 +100,15 @@ class Store:
                     payload TEXT NOT NULL,
                     prev_hash TEXT NOT NULL,
                     entry_hash TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS session_grants (
+                    session_id TEXT PRIMARY KEY,
+                    all_nodes INTEGER NOT NULL DEFAULT 0,
+                    node_ids TEXT NOT NULL DEFAULT '[]',
+                    label TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    expires_at INTEGER
                 );
                 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
                 CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status);
@@ -294,6 +306,180 @@ class Store:
             counts[row["status"]] = int(row["n"])
         return counts
 
+    # ------------------------------------------------------- session gating
+
+    @staticmethod
+    def _validate_session_id(session_id: str) -> str:
+        value = (session_id or "").strip()
+        if not _SESSION_ID_RE.match(value):
+            raise StoreError(
+                "invalid OpenCode session id (expected the ses_... value)"
+            )
+        return value
+
+    def get_default_access(self) -> str:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT value FROM meta WHERE key=?", (DEFAULT_ACCESS_KEY,)
+            ).fetchone()
+        value = row["value"] if row else "deny"
+        return value if value in ("deny", "all") else "deny"
+
+    def set_default_access(self, mode: str) -> str:
+        if mode not in ("deny", "all"):
+            raise StoreError("default access must be 'deny' or 'all'")
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO meta(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (DEFAULT_ACCESS_KEY, mode),
+            )
+        return mode
+
+    def grant_session(
+        self,
+        session_id: str,
+        *,
+        all_nodes: bool = False,
+        node_ids: list[str] | None = None,
+        ttl_seconds: int = 0,
+        label: str | None = None,
+    ) -> dict[str, Any]:
+        session_id = self._validate_session_id(session_id)
+        if all_nodes and node_ids:
+            raise StoreError("choose either all nodes or a node subset, not both")
+        if not all_nodes and not node_ids:
+            raise StoreError("grant requires --all or at least one --node")
+        ttl_seconds = int(ttl_seconds)
+        if ttl_seconds < 0:
+            raise StoreError("ttl must be zero or positive")
+        if ttl_seconds > 0:
+            ttl_seconds = max(60, min(ttl_seconds, 30 * 86400))
+        resolved: list[str] = []
+        for identifier in node_ids or []:
+            node = self.get_node(identifier)
+            if node is None:
+                raise StoreError(f"node {identifier!r} not found")
+            if node["status"] != "active":
+                raise StoreError(f"node {node['name']} is revoked")
+            if node["id"] not in resolved:
+                resolved.append(node["id"])
+        now = int(time.time())
+        expires_at = now + ttl_seconds if ttl_seconds else None
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO session_grants"
+                "(session_id,all_nodes,node_ids,label,created_at,updated_at,expires_at)"
+                " VALUES(?,?,?,?,?,?,?) "
+                "ON CONFLICT(session_id) DO UPDATE SET "
+                "all_nodes=excluded.all_nodes, node_ids=excluded.node_ids, "
+                "label=excluded.label, updated_at=excluded.updated_at, "
+                "expires_at=excluded.expires_at",
+                (
+                    session_id,
+                    1 if all_nodes else 0,
+                    json.dumps(sorted(resolved)),
+                    (label or "")[:120] or None,
+                    now,
+                    now,
+                    expires_at,
+                ),
+            )
+        grant = self.get_session_grant(session_id)
+        if grant is None:
+            raise StoreError("session grant could not be read back")
+        return grant
+
+    def revoke_session(self, session_id: str) -> bool:
+        session_id = self._validate_session_id(session_id)
+        with self._lock:
+            cursor = self._db.execute(
+                "DELETE FROM session_grants WHERE session_id=?", (session_id,)
+            )
+        return cursor.rowcount > 0
+
+    def get_session_grant(self, session_id: str) -> dict[str, Any] | None:
+        session_id = self._validate_session_id(session_id)
+        if self.get_default_access() == "all":
+            return {
+                "session_id": session_id,
+                "all_nodes": True,
+                "node_ids": [],
+                "label": "default: all sessions",
+                "source": "default",
+                "expires_at": None,
+            }
+        now = int(time.time())
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM session_grants WHERE session_id=?", (session_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            if row["expires_at"] is not None and int(row["expires_at"]) <= now:
+                self._db.execute(
+                    "DELETE FROM session_grants WHERE session_id=?", (session_id,)
+                )
+                return None
+        try:
+            node_ids = json.loads(row["node_ids"])
+        except (TypeError, json.JSONDecodeError):
+            node_ids = []
+        return {
+            "session_id": session_id,
+            "all_nodes": bool(row["all_nodes"]),
+            "node_ids": [str(value) for value in node_ids],
+            "label": row["label"],
+            "source": "grant",
+            "expires_at": row["expires_at"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_session_grants(self) -> list[dict[str, Any]]:
+        now = int(time.time())
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM session_grants "
+                "WHERE expires_at IS NULL OR expires_at>? "
+                "ORDER BY updated_at DESC",
+                (now,),
+            ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                node_ids = json.loads(row["node_ids"])
+            except (TypeError, json.JSONDecodeError):
+                node_ids = []
+            result.append(
+                {
+                    "session_id": row["session_id"],
+                    "all_nodes": bool(row["all_nodes"]),
+                    "node_ids": [str(value) for value in node_ids],
+                    "label": row["label"],
+                    "created_at": row["created_at"],
+                    "updated_at": row["updated_at"],
+                    "expires_at": row["expires_at"],
+                }
+            )
+        return result
+
+    def session_can_access(self, session_id: str, node_id: str) -> bool:
+        grant = self.get_session_grant(session_id)
+        if grant is None:
+            return False
+        return bool(grant["all_nodes"] or node_id in grant["node_ids"])
+
+    def session_count(self) -> int:
+        now = int(time.time())
+        with self._lock:
+            row = self._db.execute(
+                "SELECT COUNT(*) AS n FROM session_grants "
+                "WHERE expires_at IS NULL OR expires_at>?",
+                (now,),
+            ).fetchone()
+        return int(row["n"])
+
     # ----------------------------------------------------------------- audit
 
     def append_audit(
@@ -354,12 +540,24 @@ class Store:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def audit_tail(self, limit: int = 20) -> list[dict[str, Any]]:
+    def audit_tail(
+        self, limit: int = 20, node_ids: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 200))
+        if node_ids is not None and not node_ids:
+            return []
         with self._lock:
-            rows = self._db.execute(
-                "SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
+            if node_ids is None:
+                rows = self._db.execute(
+                    "SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+            else:
+                placeholders = ",".join("?" for _ in node_ids)
+                rows = self._db.execute(
+                    f"SELECT * FROM audit WHERE node_id IN ({placeholders}) "
+                    "ORDER BY id DESC LIMIT ?",
+                    (*node_ids, limit),
+                ).fetchall()
         entries: list[dict[str, Any]] = []
         for row in reversed(rows):
             try:

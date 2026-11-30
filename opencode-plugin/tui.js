@@ -1,0 +1,165 @@
+import { Plugin } from "@opencode/plugin/tui"
+import { RemoteMcp } from "./rpc.js"
+
+function scopeLabel(data) {
+  if (data.defaultAccess === "all") return "all nodes (default)"
+  if (data.grantAll) return "all nodes"
+  if (data.grantNodes.length) return data.grantNodes.join(", ")
+  return "no nodes"
+}
+
+export default Plugin.define({
+  id: "remote-mcp-tui",
+  async setup(ctx) {
+    const rpc = ctx.client.rpc(RemoteMcp)
+    const where = () => ({
+      location: ctx.location ?? ctx.data.location.default(),
+    })
+
+    function activeSession() {
+      const route = ctx.ui.router.current()
+      return route.type === "session" ? route.sessionID : undefined
+    }
+
+    function toast(message, variant = "success") {
+      ctx.ui.toast.show({ message, variant, duration: 4000 })
+    }
+
+    async function chooseNodes(data, sessionID) {
+      if (data.nodes.length === 0) {
+        toast("No nodes are enrolled", "warning")
+        return []
+      }
+      const selected = new Set(data.grantNodes)
+      for (;;) {
+        const options = [
+          {
+            title: "Done",
+            value: "__done__",
+            description: selected.size
+              ? `${selected.size} selected`
+              : "no nodes selected",
+          },
+        ]
+        for (const node of data.nodes) {
+          options.push({
+            title: node.name,
+            value: node.name,
+            description: `${node.online ? "online" : "offline"} · ${node.status}${
+              selected.has(node.name) ? " · selected" : ""
+            }`,
+            category: selected.has(node.name) ? "Selected" : "Available",
+            disabled: node.status !== "active",
+          })
+        }
+        const value = await ctx.ui.dialog.select({
+          title: "remote-mcp · choose nodes",
+          options,
+        })
+        if (!value || value === "__done__") return [...selected]
+        if (selected.has(value)) selected.delete(value)
+        else selected.add(value)
+      }
+    }
+
+    async function menu() {
+      const sessionID = activeSession()
+      if (!sessionID) {
+        await ctx.ui.dialog.alert({
+          title: "remote-mcp",
+          message: "Open a session first; access is granted per session.",
+        })
+        return
+      }
+      try {
+        let data = await rpc.snapshot({ sessionID }, where())
+        const options = [
+          { title: "Grant all nodes", value: "all", description: "Full access" },
+          {
+            title: "Choose nodes…",
+            value: "choose",
+            description: "Select a subset for this session",
+          },
+        ]
+        if (
+          data.defaultAccess !== "all" &&
+          (data.grantAll || data.grantNodes.length)
+        ) {
+          options.push({
+            title: "Revoke this session",
+            value: "revoke",
+            description: "Remove all remote-mcp access",
+          })
+        }
+        options.push({
+          title: `Default for new sessions: ${data.defaultAccess}`,
+          value: "default",
+          description: "Explicit opt-in to allow every session",
+          category: "Advanced",
+        })
+        const choice = await ctx.ui.dialog.select({
+          title: `remote-mcp · ${scopeLabel(data)}`,
+          options,
+        })
+        if (!choice) return
+
+        if (choice === "all") {
+          data = await rpc.grantAll({ sessionID }, where())
+          toast(`Granted all nodes to this session`)
+          return
+        }
+        if (choice === "choose") {
+          const nodes = await chooseNodes(data, sessionID)
+          if (nodes.length === 0) return
+          data = await rpc.grantNodes({ sessionID, nodes }, where())
+          toast(`Granted ${nodes.join(", ")}`)
+          return
+        }
+        if (choice === "revoke") {
+          data = await rpc.revoke({ sessionID }, where())
+          toast("Revoked this session's access")
+          return
+        }
+        if (choice === "default") {
+          const next = data.defaultAccess === "all" ? "deny" : "all"
+          if (next === "all") {
+            const confirmed = await ctx.ui.dialog.confirm({
+              title: "Allow every new session?",
+              message:
+                "This makes all future OpenCode sessions able to access every enrolled node without an explicit grant. Continue?",
+              label: { confirm: "Allow all", cancel: "Cancel" },
+            })
+            if (!confirmed) return
+          }
+          const result = await rpc.setDefault(
+            { mode: next, confirm: true },
+            where(),
+          )
+          toast(`Default access for new sessions: ${result.default}`)
+        }
+      } catch (error) {
+        toast(
+          `remote-mcp: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          "error",
+        )
+      }
+    }
+
+    ctx.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "remote-mcp.panel",
+          title: "remote-mcp access",
+          description: "Grant this OpenCode session access to remote nodes",
+          group: "remote-mcp",
+          palette: true,
+          slash: { name: "remote-mcp", arguments: true },
+          run: menu,
+        },
+      ],
+    }))
+  },
+})

@@ -29,6 +29,22 @@ small and aligned with remote command access.
 | C5 | ✅ | Run full tests, compile, lint; verify MCP exposes only the four core tools (95 tests) |
 | C6 | ✅ | Reinstall the real node agent and verify remote exec, policy denials, audit, revocation |
 | C7 | ✅ | Commit and push the scope reset |
+| C8 | ✅ | Default-deny per-session grants keyed by OpenCode `_meta` session id; all/subset/default-all |
+| C9 | ✅ | CLI `session`/`access` commands, gated MCP tools, filtered audit, 97 tests |
+| C10 | ✅ | OpenCode plugin: TUI `/remote-mcp` dialog menu + server-side web slash command; 4 Node service tests |
+| C11 | 🔄 | Push session-gating/UI commit; live TUI dialog interaction needs a human terminal |
+
+## UI notes
+
+- The daemon gate is complete and does not depend on the plugin. A missing menu cannot
+  grant access; a caller without a grant is denied.
+- TUI: `/remote-mcp` uses `ctx.ui.router.current()`, `ctx.ui.dialog.select/confirm`,
+  and `ctx.keymap.layer`, mirroring DCP's V2 TUI pattern. No footer pill yet.
+- Web/Desktop: the server plugin registers `/remote-mcp` as a server command, so it
+  works without browser GUI plugin loading. Browser GUI panels are still experimental
+  upstream (OpenCode 2.4.x); do not depend on them.
+- The plugin service is unit-tested with a fake CLI runner; live dialog rendering is not
+  exercised by this headless harness.
 
 ## Core Sprints (completed)
 

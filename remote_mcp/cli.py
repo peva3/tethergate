@@ -59,6 +59,9 @@ def _cmd_node_add(args: argparse.Namespace) -> int:
 
 def _cmd_node_list(args: argparse.Namespace) -> int:
     nodes = control_data({"cmd": "nodes.list"}, socket_path=args.socket, timeout=15)
+    if getattr(args, "json", False):
+        print(json.dumps(nodes, indent=2, default=str))
+        return 0
     if not nodes:
         print("No nodes enrolled.")
         return 0
@@ -85,6 +88,97 @@ def _cmd_node_revoke(args: argparse.Namespace) -> int:
         timeout=15,
     )
     print(f"Revoked node {data.get('name')} ({data.get('id')}).")
+    return 0
+
+
+def _cmd_session_list(args: argparse.Namespace) -> int:
+    grants = control_data({"cmd": "sessions.list"}, socket_path=args.socket, timeout=15)
+    if getattr(args, "json", False):
+        print(json.dumps(grants, indent=2, default=str))
+        return 0
+    if not grants:
+        print("No explicit session grants.")
+        return 0
+    print(f"{'SESSION':<42} {'SCOPE':<24} {'EXPIRES':<21} UPDATED")
+    for grant in grants:
+        scope = "all nodes" if grant.get("all_nodes") else ", ".join(
+            grant.get("node_names") or []
+        )
+        print(
+            f"{grant.get('session_id', ''):<42} {scope:<24} "
+            f"{_format_time(grant.get('expires_at')):<21} "
+            f"{_format_time(grant.get('updated_at'))}"
+        )
+    return 0
+
+
+def _cmd_session_grant(args: argparse.Namespace) -> int:
+    if args.all_nodes and args.node:
+        print("error: choose --all or --node, not both", file=sys.stderr)
+        return 2
+    if not args.all_nodes and not args.node:
+        print("error: pass --all or at least one --node", file=sys.stderr)
+        return 2
+    data = control_data(
+        {
+            "cmd": "sessions.grant",
+            "session_id": args.session,
+            "all_nodes": args.all_nodes,
+            "nodes": args.node or [],
+            "ttl_seconds": args.ttl,
+            "label": args.label,
+        },
+        socket_path=args.socket,
+        timeout=15,
+    )
+    scope = "all nodes" if data.get("all_nodes") else ", ".join(
+        data.get("node_names") or []
+    )
+    print(f"Granted {scope} to {data.get('session_id')}.")
+    print(f"Expires: {_format_time(data.get('expires_at'))}")
+    return 0
+
+
+def _cmd_session_revoke(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "sessions.revoke", "session_id": args.session},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    state = "revoked" if data.get("revoked") else "was not granted"
+    print(f"Session {data.get('session_id')} {state}.")
+    return 0
+
+
+def _cmd_access_show(args: argparse.Namespace) -> int:
+    data = control_data({"cmd": "access.get"}, socket_path=args.socket, timeout=15)
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2, default=str))
+        return 0
+    print(f"Default for sessions without a grant: {data.get('default')}")
+    grants = data.get("session_grants") or []
+    print(f"Explicit session grants: {len(grants)}")
+    for grant in grants:
+        scope = "all nodes" if grant.get("all_nodes") else ", ".join(
+            grant.get("node_names") or []
+        )
+        print(f"  {grant.get('session_id')}: {scope}")
+    return 0
+
+
+def _cmd_access_default(args: argparse.Namespace) -> int:
+    if args.mode == "all" and not args.yes:
+        print(
+            "error: refusing to allow all sessions by default without --yes",
+            file=sys.stderr,
+        )
+        return 2
+    data = control_data(
+        {"cmd": "access.set", "mode": args.mode, "confirm": bool(args.yes)},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(f"Default access for new sessions: {data.get('default')}")
     return 0
 
 
@@ -207,12 +301,54 @@ def build_parser() -> argparse.ArgumentParser:
     node_add.add_argument("--socket")
     node_add.set_defaults(func=_cmd_node_add)
     node_list = node_sub.add_parser("list", help="list nodes")
+    node_list.add_argument("--json", action="store_true")
     node_list.add_argument("--socket")
     node_list.set_defaults(func=_cmd_node_list)
     node_revoke = node_sub.add_parser("revoke", help="revoke a node certificate")
     node_revoke.add_argument("node")
     node_revoke.add_argument("--socket")
     node_revoke.set_defaults(func=_cmd_node_revoke)
+
+    session = sub.add_parser(
+        "session", help="grant or revoke per-OpenCode-session node access"
+    )
+    session_sub = session.add_subparsers(dest="session_command", required=True)
+    session_list = session_sub.add_parser("list", help="list explicit grants")
+    session_list.add_argument("--json", action="store_true")
+    session_list.add_argument("--socket")
+    session_list.set_defaults(func=_cmd_session_list)
+    session_grant = session_sub.add_parser("grant", help="grant a session access")
+    session_grant.add_argument("session")
+    session_grant.add_argument("--all", dest="all_nodes", action="store_true")
+    session_grant.add_argument(
+        "--node", action="append", help="node name or id (repeatable)"
+    )
+    session_grant.add_argument(
+        "--ttl", type=int, default=0, help="expiry in seconds (default: no expiry)"
+    )
+    session_grant.add_argument("--label", help="operator note")
+    session_grant.add_argument("--socket")
+    session_grant.set_defaults(func=_cmd_session_grant)
+    session_revoke = session_sub.add_parser("revoke", help="revoke a session grant")
+    session_revoke.add_argument("session")
+    session_revoke.add_argument("--socket")
+    session_revoke.set_defaults(func=_cmd_session_revoke)
+
+    access = sub.add_parser("access", help="inspect or change the default access")
+    access_sub = access.add_subparsers(dest="access_command", required=True)
+    access_show = access_sub.add_parser("show", help="show the default and grants")
+    access_show.add_argument("--json", action="store_true")
+    access_show.add_argument("--socket")
+    access_show.set_defaults(func=_cmd_access_show)
+    access_default = access_sub.add_parser(
+        "default", help="set the default for sessions without a grant"
+    )
+    access_default.add_argument("mode", choices=["deny", "all"])
+    access_default.add_argument(
+        "--yes", action="store_true", help="required to opt in to all"
+    )
+    access_default.add_argument("--socket")
+    access_default.set_defaults(func=_cmd_access_default)
 
     audit = sub.add_parser("audit", help="inspect the encrypted audit log")
     audit_sub = audit.add_subparsers(dest="audit_command", required=True)

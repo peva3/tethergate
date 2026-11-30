@@ -22,8 +22,9 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "remote_list_nodes",
         "description": (
-            "List enrolled remote nodes, their online state, hostname, agent "
-            "version, and last-seen time. Use this before choosing a node."
+            "List the remote nodes granted to this OpenCode session, including "
+            "online state, hostname, agent version, and last-seen time. Returns "
+            "an error when the session has no grant."
         ),
         "inputSchema": {
             "type": "object",
@@ -34,10 +35,11 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "remote_node_exec",
         "description": (
-            "Run a command as root on one enrolled node. Commands are executed "
-            "without a shell and are subject to an immutable safety policy; "
-            "destructive disk/system operations are refused. Returns stdout, "
-            "stderr, exit code, and timeout/truncation flags."
+            "Run a command as root on one node granted to this OpenCode session. "
+            "Commands are executed without a shell and are subject to an "
+            "immutable safety policy; destructive disk/system operations are "
+            "refused. Returns stdout, stderr, exit code, and timeout/truncation "
+            "flags."
         ),
         "inputSchema": {
             "type": "object",
@@ -78,8 +80,8 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "remote_audit_tail",
         "description": (
-            "Return recent decrypted audit entries (commands, results, actor, "
-            "outcome) and let the caller inspect the hash-chain status."
+            "Return recent decrypted audit entries for the nodes granted to this "
+            "OpenCode session, plus the hash-chain status. Requires a session grant."
         ),
         "inputSchema": {
             "type": "object",
@@ -112,10 +114,19 @@ def _tool_error(message: str) -> dict[str, Any]:
     return _text(f"ERROR: {message}", error=True)
 
 
-def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def _call_tool(
+    name: str, arguments: dict[str, Any], session_id: str | None = None
+) -> dict[str, Any]:
     try:
         if name == "remote_list_nodes":
-            data = control_data({"cmd": "nodes.list"}, timeout=15)
+            data = control_data(
+                {
+                    "cmd": "nodes.list",
+                    "session_id": session_id,
+                    "gated": True,
+                },
+                timeout=15,
+            )
             return _json_text(data)
         if name == "remote_node_exec":
             node = arguments.get("node")
@@ -131,6 +142,7 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 {
                     "cmd": "exec",
                     "actor": "mcp",
+                    "session_id": session_id,
                     "node": node,
                     "command": command,
                     "timeout_seconds": timeout,
@@ -159,7 +171,15 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             limit = int(arguments.get("limit", 10))
             if limit < 1 or limit > 50:
                 return _tool_error("limit must be between 1 and 50")
-            data = control_data({"cmd": "audit.tail", "limit": limit}, timeout=15)
+            data = control_data(
+                {
+                    "cmd": "audit.tail",
+                    "limit": limit,
+                    "session_id": session_id,
+                    "gated": True,
+                },
+                timeout=15,
+            )
             verify = control_data({"cmd": "audit.verify"}, timeout=15)
             return _json_text({"entries": data, "chain": verify})
         return _tool_error(f"unknown tool {name!r}")
@@ -196,10 +216,16 @@ def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
         arguments = params.get("arguments") or {}
         if not isinstance(arguments, dict):
             return _text_error(request_id, -32602, "arguments must be an object")
+        meta = params.get("_meta") or {}
+        session_id = None
+        if isinstance(meta, dict):
+            candidate = meta.get("ai.opencode/sessionID")
+            if isinstance(candidate, str) and candidate:
+                session_id = candidate
         return {
             "jsonrpc": "2.0",
             "id": request_id,
-            "result": _call_tool(name, arguments),
+            "result": _call_tool(name, arguments, session_id),
         }
     if method == "ping":
         return {"jsonrpc": "2.0", "id": request_id, "result": {}}

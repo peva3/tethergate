@@ -1,0 +1,114 @@
+const SESSION_RE = /^ses_[A-Za-z0-9_-]{4,128}$/
+const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+
+export class RemoteMcpService {
+  /**
+   * @param {(args: string[]) => Promise<string>} run
+   */
+  constructor(run) {
+    this.run = run
+  }
+
+  static validateSession(sessionID) {
+    if (typeof sessionID !== "string" || !SESSION_RE.test(sessionID)) {
+      throw new Error("invalid OpenCode session id (expected ses_...)")
+    }
+    return sessionID
+  }
+
+  static validateNode(name) {
+    if (typeof name !== "string" || !NODE_RE.test(name)) {
+      throw new Error(`invalid node name ${JSON.stringify(name)}`)
+    }
+    return name
+  }
+
+  async _json(args) {
+    const output = await this.run(args)
+    try {
+      return JSON.parse(output)
+    } catch {
+      throw new Error(`remote-mcp returned non-JSON output for ${args.join(" ")}`)
+    }
+  }
+
+  async snapshot(sessionID) {
+    sessionID = RemoteMcpService.validateSession(sessionID)
+    const [nodes, access] = await Promise.all([
+      this._json(["node", "list", "--json"]),
+      this._json(["access", "show", "--json"]),
+    ])
+    const grants = Array.isArray(access.session_grants)
+      ? access.session_grants
+      : []
+    const grant = grants.find((entry) => entry.session_id === sessionID)
+    const defaultAccess = access.default === "all" ? "all" : "deny"
+    const grantAll = defaultAccess === "all" || grant?.all_nodes === true
+    const grantNodes = grantAll
+      ? []
+      : Array.isArray(grant?.node_names)
+        ? grant.node_names.map(String)
+        : []
+    return {
+      sessionID,
+      defaultAccess,
+      grantAll,
+      grantNodes,
+      expiresAt:
+        typeof grant?.expires_at === "number" ? grant.expires_at : null,
+      nodes: (Array.isArray(nodes) ? nodes : []).map((node) => ({
+        id: String(node.id),
+        name: String(node.name),
+        online: Boolean(node.online),
+        status: String(node.status),
+      })),
+    }
+  }
+
+  async grantAll(sessionID) {
+    sessionID = RemoteMcpService.validateSession(sessionID)
+    await this.run(["session", "grant", sessionID, "--all"])
+    return this.snapshot(sessionID)
+  }
+
+  async grantNodes(sessionID, nodes) {
+    sessionID = RemoteMcpService.validateSession(sessionID)
+    if (!Array.isArray(nodes) || nodes.length === 0) {
+      throw new Error("choose at least one node")
+    }
+    const names = [...new Set(nodes.map(RemoteMcpService.validateNode))]
+    const args = ["session", "grant", sessionID]
+    for (const name of names) args.push("--node", name)
+    await this.run(args)
+    return this.snapshot(sessionID)
+  }
+
+  async revoke(sessionID) {
+    sessionID = RemoteMcpService.validateSession(sessionID)
+    await this.run(["session", "revoke", sessionID])
+    return this.snapshot(sessionID)
+  }
+
+  async setDefault(mode, confirm = false) {
+    if (mode !== "deny" && mode !== "all") {
+      throw new Error("default access must be deny or all")
+    }
+    const args = ["access", "default", mode]
+    if (mode === "all") {
+      if (!confirm) throw new Error("allowing every session requires confirmation")
+      args.push("--yes")
+    }
+    await this.run(args)
+    const access = await this._json(["access", "show", "--json"])
+    return { default: access.default === "all" ? "all" : "deny" }
+  }
+
+  describe(snapshot) {
+    const scope = snapshot.grantAll
+      ? "all nodes"
+      : snapshot.grantNodes.length
+        ? snapshot.grantNodes.join(", ")
+        : "no nodes"
+    return `remote-mcp: this session has ${scope}; default for new sessions: ${snapshot.defaultAccess}`
+  }
+}

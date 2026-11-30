@@ -107,3 +107,58 @@ def test_duplicate_node_name_is_rejected(store):
     )
     with pytest.raises(StoreError):
         store.add_enrollment_token("same-name", 900)
+
+
+def _node(store, name, node_id):
+    info = store.add_enrollment_token(name, 900)
+    return store.consume_enrollment_token(
+        info["token"], node_id, "host", ("f" * 63) + node_id[-1], "serial", "0.1.0"
+    )
+
+
+def test_session_default_deny_and_explicit_grants(store):
+    node = _node(store, "grant-node", "66666666-6666-4666-8666-666666666666")
+    assert store.get_default_access() == "deny"
+    assert store.get_session_grant("ses_unknown") is None
+    assert store.session_can_access("ses_unknown", node["id"]) is False
+
+    grant = store.grant_session("ses_test-grant", node_ids=["grant-node"])
+    assert grant["all_nodes"] is False
+    assert grant["node_ids"] == [node["id"]]
+    assert store.session_can_access("ses_test-grant", node["id"]) is True
+    assert store.session_can_access("ses_test-grant", "other") is False
+
+    all_grant = store.grant_session("ses_test-all", all_nodes=True)
+    assert all_grant["all_nodes"] is True
+    assert store.session_can_access("ses_test-all", node["id"]) is True
+
+    assert store.revoke_session("ses_test-grant") is True
+    assert store.get_session_grant("ses_test-grant") is None
+    assert store.revoke_session("ses_test-grant") is False
+
+    store.set_default_access("all")
+    assert store.get_session_grant("ses_any1")["source"] == "default"
+    assert store.session_can_access("ses_any1", "anything") is True
+    store.set_default_access("deny")
+    assert store.get_session_grant("ses_any1") is None
+
+
+def test_session_grant_expiry_and_invalid_inputs(store):
+    _node(store, "expiry-node", "77777777-7777-4777-8777-777777777777")
+    with pytest.raises(StoreError):
+        store.grant_session("not-a-session", all_nodes=True)
+    with pytest.raises(StoreError):
+        store.grant_session("ses_test-expiry", all_nodes=False, node_ids=[])
+    with pytest.raises(StoreError):
+        store.grant_session("ses_test-expiry", node_ids=["missing-node"])
+    with pytest.raises(StoreError):
+        store.set_default_access("sometimes")
+
+    real_time = time.time
+    store.grant_session("ses_test-expiry", all_nodes=True, ttl_seconds=60)
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr("remote_mcp.store.time.time", lambda: real_time() + 120)
+        assert store.get_session_grant("ses_test-expiry") is None
+    finally:
+        monkeypatch.undo()

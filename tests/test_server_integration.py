@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from remote_mcp.server import RemoteMCPServer, ServerConfig
+from remote_mcp.store import StoreError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -142,12 +143,18 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
     agent = _start_agent(config_path)
     try:
         _wait_online(server)
-        ok = server.execute_node("node-e2e", "echo e2e-ok", 10)
+        session_id = "ses_test-session"
+        server.grant_session_control(session_id, all_nodes=True)
+        ok = server.execute_node(
+            "node-e2e", "echo e2e-ok", 10, session_id=session_id
+        )
         assert ok["allowed"] is True
         assert ok["exit_code"] == 0
         assert "e2e-ok" in ok["stdout"]
 
-        denied = server.execute_node("node-e2e", "rm -rf /", 10)
+        denied = server.execute_node(
+            "node-e2e", "rm -rf /", 10, session_id=session_id
+        )
         assert denied["allowed"] is False
         assert denied["rule"] == "protected-path"
         assert Path("/").exists()
@@ -155,7 +162,9 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
         evil = tmp_path / "evil"
         shutil.copy2("/bin/true", evil)
         evil.chmod(0o755)
-        untrusted = server.execute_node("node-e2e", str(evil), 10)
+        untrusted = server.execute_node(
+            "node-e2e", str(evil), 10, session_id=session_id
+        )
         assert untrusted["allowed"] is False
         assert untrusted["rule"] == "untrusted-executable"
 
@@ -182,6 +191,23 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
                     "params": {
                         "name": "remote_node_exec",
                         "arguments": {"node": "node-e2e", "command": "echo via-mcp"},
+                        "_meta": {"ai.opencode/sessionID": session_id},
+                    },
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {"name": "remote_list_nodes", "arguments": {}},
+                },
+                {
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "remote_list_nodes",
+                        "arguments": {},
+                        "_meta": {"ai.opencode/sessionID": session_id},
                     },
                 },
             )
@@ -198,6 +224,37 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
         assert responses[0]["result"]["serverInfo"]["name"] == "remote-mcp"
         assert len(responses[1]["result"]["tools"]) == 4
         assert "via-mcp" in responses[2]["result"]["content"][0]["text"]
+        assert responses[3]["result"]["isError"] is True
+        assert "session" in responses[3]["result"]["content"][0]["text"]
+        assert responses[4]["result"]["isError"] is False
+        assert "node-e2e" in responses[4]["result"]["content"][0]["text"]
+
+        # A session with no grant is denied before it can even list nodes.
+        with pytest.raises(StoreError):
+            server.list_nodes("ses_ungranted", gated=True)
+        with pytest.raises(StoreError):
+            server.execute_node(
+                "node-e2e", "echo nope", 10, session_id="ses_ungranted"
+            )
+
+        # A named subset is enough for the matching node and is visible.
+        server.grant_session_control("ses_subset", nodes=["node-e2e"])
+        visible = server.list_nodes("ses_subset", gated=True)
+        assert [node["name"] for node in visible] == ["node-e2e"]
+        subset = server.execute_node(
+            "node-e2e", "echo subset", 10, session_id="ses_subset"
+        )
+        assert subset["allowed"] is True
+        assert "subset" in subset["stdout"]
+
+        # Default-all is an explicit opt-in and applies to a new session id.
+        with pytest.raises(StoreError):
+            server.set_default_access_control("all", confirm=False)
+        server.set_default_access_control("all", confirm=True)
+        assert [node["name"] for node in server.list_nodes(
+            "ses_new_default", gated=True
+        )] == ["node-e2e"]
+        server.set_default_access_control("deny", confirm=False)
 
         # Token replay is rejected.
         with pytest.raises(urllib.error.HTTPError) as exc:

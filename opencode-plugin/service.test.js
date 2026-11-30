@@ -1,0 +1,110 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+
+import { RemoteMcpService } from "./service.js"
+
+function fakeRunner() {
+  const state = {
+    defaultAccess: "deny",
+    grants: new Map(),
+    nodes: [
+      { id: "n1", name: "node-a", online: true, status: "active" },
+      { id: "n2", name: "workstation", online: false, status: "active" },
+    ],
+    calls: [],
+  }
+  async function run(args) {
+    state.calls.push(args)
+    if (args[0] === "node" && args[1] === "list") {
+      return JSON.stringify(state.nodes)
+    }
+    if (args[0] === "access" && args[1] === "show") {
+      return JSON.stringify({
+        default: state.defaultAccess,
+        session_grants: [...state.grants.values()],
+      })
+    }
+    if (args[0] === "session" && args[1] === "grant") {
+      const sessionID = args[2]
+      const all = args.includes("--all")
+      const names = []
+      for (let index = 3; index < args.length; index += 1) {
+        if (args[index] === "--node") names.push(args[index + 1])
+      }
+      state.grants.set(sessionID, {
+        session_id: sessionID,
+        all_nodes: all,
+        node_ids: all ? [] : names.map((name) => `id-${name}`),
+        node_names: names,
+        expires_at: null,
+      })
+      return ""
+    }
+    if (args[0] === "session" && args[1] === "revoke") {
+      state.grants.delete(args[2])
+      return ""
+    }
+    if (args[0] === "access" && args[1] === "default") {
+      state.defaultAccess = args[2]
+      return ""
+    }
+    throw new Error(`unexpected command ${args.join(" ")}`)
+  }
+  return { state, service: new RemoteMcpService(run) }
+}
+
+test("snapshot defaults to deny with no grant", async () => {
+  const { service } = fakeRunner()
+  const data = await service.snapshot("ses_test-one")
+  assert.equal(data.defaultAccess, "deny")
+  assert.equal(data.grantAll, false)
+  assert.deepEqual(data.grantNodes, [])
+  assert.equal(data.nodes.length, 2)
+})
+
+test("grant all, subset, and revoke use argv-safe CLI calls", async () => {
+  const { state, service } = fakeRunner()
+  let data = await service.grantAll("ses_test-one")
+  assert.equal(data.grantAll, true)
+  assert.ok(
+    state.calls.some(
+      (args) => args.join(" ") === "session grant ses_test-one --all",
+    ),
+  )
+
+  data = await service.grantNodes("ses_test-one", ["node-a", "workstation"])
+  assert.equal(data.grantAll, false)
+  assert.deepEqual(data.grantNodes, ["node-a", "workstation"])
+  assert.ok(
+    state.calls.some(
+      (args) =>
+        args.join(" ") ===
+        "session grant ses_test-one --node node-a --node workstation",
+    ),
+  )
+
+  data = await service.revoke("ses_test-one")
+  assert.equal(data.grantAll, false)
+  assert.deepEqual(data.grantNodes, [])
+})
+
+test("default-all requires explicit confirmation and changes effective access", async () => {
+  const { service } = fakeRunner()
+  await assert.rejects(() => service.setDefault("all", false), /confirmation/)
+  const result = await service.setDefault("all", true)
+  assert.equal(result.default, "all")
+  const data = await service.snapshot("ses_any-session")
+  assert.equal(data.defaultAccess, "all")
+  assert.equal(data.grantAll, true)
+  assert.equal(data.grantNodes.length, 0)
+})
+
+test("invalid session ids and node names are rejected before spawning", async () => {
+  const { state, service } = fakeRunner()
+  await assert.rejects(() => service.snapshot("not-a-session"), /session id/)
+  await assert.rejects(
+    () => service.grantNodes("ses_test-one", ["../etc"]),
+    /invalid node name/,
+  )
+  assert.equal(state.calls.length, 0)
+})
