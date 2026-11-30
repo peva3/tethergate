@@ -1,0 +1,23 @@
+[Unit]
+Description=remote-mcp node agent
+Documentation=https://github.com/peva3/remote-mcp
+After=network-online.target tailscaled.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/remote-mcp-agent
+ExecStart=/usr/bin/python3 -m remote_mcp.agent --config /etc/remote-mcp-agent/agent.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

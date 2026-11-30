@@ -1,0 +1,267 @@
+"""MCP stdio bridge.
+
+OpenCode launches this process inside the daemon container. It speaks MCP over
+stdin/stdout and forwards tool calls over the local Unix control socket. It
+exposes no enrollment or revocation tools: those are operator-only CLI actions.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sys
+from typing import Any
+
+from . import __version__
+from .client import ControlError, control_data
+
+LOG = logging.getLogger("remote_mcp.mcp")
+PROTOCOL_VERSION = "2024-11-05"
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "remote_list_nodes",
+        "description": (
+            "List enrolled remote nodes, their online state, hostname, agent "
+            "version, and last-seen time. Use this before choosing a node."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_node_exec",
+        "description": (
+            "Run a command as root on one enrolled node. Commands are executed "
+            "without a shell and are subject to an immutable safety policy; "
+            "destructive disk/system operations are refused. Returns stdout, "
+            "stderr, exit code, and timeout/truncation flags."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {
+                    "type": "string",
+                    "description": "Enrolled node name or id.",
+                },
+                "command": {
+                    "type": "string",
+                    "description": "Command line to run (argv, no shell).",
+                },
+                "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "default": 30,
+                },
+            },
+            "required": ["node", "command"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_policy_check",
+        "description": (
+            "Check a command against the server-side hard-floor policy without "
+            "executing it. The node agent re-checks with symlink expansion and "
+            "trusted-executable enforcement."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"command": {"type": "string"}},
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_audit_tail",
+        "description": (
+            "Return recent decrypted audit entries (commands, results, actor, "
+            "outcome) and let the caller inspect the hash-chain status."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 10,
+                }
+            },
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def _text(value: str, *, error: bool = False) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": value}],
+        "isError": error,
+    }
+
+
+def _json_text(value: Any, *, error: bool = False) -> dict[str, Any]:
+    return _text(json.dumps(value, indent=2, default=str), error=error)
+
+
+def _tool_error(message: str) -> dict[str, Any]:
+    return _text(f"ERROR: {message}", error=True)
+
+
+def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    try:
+        if name == "remote_list_nodes":
+            data = control_data({"cmd": "nodes.list"}, timeout=15)
+            return _json_text(data)
+        if name == "remote_node_exec":
+            node = arguments.get("node")
+            command = arguments.get("command")
+            if not isinstance(node, str) or not node:
+                return _tool_error("node is required")
+            if not isinstance(command, str) or not command:
+                return _tool_error("command is required")
+            timeout = int(arguments.get("timeout_seconds", 30))
+            if timeout < 1 or timeout > 300:
+                return _tool_error("timeout_seconds must be between 1 and 300")
+            data = control_data(
+                {
+                    "cmd": "exec",
+                    "actor": "mcp",
+                    "node": node,
+                    "command": command,
+                    "timeout_seconds": timeout,
+                },
+                timeout=timeout + 20,
+            )
+            if not data.get("allowed", False):
+                reason = data.get("reason") or data.get("error") or "denied"
+                return _tool_error(str(reason))
+            output = (
+                f"node={data.get('node')} exit_code={data.get('exit_code')} "
+                f"timed_out={str(bool(data.get('timed_out'))).lower()} "
+                f"truncated={str(bool(data.get('truncated'))).lower()}\n"
+                f"--- stdout ---\n{data.get('stdout', '')}\n"
+                f"--- stderr ---\n{data.get('stderr', '')}"
+            )
+            failed = bool(data.get("timed_out")) or data.get("exit_code") != 0
+            return _text(output, error=failed)
+        if name == "remote_policy_check":
+            command = arguments.get("command")
+            if not isinstance(command, str) or not command:
+                return _tool_error("command is required")
+            data = control_data(
+                {"cmd": "policy.check", "command": command}, timeout=15
+            )
+            return _json_text(data)
+        if name == "remote_audit_tail":
+            limit = int(arguments.get("limit", 10))
+            if limit < 1 or limit > 50:
+                return _tool_error("limit must be between 1 and 50")
+            data = control_data({"cmd": "audit.tail", "limit": limit}, timeout=15)
+            verify = control_data({"cmd": "audit.verify"}, timeout=15)
+            return _json_text({"entries": data, "chain": verify})
+        return _tool_error(f"unknown tool {name!r}")
+    except ControlError as exc:
+        return _tool_error(str(exc))
+    except (ValueError, TypeError) as exc:
+        return _tool_error(f"invalid arguments: {exc}")
+
+
+def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
+    method = message.get("method")
+    request_id = message.get("id")
+    params = message.get("params") or {}
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {
+                "protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "remote-mcp", "version": __version__},
+            },
+        }
+    if method == "notifications/initialized":
+        return None
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        name = str(params.get("name", ""))
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return _text_error(request_id, -32602, "arguments must be an object")
+        return {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": _call_tool(name, arguments),
+        }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": request_id, "result": {}}
+    if method == "shutdown":
+        return {"jsonrpc": "2.0", "id": request_id, "result": None}
+    if method == "notifications/cancelled":
+        return None
+    if request_id is None:
+        return None
+    return _text_error(request_id, -32601, f"method not found: {method}")
+
+
+def _text_error(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def _process(raw: bytes) -> dict[str, Any] | list[dict[str, Any]] | None:
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return _text_error(None, -32700, "parse error")
+    if isinstance(payload, list):
+        responses = []
+        for item in payload:
+            if isinstance(item, dict):
+                response = _handle(item)
+                if response is not None:
+                    responses.append(response)
+        return responses
+    if not isinstance(payload, dict):
+        return _text_error(None, -32600, "invalid request")
+    return _handle(payload)
+
+
+def serve_stdio() -> int:
+    for line in sys.stdin.buffer:
+        if not line.strip():
+            continue
+        response = _process(line)
+        if response is None:
+            continue
+        sys.stdout.write(json.dumps(response, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+def main() -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    try:
+        return serve_stdio()
+    except BrokenPipeError:
+        return 0
+    except Exception:
+        LOG.exception("MCP bridge failed")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

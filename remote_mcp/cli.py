@@ -1,0 +1,263 @@
+"""Command-line interface for the server and operator."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+import os
+import sys
+from typing import Any
+
+from . import __version__
+from .client import ControlError, control_data
+from .crypto import CryptoError
+from .netutil import AddressPolicyError
+from .policy import evaluate
+from .store import StoreError
+
+LOG = logging.getLogger("remote_mcp.cli")
+
+
+def _print_json(value: Any) -> None:
+    print(json.dumps(value, indent=2, default=str))
+
+
+def _format_time(value: Any) -> str:
+    if not value:
+        return "-"
+    try:
+        return dt.datetime.fromtimestamp(int(value), dt.timezone.utc).strftime(
+            "%Y-%m-%d %H:%M:%SZ"
+        )
+    except (ValueError, OSError, TypeError):
+        return str(value)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    data = control_data({"cmd": "status"}, socket_path=args.socket, timeout=15)
+    _print_json(data)
+    return 0
+
+
+def _cmd_node_add(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "nodes.add", "name": args.name, "ttl_seconds": args.ttl},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(f"Enrollment token created for {data['name']!r}.")
+    print(f"Expires: {_format_time(data.get('expires_at'))}")
+    print("Run this on the node:")
+    print()
+    print(f"  {data['command']}")
+    print()
+    print("The token is single-use and is not stored in plaintext on the server.")
+    return 0
+
+
+def _cmd_node_list(args: argparse.Namespace) -> int:
+    nodes = control_data({"cmd": "nodes.list"}, socket_path=args.socket, timeout=15)
+    if not nodes:
+        print("No nodes enrolled.")
+        return 0
+    print(
+        f"{'NAME':<20} {'ONLINE':<7} {'STATUS':<8} {'HOSTNAME':<24} "
+        f"{'AGENT':<8} LAST SEEN"
+    )
+    for node in nodes:
+        print(
+            f"{node.get('name', ''):<20} "
+            f"{'yes' if node.get('online') else 'no':<7} "
+            f"{node.get('status', ''):<8} "
+            f"{(node.get('hostname') or '-'):<24} "
+            f"{(node.get('agent_version') or '-'):<8} "
+            f"{_format_time(node.get('last_seen'))}"
+        )
+    return 0
+
+
+def _cmd_node_revoke(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "nodes.revoke", "node": args.node},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(f"Revoked node {data.get('name')} ({data.get('id')}).")
+    return 0
+
+
+def _cmd_audit_tail(args: argparse.Namespace) -> int:
+    entries = control_data(
+        {"cmd": "audit.tail", "limit": args.limit},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    for entry in entries:
+        print(
+            f"{_format_time(entry.get('ts'))} id={entry.get('id')} "
+            f"actor={entry.get('actor')} action={entry.get('action')} "
+            f"outcome={entry.get('outcome')} node={entry.get('node_id') or '-'}"
+        )
+        print(json.dumps(entry.get("payload", {}), indent=2, default=str))
+    return 0
+
+
+def _cmd_audit_verify(args: argparse.Namespace) -> int:
+    data = control_data({"cmd": "audit.verify"}, socket_path=args.socket, timeout=15)
+    _print_json(data)
+    return 0 if data.get("valid") else 1
+
+
+def _cmd_policy_check(args: argparse.Namespace) -> int:
+    decision = evaluate(args.command, resolve_paths=False, enforce_exec=False)
+    _print_json(
+        {
+            **decision.as_dict(),
+            "note": (
+                "server precheck; the node agent re-evaluates with symlink, glob, "
+                "and trusted-executable enforcement"
+            ),
+        }
+    )
+    return 0 if decision.allowed else 1
+
+
+def _cmd_healthcheck(args: argparse.Namespace) -> int:
+    data = control_data({"cmd": "status"}, socket_path=args.socket, timeout=10)
+    if data.get("version"):
+        print("ok")
+        return 0
+    print("unhealthy", file=sys.stderr)
+    return 1
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    if args.data:
+        os.environ["REMOTE_MCP_DATA"] = args.data
+    if args.bind:
+        os.environ["REMOTE_MCP_BIND"] = args.bind
+    if args.port is not None:
+        os.environ["REMOTE_MCP_PORT"] = str(args.port)
+    if args.control_port is not None:
+        os.environ["REMOTE_MCP_CONTROL_PORT"] = str(args.control_port)
+    if args.public_host:
+        os.environ["REMOTE_MCP_PUBLIC_HOST"] = args.public_host
+    if args.socket:
+        os.environ["REMOTE_MCP_SOCKET"] = args.socket
+    if args.sans:
+        os.environ["REMOTE_MCP_SANS"] = ",".join(args.sans)
+    from .server import RemoteMCPServer, ServerConfig
+
+    config = ServerConfig.from_env()
+    server = RemoteMCPServer(config)
+    server.serve_forever()
+    return 0
+
+
+def _cmd_mcp(_args: argparse.Namespace) -> int:
+    from .mcp import main as mcp_main
+
+    return mcp_main()
+
+
+def _cmd_version(_args: argparse.Namespace) -> int:
+    print(__version__)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="remote-mcp",
+        description="Security-first remote node control for OpenCode.",
+    )
+    parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    sub = parser.add_subparsers(dest="command")
+
+    serve = sub.add_parser("serve", help="run the server daemon")
+    serve.add_argument("--data", help="data directory (default /data)")
+    serve.add_argument("--bind", help="private LAN/Tailscale bind IP")
+    serve.add_argument("--port", type=int, help="HTTPS install port (default 8787)")
+    serve.add_argument(
+        "--control-port", type=int, help="mTLS agent port (default 8788)"
+    )
+    serve.add_argument("--public-host", help="host/IP used in install URLs")
+    serve.add_argument("--socket", help="Unix control socket path")
+    serve.add_argument(
+        "--san", dest="sans", action="append", help="extra certificate SAN (repeatable)"
+    )
+    serve.set_defaults(func=_cmd_serve)
+
+    mcp = sub.add_parser("mcp", help="run the MCP stdio bridge")
+    mcp.set_defaults(func=_cmd_mcp)
+
+    status = sub.add_parser("status", help="show daemon status")
+    status.add_argument("--socket")
+    status.set_defaults(func=_cmd_status)
+
+    node = sub.add_parser("node", help="manage enrolled nodes (local only)")
+    node_sub = node.add_subparsers(dest="node_command", required=True)
+    node_add = node_sub.add_parser("add", help="create a single-use enrollment token")
+    node_add.add_argument("name")
+    node_add.add_argument(
+        "--ttl", type=int, default=900, help="token lifetime in seconds (default 900)"
+    )
+    node_add.add_argument("--socket")
+    node_add.set_defaults(func=_cmd_node_add)
+    node_list = node_sub.add_parser("list", help="list nodes")
+    node_list.add_argument("--socket")
+    node_list.set_defaults(func=_cmd_node_list)
+    node_revoke = node_sub.add_parser("revoke", help="revoke a node certificate")
+    node_revoke.add_argument("node")
+    node_revoke.add_argument("--socket")
+    node_revoke.set_defaults(func=_cmd_node_revoke)
+
+    audit = sub.add_parser("audit", help="inspect the encrypted audit log")
+    audit_sub = audit.add_subparsers(dest="audit_command", required=True)
+    audit_tail = audit_sub.add_parser("tail", help="show recent audit entries")
+    audit_tail.add_argument("--limit", type=int, default=20)
+    audit_tail.add_argument("--socket")
+    audit_tail.set_defaults(func=_cmd_audit_tail)
+    audit_verify = audit_sub.add_parser("verify", help="verify the hash chain")
+    audit_verify.add_argument("--socket")
+    audit_verify.set_defaults(func=_cmd_audit_verify)
+
+    policy = sub.add_parser("policy", help="check the command policy")
+    policy_sub = policy.add_subparsers(dest="policy_command", required=True)
+    policy_check = policy_sub.add_parser("check", help="check one command")
+    policy_check.add_argument("command")
+    policy_check.set_defaults(func=_cmd_policy_check)
+
+    health = sub.add_parser("healthcheck", help="check daemon health")
+    health.add_argument("--socket")
+    health.set_defaults(func=_cmd_healthcheck)
+
+    version = sub.add_parser("version", help="print the version")
+    version.set_defaults(func=_cmd_version)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    if not getattr(args, "command", None):
+        parser.print_help()
+        return 2
+    try:
+        return int(args.func(args))
+    except (ControlError, StoreError, CryptoError, AddressPolicyError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

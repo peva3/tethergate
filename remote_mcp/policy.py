@@ -1,0 +1,991 @@
+"""Immutable node command policy.
+
+This module is shared by the server (early rejection) and the node agent (the
+authoritative enforcement point). It is intentionally dependency-free so the
+agent can run with only the Python standard library.
+
+Design rules:
+
+1. Commands are split with ``shlex`` and executed without a shell. Pipes,
+   redirections, substitutions, and shell builtins therefore have no effect.
+2. A hard floor denies executables whose entire purpose is disk/system
+   destruction, arbitrary code execution, privilege/context switching, remote
+   shells, container runtimes, and package removal.
+3. File-mutating commands may not touch protected system trees. Paths are
+   normalized and, on the agent, resolved through symlinks and globs.
+4. The executed binary must live in a root-owned, non-writable system
+   directory. This blocks the "copy rm to /tmp and call it x" bypass.
+5. A few commands have argument-aware checks (dd, systemctl, apt, kill, ...).
+
+This is an accident/rogue-agent barrier, not a kernel sandbox. See
+docs/COMMAND-POLICY.md for the limits.
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import posixpath
+import re
+import shlex
+import shutil
+import stat
+from dataclasses import dataclass
+
+MAX_COMMAND_LENGTH = 16384
+SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+TRUSTED_BIN_DIRS = ("/bin", "/sbin", "/usr/bin", "/usr/sbin")
+
+# Deleting or overwriting anything below these trees is refused. A target that
+# is itself an ancestor of one of these trees is refused too, so `rm -rf /var`
+# and `rm -rf /opt` are blocked by /var/lib and /opt/remote-mcp-agent.
+PROTECTED_TREES = (
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/home",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/media",
+    "/mnt",
+    "/opt/remote-mcp-agent",
+    "/proc",
+    "/root",
+    "/sbin",
+    "/srv",
+    "/sys",
+    "/usr",
+    "/var/lib",
+    "/var/log",
+)
+
+# Executables denied outright. Substring names such as mkfs.* are handled in
+# evaluate(). The list is deliberately explicit rather than pattern-only.
+DENY_EXECUTABLES = frozenset(
+    {
+        # privilege / context changes
+        "sudo",
+        "su",
+        "doas",
+        "pkexec",
+        "runuser",
+        "chroot",
+        "unshare",
+        "nsenter",
+        "setpriv",
+        "capsh",
+        "bwrap",
+        "firejail",
+        "systemd-nspawn",
+        # shells and language runtimes
+        "sh",
+        "bash",
+        "dash",
+        "ash",
+        "zsh",
+        "ksh",
+        "mksh",
+        "csh",
+        "tcsh",
+        "fish",
+        "busybox",
+        "toybox",
+        "python",
+        "python2",
+        "python3",
+        "pypy",
+        "pypy3",
+        "perl",
+        "ruby",
+        "node",
+        "nodejs",
+        "php",
+        "lua",
+        "luajit",
+        "tclsh",
+        "wish",
+        "awk",
+        "gawk",
+        "mawk",
+        "nawk",
+        "sed",
+        "java",
+        "javac",
+        "jshell",
+        "dotnet",
+        "mono",
+        "Rscript",
+        "julia",
+        "groovy",
+        "expect",
+        "unbuffer",
+        "sqlite3",
+        "psql",
+        "mysql",
+        "mariadb",
+        "mongo",
+        "mongosh",
+        "redis-cli",
+        # command wrappers / schedulers / debuggers
+        "env",
+        "xargs",
+        "parallel",
+        "watch",
+        "timeout",
+        "nohup",
+        "setsid",
+        "nice",
+        "ionice",
+        "chrt",
+        "taskset",
+        "numactl",
+        "cpulimit",
+        "stdbuf",
+        "time",
+        "flock",
+        "script",
+        "screen",
+        "tmux",
+        "strace",
+        "ltrace",
+        "gdb",
+        "lldb",
+        "perf",
+        "valgrind",
+        "systemd-run",
+        "systemd-nspawn",
+        "at",
+        "batch",
+        "crontab",
+        "run-parts",
+        "start-stop-daemon",
+        "make",
+        "cmake",
+        "gcc",
+        "cc",
+        "g++",
+        "clang",
+        "clang++",
+        "ld",
+        "as",
+        "go",
+        "cargo",
+        "rustc",
+        "git",
+        "hg",
+        "svn",
+        "ansible",
+        "ansible-playbook",
+        "salt-call",
+        "puppet",
+        "chef-client",
+        # remote shells / lateral movement
+        "ssh",
+        "scp",
+        "sftp",
+        "telnet",
+        "nc",
+        "ncat",
+        "netcat",
+        "socat",
+        "ftp",
+        "tftp",
+        # container / virtualization escapes
+        "docker",
+        "podman",
+        "nerdctl",
+        "ctr",
+        "crictl",
+        "kubectl",
+        "lxc",
+        "lxd",
+        "virsh",
+        # editors with shell escapes
+        "vi",
+        "vim",
+        "nvim",
+        "nano",
+        "emacs",
+        "ed",
+        "ex",
+        "visudo",
+        # disk / filesystem / boot destruction
+        "mkfs",
+        "mke2fs",
+        "mkswap",
+        "swapon",
+        "swapoff",
+        "wipefs",
+        "wipe",
+        "blkdiscard",
+        "fdisk",
+        "sfdisk",
+        "cfdisk",
+        "gdisk",
+        "sgdisk",
+        "parted",
+        "partprobe",
+        "hdparm",
+        "cryptsetup",
+        "mdadm",
+        "btrfs",
+        "lvremove",
+        "vgremove",
+        "pvremove",
+        "lvreduce",
+        "zpool",
+        "zfs",
+        "grub-install",
+        "grub-mkconfig",
+        "update-grub",
+        "update-initramfs",
+        "dracut",
+        "kernel-install",
+        "efibootmgr",
+        "bootctl",
+        "flashrom",
+        "fwupdmgr",
+        "fwupdtool",
+        "kexec",
+        # kernel / system state
+        "insmod",
+        "rmmod",
+        "modprobe",
+        "mount",
+        "umount",
+        "sysctl",
+        "reboot",
+        "shutdown",
+        "halt",
+        "poweroff",
+        "init",
+        "telinit",
+        "killall",
+        "killall5",
+        "pkill",
+        "systemd-tmpfiles",
+        "dbus-send",
+        "busctl",
+        # network/firewall lockout
+        "iptables",
+        "ip6tables",
+        "nft",
+        "ebtables",
+        "arptables",
+        # archive extraction is not safe to police by argument
+        "unzip",
+        "7z",
+        "7za",
+        "7zr",
+        "cpio",
+        "pax",
+        # service init wrappers
+        "service",
+    }
+)
+
+_FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:", re.IGNORECASE)
+_BLOCK_DEVICE_REDIRECT = re.compile(
+    r">\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|mapper|md|loop|nbd|dm-)",
+    re.IGNORECASE,
+)
+_NODE_ID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+_CRITICAL_UNITS = (
+    "remote-mcp-agent",
+    "ssh",
+    "sshd",
+    "ssh.service",
+    "ssh.socket",
+    "sshd.service",
+    "sshd.socket",
+    "tailscaled",
+    "systemd-networkd",
+    "systemd-resolved",
+    "NetworkManager",
+    "networking.service",
+    "systemd-journald",
+)
+
+
+@dataclass(frozen=True)
+class PolicyDecision:
+    allowed: bool
+    reason: str = ""
+    rule: str = ""
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "allowed": self.allowed,
+            "reason": self.reason,
+            "rule": self.rule,
+        }
+
+
+def _allow() -> PolicyDecision:
+    return PolicyDecision(True)
+
+
+def _deny(rule: str, reason: str) -> PolicyDecision:
+    return PolicyDecision(False, reason, rule)
+
+
+def _basename(value: str) -> str:
+    return posixpath.basename(value.rstrip("/")).lower()
+
+
+def _has_glob(value: str) -> bool:
+    return any(ch in value for ch in "*?[")
+
+
+def _static_prefix(value: str) -> str:
+    cut = len(value)
+    for char in "*?[":
+        index = value.find(char)
+        if index != -1:
+            cut = min(cut, index)
+    prefix = value[:cut]
+    if "/" in prefix:
+        prefix = prefix.rsplit("/", 1)[0]
+    return posixpath.normpath(prefix or "/")
+
+
+def _is_protected_static(path: str) -> bool:
+    if path in ("", "/"):
+        return True
+    for root in PROTECTED_TREES:
+        if path == root or path.startswith(root + "/"):
+            return True
+        if root.startswith(path.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def is_protected_path(raw: str, *, resolve_paths: bool = True) -> bool:
+    """Return True if a path refers to, or contains, a protected system tree."""
+    value = (raw or "").strip()
+    if not value or value in ("-", "--"):
+        return False
+    if value.startswith("file://"):
+        value = value[7:]
+    if not value.startswith("/"):
+        value = "/" + value
+    normalized = posixpath.normpath(value)
+    if _has_glob(normalized):
+        if resolve_paths:
+            try:
+                matches = glob.glob(normalized)
+            except OSError:
+                matches = []
+            if matches:
+                return any(is_protected_path(match, resolve_paths=True) for match in matches)
+        return _is_protected_static(_static_prefix(normalized))
+    if resolve_paths:
+        try:
+            normalized = os.path.realpath(normalized)
+        except OSError:
+            pass
+    return _is_protected_static(normalized)
+
+
+def _option_value(argv: list[str], names: tuple[str, ...]) -> str | None:
+    for index, value in enumerate(argv):
+        if value in names:
+            if index + 1 < len(argv):
+                return argv[index + 1]
+            return None
+        for name in names:
+            if name.startswith("--") and value.startswith(name + "="):
+                return value.split("=", 1)[1]
+            if (
+                name.startswith("-")
+                and not name.startswith("--")
+                and value.startswith(name)
+                and len(value) > len(name)
+            ):
+                return value[len(name) :]
+    return None
+
+
+def _operands(
+    argv: list[str],
+    *,
+    start: int = 1,
+    options_with_values: tuple[str, ...] = (),
+    stop_at_first: bool = False,
+) -> list[str]:
+    result: list[str] = []
+    index = start
+    while index < len(argv):
+        value = argv[index]
+        if value == "--":
+            result.extend(argv[index + 1 :])
+            break
+        if value.startswith("-") and value != "-":
+            matched = False
+            for option in options_with_values:
+                if value == option:
+                    index += 2
+                    matched = True
+                    break
+                if value.startswith(option + "=") or (
+                    option.startswith("-")
+                    and not option.startswith("--")
+                    and value.startswith(option)
+                    and len(value) > len(option)
+                ):
+                    index += 1
+                    matched = True
+                    break
+            if matched:
+                continue
+            index += 1
+            continue
+        result.append(value)
+        if stop_at_first:
+            break
+        index += 1
+    return result
+
+
+def _pathish(values: list[str]) -> list[str]:
+    return [
+        value
+        for value in values
+        if value and value != "-" and ("/" in value or value.startswith("."))
+    ]
+
+
+def _check_paths(
+    values: list[str], *, resolve_paths: bool, rule: str, label: str
+) -> PolicyDecision | None:
+    for value in values:
+        if is_protected_path(value, resolve_paths=resolve_paths):
+            return _deny(rule, f"blocked: {label} would modify protected path {value}")
+    return None
+
+
+def _check_executable(name: str) -> PolicyDecision | None:
+    if "/" in name:
+        candidate = name
+    else:
+        candidate = shutil.which(name, path=SAFE_PATH) or ""
+    if not candidate:
+        return _deny("untrusted-executable", f"blocked: executable {name!r} not found")
+    try:
+        real = os.path.realpath(candidate)
+        info = os.stat(real)
+    except OSError as exc:
+        return _deny("untrusted-executable", f"blocked: cannot stat {name!r}: {exc}")
+    if not stat.S_ISREG(info.st_mode):
+        return _deny("untrusted-executable", f"blocked: {real} is not a regular file")
+    if not any(real == root or real.startswith(root + "/") for root in TRUSTED_BIN_DIRS):
+        return _deny(
+            "untrusted-executable",
+            f"blocked: executable {real} is outside trusted system directories",
+        )
+    if info.st_uid != 0:
+        return _deny("untrusted-executable", f"blocked: {real} is not root-owned")
+    if info.st_mode & 0o022:
+        return _deny(
+            "untrusted-executable",
+            f"blocked: {real} is group/world writable",
+        )
+    return None
+
+
+def _check_move_like(
+    argv: list[str],
+    *,
+    resolve_paths: bool,
+    rule: str,
+    options: tuple[str, ...] = ("-t", "--target-directory", "-S", "--suffix"),
+) -> PolicyDecision | None:
+    values = _operands(argv, options_with_values=options)
+    target = _option_value(argv, ("-t", "--target-directory"))
+    if target:
+        values.append(target)
+    return _check_paths(values, resolve_paths=resolve_paths, rule=rule, label="operation")
+
+
+def _check_dest(
+    argv: list[str],
+    *,
+    resolve_paths: bool,
+    rule: str,
+    options: tuple[str, ...] = (),
+) -> PolicyDecision | None:
+    values = _operands(argv, options_with_values=options)
+    target = _option_value(argv, ("-t", "--target-directory"))
+    if target:
+        return _check_paths(
+            [target], resolve_paths=resolve_paths, rule=rule, label="destination"
+        )
+    if not values:
+        return None
+    return _check_paths(
+        [values[-1]], resolve_paths=resolve_paths, rule=rule, label="destination"
+    )
+
+
+def _handle_rm(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    if "--no-preserve-root" in argv:
+        return _deny("root-protection", "blocked: --no-preserve-root is never allowed")
+    values = _operands(argv)
+    return _check_paths(
+        values, resolve_paths=resolve_paths, rule="protected-path", label="delete"
+    )
+
+
+def _handle_chmod_like(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_paths(
+        _pathish(argv[1:]),
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="permission/ownership change",
+    )
+
+
+def _handle_cp(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_dest(
+        argv,
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        options=("-t", "--target-directory", "-S", "--suffix"),
+    )
+
+
+def _handle_install(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_dest(
+        argv,
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        options=("-t", "--target-directory", "-m", "--mode", "-o", "--owner",
+                 "-g", "--group", "-S", "--suffix"),
+    )
+
+
+def _handle_ln(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_dest(
+        argv,
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        options=("-t", "--target-directory", "-S", "--suffix"),
+    )
+
+
+def _handle_rsync(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    for value in argv[1:]:
+        if value in ("-e", "--rsh") or value.startswith("--rsh=") or value.startswith("-e"):
+            return _deny("remote-exec", "blocked: rsync remote-shell option")
+        if value.startswith("--rsync-path"):
+            return _deny("remote-exec", "blocked: rsync remote-path option")
+        if re.match(r"^[^/]+:", value) and not value.startswith("/"):
+            return _deny("remote-exec", "blocked: rsync remote source/destination")
+    return _check_dest(
+        argv,
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        options=("-e", "--rsh", "--rsync-path", "-f", "--filter", "--exclude",
+                 "--include", "--files-from", "-T", "--temp-dir"),
+    )
+
+
+def _handle_tar(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    for value in argv[1:]:
+        if value == "--to-command" or value.startswith("--to-command="):
+            return _deny("archive-exec", "blocked: tar --to-command")
+        if value.startswith("--checkpoint-action") and "exec" in value:
+            return _deny("archive-exec", "blocked: tar checkpoint exec action")
+        if value in ("-I", "--use-compress-program", "--rsh-command", "--rmt-command"):
+            return _deny("archive-exec", "blocked: tar external program option")
+        if (
+            value in ("-x", "--extract", "--get")
+            or (value.startswith("-") and not value.startswith("--") and "x" in value[1:])
+        ):
+            return _deny(
+                "archive-extract",
+                "blocked: archive extraction (use the trusted package manager instead)",
+            )
+    archive = _option_value(argv, ("-f", "--file"))
+    directory = _option_value(argv, ("-C", "--directory"))
+    for value in (archive, directory):
+        if value and is_protected_path(value, resolve_paths=resolve_paths):
+            return _deny(
+                "protected-path", f"blocked: tar target {value} is protected"
+            )
+    return None
+
+
+def _handle_systemctl(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    args = _operands(argv, stop_at_first=False)
+    if not args:
+        return None
+    sub = args[0].lower()
+    if sub in {"poweroff", "reboot", "halt", "kexec", "suspend", "hibernate",
+               "hybrid-sleep", "isolate", "rescue", "emergency", "set-default",
+               "edit", "set-property", "link", "mask"}:
+        return _deny("system-state", f"blocked: systemctl {sub}")
+    if sub in {"stop", "disable", "restart"}:
+        units = " ".join(args[1:]).lower()
+        for unit in _CRITICAL_UNITS:
+            if unit.lower() in units:
+                return _deny(
+                    "access-preservation",
+                    f"blocked: {sub} would disrupt critical unit {unit}",
+                )
+    return None
+
+
+def _handle_package(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    name = _basename(argv[0])
+    args = _operands(argv)
+    if not args:
+        return None
+    sub = args[0].lower()
+    if name in {"apt", "apt-get", "yum", "dnf", "zypper"}:
+        if sub in {"remove", "purge", "autoremove", "autopurge", "erase"}:
+            return _deny("package-removal", f"blocked: {name} {sub}")
+        if sub in {"install", "reinstall"}:
+            for package in args[1:]:
+                if package.startswith(("/", "./", "../")) or package.endswith(
+                    (".deb", ".rpm")
+                ):
+                    return _deny(
+                        "local-package", f"blocked: local package install {package}"
+                    )
+    if name == "dpkg":
+        raw_args = argv[1:]
+        if any(flag in raw_args for flag in ("-r", "--remove", "-P", "--purge")):
+            return _deny("package-removal", "blocked: dpkg remove/purge")
+        if any(flag in raw_args for flag in ("-i", "--install")):
+            for package in raw_args:
+                if package.startswith("-"):
+                    continue
+                if package.endswith(".deb") or "/" in package:
+                    return _deny(
+                        "local-package", f"blocked: local package install {package}"
+                    )
+    if name == "snap":
+        if sub == "remove":
+            return _deny("package-removal", "blocked: snap remove")
+        if "--dangerous" in args:
+            return _deny("local-package", "blocked: snap --dangerous")
+    if name == "flatpak" and sub in {"uninstall", "remove"}:
+        return _deny("package-removal", f"blocked: flatpak {sub}")
+    if name == "pacman" and any(flag.startswith("-R") for flag in args):
+        return _deny("package-removal", "blocked: pacman -R")
+    if name == "apk" and sub == "del":
+        return _deny("package-removal", "blocked: apk del")
+    return None
+
+
+def _handle_kill(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    for value in argv[1:]:
+        if value in ("0", "1", "-1"):
+            return _deny("process-safety", f"blocked: kill target {value}")
+    return None
+
+
+def _handle_sysctl(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    for value in argv[1:]:
+        if value in ("-w", "--write") or "=" in value:
+            return _deny("kernel-state", "blocked: sysctl write")
+    return None
+
+
+def _handle_user(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    name = _basename(argv[0])
+    values = _operands(argv)
+    if name == "passwd":
+        if any(value in ("root", "0") for value in values):
+            return _deny("access-preservation", "blocked: changing the root password")
+    if name in {"userdel", "groupdel", "usermod", "chage"}:
+        if any(value in ("root", "0") for value in values):
+            return _deny("access-preservation", f"blocked: {name} on root")
+    return None
+
+
+def _handle_curl(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    for value in argv[1:]:
+        if value in ("-K", "--config") or value.startswith("--config="):
+            return _deny("config-injection", "blocked: curl config file")
+    targets = [
+        _option_value(argv, ("-o", "--output")),
+        _option_value(argv, ("--output-dir",)),
+    ]
+    return _check_paths(
+        [target for target in targets if target],
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="download",
+    )
+
+
+def _handle_wget(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    targets = [
+        _option_value(argv, ("-O", "--output-document")),
+        _option_value(argv, ("-P", "--directory-prefix")),
+    ]
+    return _check_paths(
+        [target for target in targets if target],
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="download",
+    )
+
+
+def _handle_patch(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_paths(
+        _pathish(argv[1:]),
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="patch",
+    )
+
+
+def _handle_ufw(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    args = _operands(argv)
+    if not args or args[0].lower() != "status":
+        return _deny("firewall", "blocked: only 'ufw status' is allowed")
+    return None
+
+
+def _handle_dd(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    for value in argv[1:]:
+        if value.startswith("of="):
+            target = value[3:]
+            if is_protected_path(target, resolve_paths=resolve_paths):
+                return _deny(
+                    "protected-path",
+                    f"blocked: dd output {target} is a protected/device path",
+                )
+    return None
+
+
+def _handle_find(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    for index, value in enumerate(argv[1:], start=1):
+        if value in ("-exec", "-execdir", "-ok", "-okdir"):
+            return _deny("find-exec", f"blocked: find {value}")
+        if value == "-delete":
+            return _deny("find-delete", "blocked: find -delete")
+        if value in ("-fprint", "-fprint0", "-fprintf", "-fls"):
+            if index + 1 < len(argv):
+                decision = _check_paths(
+                    [argv[index + 1]],
+                    resolve_paths=resolve_paths,
+                    rule="protected-path",
+                    label="find output",
+                )
+                if decision is not None:
+                    return decision
+    return None
+
+
+def _handle_nvme(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    args = _operands(argv)
+    if args and args[0].lower() in {"format", "sanitize", "delete-ns", "detach-ns",
+                                    "attach-ns", "write", "write-zeroes"}:
+        return _deny("disk-destruction", f"blocked: nvme {args[0]}")
+    return None
+
+
+def _handle_mv(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_move_like(
+        argv, resolve_paths=resolve_paths, rule="protected-path"
+    )
+
+
+def _handle_tee(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_paths(
+        _operands(argv),
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="write",
+    )
+
+
+def _handle_truncate(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_paths(
+        _pathish(argv[1:]),
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="truncate",
+    )
+
+
+def _handle_touch(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_paths(
+        _pathish(argv[1:]),
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="touch",
+    )
+
+
+def _handle_mkdir(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_paths(
+        _operands(argv, options_with_values=("-m", "--mode")),
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="mkdir",
+    )
+
+
+_HANDLERS = {
+    "rm": _handle_rm,
+    "rmdir": _handle_rm,
+    "unlink": _handle_rm,
+    "shred": _handle_rm,
+    "mv": _handle_mv,
+    "cp": _handle_cp,
+    "install": _handle_install,
+    "ln": _handle_ln,
+    "rsync": _handle_rsync,
+    "tar": _handle_tar,
+    "tee": _handle_tee,
+    "truncate": _handle_truncate,
+    "touch": _handle_touch,
+    "mkdir": _handle_mkdir,
+    "dd": _handle_dd,
+    "find": _handle_find,
+    "chmod": _handle_chmod_like,
+    "chown": _handle_chmod_like,
+    "chgrp": _handle_chmod_like,
+    "chattr": _handle_chmod_like,
+    "setfacl": _handle_chmod_like,
+    "patch": _handle_patch,
+    "systemctl": _handle_systemctl,
+    "apt": _handle_package,
+    "apt-get": _handle_package,
+    "dpkg": _handle_package,
+    "snap": _handle_package,
+    "flatpak": _handle_package,
+    "pacman": _handle_package,
+    "yum": _handle_package,
+    "dnf": _handle_package,
+    "zypper": _handle_package,
+    "apk": _handle_package,
+    "kill": _handle_kill,
+    "sysctl": _handle_sysctl,
+    "passwd": _handle_user,
+    "userdel": _handle_user,
+    "groupdel": _handle_user,
+    "usermod": _handle_user,
+    "chage": _handle_user,
+    "curl": _handle_curl,
+    "wget": _handle_wget,
+    "ufw": _handle_ufw,
+    "nvme": _handle_nvme,
+}
+
+
+def evaluate(
+    command: str,
+    *,
+    resolve_paths: bool = True,
+    enforce_exec: bool = True,
+) -> PolicyDecision:
+    """Evaluate one command line against the hard floor.
+
+    ``resolve_paths`` follows symlinks and expands globs (agent only).
+    ``enforce_exec`` validates the binary's location/ownership (agent only).
+    The server calls this with both disabled and treats denial as an early
+    rejection; the agent evaluates again authoritatively.
+    """
+    if not isinstance(command, str):
+        return _deny("invalid", "blocked: command must be a string")
+    if len(command) > MAX_COMMAND_LENGTH:
+        return _deny(
+            "too-long", f"blocked: command exceeds {MAX_COMMAND_LENGTH} characters"
+        )
+    if any(char in command for char in ("\x00", "\r", "\n")):
+        return _deny("control-char", "blocked: control characters in command")
+    if "--no-preserve-root" in command:
+        return _deny("root-protection", "blocked: --no-preserve-root is never allowed")
+    if _FORK_BOMB.search(command):
+        return _deny("fork-bomb", "blocked: fork bomb pattern")
+    if _BLOCK_DEVICE_REDIRECT.search(command):
+        return _deny("raw-device", "blocked: redirect to a block device")
+    try:
+        argv = shlex.split(command, posix=True)
+    except ValueError as exc:
+        return _deny("parse", f"blocked: cannot parse command: {exc}")
+    if not argv:
+        return _deny("empty", "blocked: empty command")
+
+    executable = _basename(argv[0])
+    if not executable:
+        return _deny("invalid", "blocked: empty executable")
+    if executable.startswith("mkfs.") or executable in DENY_EXECUTABLES:
+        return _deny("denied-executable", f"blocked: {executable} is not permitted")
+    if executable.startswith("ld-linux") or executable in {"ld.so", "ld64.so"}:
+        return _deny("denied-executable", "blocked: dynamic loader invocation")
+    if enforce_exec:
+        decision = _check_executable(argv[0])
+        if decision is not None:
+            return decision
+
+    handler = _HANDLERS.get(executable)
+    if handler is not None:
+        decision = handler(
+            argv, resolve_paths=resolve_paths, enforce_exec=enforce_exec
+        )
+        if decision is not None:
+            return decision
+    return _allow()
+
+
+def is_uuid(value: str) -> bool:
+    return bool(_NODE_ID_RE.match(value))

@@ -1,0 +1,239 @@
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from remote_mcp.server import RemoteMCPServer, ServerConfig
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _csr_and_key(tmp_path: Path):
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(
+            x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, "test")])
+        )
+        .sign(key, hashes.SHA256())
+    )
+    key_path = tmp_path / "client.key"
+    key_path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    key_path.chmod(0o600)
+    return csr.public_bytes(serialization.Encoding.PEM).decode(), key_path
+
+
+def _post_json(url: str, body: dict, ca: Path) -> dict:
+    context = ssl.create_default_context(cafile=str(ca))
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, context=context, timeout=10) as response:
+        return json.load(response)
+
+
+@pytest.fixture
+def running_server(tmp_path, monkeypatch):
+    monkeypatch.delenv("REMOTE_MCP_MASTER_KEY", raising=False)
+    config = ServerConfig(
+        data_dir=tmp_path / "data",
+        bind="127.0.0.1",
+        http_port=0,
+        control_port=0,
+        socket_path=tmp_path / "data" / "control.sock",
+        public_host="127.0.0.1",
+        sans=("127.0.0.1", "localhost"),
+    )
+    server = RemoteMCPServer(config)
+    server.start()
+    yield server
+    server.stop()
+
+
+def _enroll(server: RemoteMCPServer, tmp_path: Path, name="node-e2e"):
+    info = server.add_node(name, 900)
+    token = info["token"]
+    csr_pem, key_path = _csr_and_key(tmp_path)
+    node_id = str(uuid.uuid4())
+    url = f"https://127.0.0.1:{server.http_port}/enroll/{token}"
+    payload = _post_json(
+        url,
+        {
+            "node_id": node_id,
+            "hostname": "test-host",
+            "agent_version": "0.1.0",
+            "csr_pem": csr_pem,
+        },
+        server.ca_path,
+    )
+    cert_path = tmp_path / "client.crt"
+    cert_path.write_text(payload["certificate"])
+    cert_path.chmod(0o644)
+    config_path = tmp_path / "agent.json"
+    config_path.write_text(
+        json.dumps(
+            {
+                "server_host": "127.0.0.1",
+                "server_port": server.control_port,
+                "server_name": "127.0.0.1",
+                "node_id": node_id,
+                "node_name": payload["node_name"],
+                "cert_file": str(cert_path),
+                "key_file": str(key_path),
+                "ca_file": str(server.ca_path),
+                "heartbeat_seconds": 5,
+            }
+        )
+    )
+    config_path.chmod(0o600)
+    return token, config_path
+
+
+def _start_agent(config_path: Path):
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO_ROOT)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return subprocess.Popen(
+        [sys.executable, "-m", "remote_mcp.agent", "--config", str(config_path)],
+        cwd=str(REPO_ROOT),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _wait_online(server: RemoteMCPServer, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        nodes = server.list_nodes()
+        if nodes and nodes[0]["online"]:
+            return nodes[0]
+        time.sleep(0.1)
+    raise AssertionError("agent did not come online")
+
+
+def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
+    server = running_server
+    token, config_path = _enroll(server, tmp_path)
+    agent = _start_agent(config_path)
+    try:
+        _wait_online(server)
+        ok = server.execute_node("node-e2e", "echo e2e-ok", 10)
+        assert ok["allowed"] is True
+        assert ok["exit_code"] == 0
+        assert "e2e-ok" in ok["stdout"]
+
+        denied = server.execute_node("node-e2e", "rm -rf /", 10)
+        assert denied["allowed"] is False
+        assert denied["rule"] == "protected-path"
+        assert Path("/").exists()
+
+        evil = tmp_path / "evil"
+        shutil.copy2("/bin/true", evil)
+        evil.chmod(0o755)
+        untrusted = server.execute_node("node-e2e", str(evil), 10)
+        assert untrusted["allowed"] is False
+        assert untrusted["rule"] == "untrusted-executable"
+
+        assert server.store.verify_audit_chain()["valid"] is True
+
+        # MCP stdio bridge against the same daemon.
+        env = os.environ.copy()
+        env["REMOTE_MCP_SOCKET"] = str(server.config.socket_path)
+        env["PYTHONPATH"] = str(REPO_ROOT)
+        requests = "\n".join(
+            json.dumps(message)
+            for message in (
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2024-11-05"},
+                },
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "remote_node_exec",
+                        "arguments": {"node": "node-e2e", "command": "echo via-mcp"},
+                    },
+                },
+            )
+        )
+        bridge = subprocess.run(
+            [sys.executable, "-m", "remote_mcp.mcp"],
+            input=requests + "\n",
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        responses = [json.loads(line) for line in bridge.stdout.splitlines() if line]
+        assert responses[0]["result"]["serverInfo"]["name"] == "remote-mcp"
+        assert len(responses[1]["result"]["tools"]) == 4
+        assert "via-mcp" in responses[2]["result"]["content"][0]["text"]
+
+        # Token replay is rejected.
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            _post_json(
+                f"https://127.0.0.1:{server.http_port}/enroll/{token}",
+                {
+                    "node_id": str(uuid.uuid4()),
+                    "hostname": "replay",
+                    "agent_version": "0.1.0",
+                    "csr_pem": _csr_and_key(tmp_path)[0],
+                },
+                server.ca_path,
+            )
+        assert exc.value.code == 403
+
+        # mTLS without a client certificate is rejected during handshake.
+        context = ssl.create_default_context(cafile=str(server.ca_path))
+        raw = socket.create_connection(("127.0.0.1", server.control_port), timeout=5)
+        wrapped = context.wrap_socket(raw, server_hostname="127.0.0.1")
+        try:
+            wrapped.sendall(b'{"type":"hello"}\n')
+            response = wrapped.recv(1)
+        except (ssl.SSLError, ConnectionError, socket.timeout, OSError):
+            response = b""
+        assert response == b""
+        wrapped.close()
+
+        server.revoke_node("node-e2e")
+        time.sleep(0.5)
+        assert not any(node["online"] for node in server.list_nodes())
+    finally:
+        agent.terminate()
+        try:
+            agent.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            agent.kill()
+            agent.wait(timeout=5)
+        if agent.stderr is not None:
+            agent.stderr.close()

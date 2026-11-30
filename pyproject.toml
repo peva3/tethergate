@@ -22,7 +22,7 @@ remote-mcp = "remote_mcp.cli:main"
 include = ["remote_mcp*"]
 
 [tool.setuptools.package-data]
-remote_mcp = ["agent_bundle/*"]
+remote_mcp = ["templates/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
