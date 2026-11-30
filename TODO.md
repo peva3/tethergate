@@ -448,6 +448,10 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Added store tests for staged activation and the lost-response case, crypto tests
   for 180-day issuance, and agent tests for pair validation and recovery. Full
   suite: **235 tests**; Node plugin **53/53**; ruff and compileall clean.
+- Live deployment: container rebuilt; six nodes online. `node-c` updated through
+  the OpenCode UI to `releases/0.3.0-7c765352` and reconnected. Existing nodes keep
+  their current 365-day certificates until the final 30 days, then renew with key
+  rotation; new enrollments get 180-day certificates. Commit: `a736e41`.
 
 ## Scheduled Backup Scope — not started
 
