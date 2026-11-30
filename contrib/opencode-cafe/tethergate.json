@@ -1,0 +1,17 @@
+{
+  "productId": "opencode-tethergate",
+  "type": "plugin",
+  "displayName": "Tethergate",
+  "description": "Tethergate gives an OpenCode V2 session deliberate root access to LAN and Tailscale nodes through an outbound mutual-TLS agent, with no SSH and no inbound node ports. Deny-by-default per-session grants, an immutable command safety floor, and an encrypted audit chain keep remote execution reviewable.",
+  "repoUrl": "https://github.com/peva3/tethergate",
+  "homepageUrl": "https://github.com/peva3/tethergate#readme",
+  "tags": [
+    "mcp",
+    "remote-execution",
+    "tailscale",
+    "security",
+    "systemd",
+    "self-hosted"
+  ],
+  "installation": "## Installation\n\nInstall the OpenCode plugin:\n\n```bash\nopencode plugin add opencode-tethergate@latest\n```\n\nStart the Tethergate server by following the setup checklist:\nhttps://github.com/peva3/tethergate/blob/main/STARTUP.md\n\nAdd the local MCP bridge to `opencode.json(c)`:\n\n```json\n{\n  \"mcp\": {\n    \"servers\": {\n      \"tethergate\": {\n        \"type\": \"local\",\n        \"command\": [\"docker\", \"exec\", \"-i\", \"tethergate\", \"tethergate\", \"mcp\"]\n      }\n    }\n  }\n}\n```\n\nEnroll a node in OpenCode:\n\n```text\n/tethergate node add worker-1\n```\n\nRun the printed installer on the node as root, then grant this session access:\n\n```text\n/tethergate grant worker-1\n```\n\nThe `remote_list_nodes` and `remote_node_exec` MCP tools are then available to the session.\n"
+}
