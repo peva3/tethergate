@@ -1,13 +1,49 @@
+import datetime as dt
 import hashlib
 import io
 import os
+import stat
 import tarfile
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
-from tethergate.agent import MAX_OUTPUT_BYTES, Agent, _install_update, _rollback_update
-from tethergate.protocol import MAX_LINE_BYTES, encode
+from tethergate.agent import (
+    MAX_OUTPUT_BYTES,
+    Agent,
+    _credentials_match,
+    _install_renewed_credentials,
+    _install_update,
+    _restore_credential_backup,
+    _rollback_update,
+)
+from tethergate.protocol import MAX_LINE_BYTES, ProtocolError, encode
+
+
+def _certificate_pair() -> tuple[bytes, str]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "node")])
+    now = dt.datetime.now(dt.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=1))
+        .not_valid_after(now + dt.timedelta(days=30))
+        .sign(key, hashes.SHA256())
+    )
+    key_pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    )
+    return key_pem, cert.public_bytes(serialization.Encoding.PEM).decode()
 
 
 def test_result_is_shrunk_to_fit_protocol_line():
@@ -97,3 +133,47 @@ def test_agent_update_rejects_bad_checksum_and_paths(tmp_path):
             home=home,
             service_target=tmp_path / "s",
         )
+
+
+def test_renewed_credentials_install_as_a_matching_recoverable_pair(tmp_path):
+    old_key, old_cert = _certificate_pair()
+    new_key, new_cert = _certificate_pair()
+    cert_path = tmp_path / "client.crt"
+    key_path = tmp_path / "client.key"
+    cert_path.write_text(old_cert)
+    key_path.write_bytes(old_key)
+    key_path.chmod(0o600)
+    source_key = tmp_path / "new.key"
+    source_key.write_bytes(new_key)
+    source_key.chmod(0o600)
+
+    _install_renewed_credentials(cert_path, key_path, source_key, new_cert)
+
+    assert _credentials_match(cert_path, key_path)
+    assert cert_path.read_text() == new_cert.strip() + "\n"
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+    assert cert_path.with_name(cert_path.name + ".prev").is_file()
+    assert key_path.with_name(key_path.name + ".prev").is_file()
+
+    # A crash that leaves a mismatched active key is recoverable at startup.
+    key_path.write_bytes(old_key)
+    assert not _credentials_match(cert_path, key_path)
+    assert _restore_credential_backup(cert_path, key_path)
+    assert _credentials_match(cert_path, key_path)
+
+
+def test_renewed_credentials_reject_a_mismatched_key(tmp_path):
+    old_key, old_cert = _certificate_pair()
+    _, other_cert = _certificate_pair()
+    cert_path = tmp_path / "client.crt"
+    key_path = tmp_path / "client.key"
+    cert_path.write_text(old_cert)
+    key_path.write_bytes(old_key)
+    source_key = tmp_path / "new.key"
+    source_key.write_bytes(old_key)
+
+    with pytest.raises(ProtocolError, match="does not match"):
+        _install_renewed_credentials(cert_path, key_path, source_key, other_cert)
+
+    assert cert_path.read_text() == old_cert
+    assert key_path.read_bytes() == old_key

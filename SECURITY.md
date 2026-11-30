@@ -64,10 +64,15 @@ TLS 1.0/1.1 are disabled. Compression and renegotiation are disabled where suppo
 
 ### Certificates, audit retention, and backups
 
-- Node certificates are valid for 365 days. The server automatically reissues a
-  certificate for the same public key during the final 30 days over the authenticated
-  mTLS channel; the old fingerprint is accepted until the agent saves the new one.
-  Expiry is shown in `node list` and `/healthz`, and renewal is audited.
+- Node certificates are valid for 180 days. Every six hours the agent checks its
+  local certificate and, inside the final 30 days, generates a fresh P-256 key and
+  CSR and requests a new certificate over the authenticated mTLS channel. The server
+  validates the CSR, issues the certificate, and records the new fingerprint and
+  serial. The agent installs the key and certificate as a recoverable pair and reconnects;
+  the server stages the new fingerprint and promotes it only when the node reconnects with
+  it; a lost renewal response leaves the old certificate active. This rotates the private
+  key, so a leaked old key stops working after a successful renewal. Expiry is shown in `node list` and
+  `/healthz`, and renewal is audited.
 - Audit retention keeps the newest 1,000 rows. The pruned prefix is represented by an
   HMAC anchor derived from the master key. `audit verify` detects retained-row edits,
   anchor edits, and count/head mismatches even after pruning.

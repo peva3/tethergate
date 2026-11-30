@@ -544,7 +544,9 @@ def test_expiring_node_certificate_is_renewed_over_mtls(
     _, config_path = _enroll(server, tmp_path, name="renew-e2e")
     config = json.loads(config_path.read_text())
     cert_path = Path(config["cert_file"])
+    key_path = Path(config["key_file"])
     before = cert_path.read_text()
+    key_before = key_path.read_text()
     agent = _start_agent(config_path)
     try:
         node = _wait_online(server)
@@ -554,6 +556,7 @@ def test_expiring_node_certificate_is_renewed_over_mtls(
             after = cert_path.read_text()
             time.sleep(0.1)
         assert after != before
+        assert key_path.read_text() != key_before
         assert node["cert_days_left"] <= 10
         actions = [entry["action"] for entry in server.store.audit_tail(20)]
         assert "cert_renew" in actions

@@ -147,11 +147,22 @@ clear error.
 |-------------|-----|----------|------------|
 | CA | EC P-256 | 10 years | `CA:TRUE`, `keyCertSign`, `cRLSign`, SKI, AKI |
 | Server leaf | EC P-256 | 825 days | `serverAuth`, SANs from bind/public host/extra SANs, SKI, AKI |
-| Node leaf | EC P-256 (generated on node) | 365 days | `clientAuth`, CN=node UUID, SAN DNS node id + name, SKI, AKI |
+| Node leaf | EC P-256 (generated on node) | 180 days | `clientAuth`, CN=node UUID, SAN DNS node id + name, SKI, AKI |
 
 The server certificate is automatically reissued (same CA) if required SANs are
 missing, it is close to expiry, or it lacks an Authority Key Identifier. Existing
 nodes trust the CA, so leaf reissue does not break them.
+
+Node certificates renew automatically. Every six hours the agent checks its local
+certificate; inside the final 30 days it generates a fresh P-256 key and CSR, sends
+the CSR over the authenticated mTLS channel, and the server issues a new 180-day
+certificate after validating the request. The agent installs the key and certificate
+as a recoverable pair and reconnects. The server stages the new fingerprint and
+promotes it only when the node presents it; a lost renewal response leaves the old
+certificate active. The old key and fingerprint stop being accepted after that reconnect.
+This works for long-lived connections because the check runs in the live
+agent loop; no cron job or operator action is required. Older agents that do not send
+a CSR still receive a same-key renewal during the final 30 days.
 
 ## Revocation
 

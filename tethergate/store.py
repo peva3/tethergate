@@ -27,7 +27,7 @@ from .crypto import (
     validate_node_name,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 GENESIS_HASH = "GENESIS"
 DEFAULT_ACCESS_KEY = "session_default_access"
 # Kept for reading audit entries written before the Tethergate rename.
@@ -112,6 +112,9 @@ class Store:
                     cert_expires_at INTEGER NOT NULL DEFAULT 0,
                     prev_cert_fingerprint TEXT,
                     prev_cert_serial TEXT,
+                    pending_cert_fingerprint TEXT,
+                    pending_cert_serial TEXT,
+                    pending_cert_expires_at INTEGER,
                     retired_at INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS enrollment_tokens (
@@ -174,6 +177,18 @@ class Store:
                 )
             if "prev_cert_serial" not in columns:
                 self._db.execute("ALTER TABLE nodes ADD COLUMN prev_cert_serial TEXT")
+            if "pending_cert_fingerprint" not in columns:
+                self._db.execute(
+                    "ALTER TABLE nodes ADD COLUMN pending_cert_fingerprint TEXT"
+                )
+            if "pending_cert_serial" not in columns:
+                self._db.execute(
+                    "ALTER TABLE nodes ADD COLUMN pending_cert_serial TEXT"
+                )
+            if "pending_cert_expires_at" not in columns:
+                self._db.execute(
+                    "ALTER TABLE nodes ADD COLUMN pending_cert_expires_at INTEGER"
+                )
             if "retired_at" not in columns:
                 self._db.execute("ALTER TABLE nodes ADD COLUMN retired_at INTEGER")
             row = self._db.execute(
@@ -477,23 +492,38 @@ class Store:
         fingerprint = cert_fingerprint.lower()
         with self._lock:
             row = self._db.execute(
-                "SELECT * FROM nodes WHERE (cert_fingerprint=? OR "
-                "prev_cert_fingerprint=?) AND status='active'",
+                "SELECT * FROM nodes WHERE status='active' AND "
+                "(cert_fingerprint=? OR pending_cert_fingerprint=?)",
                 (fingerprint, fingerprint),
             ).fetchone()
             if row is None:
                 return None
-            if row["cert_fingerprint"] == fingerprint:
+            node = dict(row)
+            if node["cert_fingerprint"] == fingerprint:
                 self._db.execute(
-                    "UPDATE nodes SET last_seen=?, prev_cert_fingerprint=NULL, "
-                    "prev_cert_serial=NULL WHERE id=?",
-                    (now, row["id"]),
+                    "UPDATE nodes SET last_seen=? WHERE id=?", (now, node["id"])
                 )
-            else:
-                self._db.execute(
-                    "UPDATE nodes SET last_seen=? WHERE id=?", (now, row["id"])
-                )
-        return dict(row)
+                return node
+            self._db.execute(
+                "UPDATE nodes SET cert_fingerprint=?, cert_serial=?, "
+                "cert_expires_at=?, pending_cert_fingerprint=NULL, "
+                "pending_cert_serial=NULL, pending_cert_expires_at=NULL, "
+                "last_seen=? WHERE id=?",
+                (
+                    fingerprint,
+                    node["pending_cert_serial"] or "",
+                    int(node["pending_cert_expires_at"] or 0),
+                    now,
+                    node["id"],
+                ),
+            )
+            node["cert_fingerprint"] = fingerprint
+            node["cert_serial"] = node["pending_cert_serial"] or ""
+            node["cert_expires_at"] = int(node["pending_cert_expires_at"] or 0)
+            node["pending_cert_fingerprint"] = None
+            node["pending_cert_serial"] = None
+            node["pending_cert_expires_at"] = None
+        return node
 
     def record_cert_renewal(
         self,
@@ -502,11 +532,16 @@ class Store:
         new_serial: str,
         expires_at: int,
     ) -> None:
+        """Stage a renewed certificate until the node proves it can use it.
+
+        The active certificate stays valid until a connection presents the new
+        fingerprint. This avoids locking a node out when the renewal response
+        is lost after the server has already signed the replacement.
+        """
         with self._lock:
             self._db.execute(
-                "UPDATE nodes SET prev_cert_fingerprint=cert_fingerprint, "
-                "prev_cert_serial=cert_serial, cert_fingerprint=?, cert_serial=?, "
-                "cert_expires_at=? WHERE id=?",
+                "UPDATE nodes SET pending_cert_fingerprint=?, "
+                "pending_cert_serial=?, pending_cert_expires_at=? WHERE id=?",
                 (
                     new_fingerprint.lower(),
                     new_serial,
@@ -566,8 +601,9 @@ class Store:
         now = int(time.time())
         with self._lock:
             changed = self._db.execute(
-                "UPDATE nodes SET status='revoked', last_seen=? "
-                "WHERE id=? AND status != 'revoked'",
+                "UPDATE nodes SET status='revoked', last_seen=?, "
+                "pending_cert_fingerprint=NULL, pending_cert_serial=NULL, "
+                "pending_cert_expires_at=NULL WHERE id=? AND status != 'revoked'",
                 (now, node["id"]),
             ).rowcount
             if not changed:
@@ -687,7 +723,9 @@ class Store:
         with self._lock:
             self._db.execute(
                 "UPDATE nodes SET status='quarantined', quarantine_reason=?, "
-                "quarantined_at=?, last_seen=? WHERE id=?",
+                "quarantined_at=?, last_seen=?, pending_cert_fingerprint=NULL, "
+                "pending_cert_serial=NULL, pending_cert_expires_at=NULL "
+                "WHERE id=?",
                 (_clean_text(reason, 1000), now, now, node["id"]),
             )
             self._db.execute(

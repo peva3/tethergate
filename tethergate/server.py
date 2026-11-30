@@ -40,6 +40,7 @@ from cryptography import x509
 from . import PROTOCOL_VERSION, __version__
 from .bundle import build_agent_bundle, bundle_sha256
 from .crypto import (
+    CLIENT_RENEWAL_DAYS,
     CryptoError,
     ca_fingerprint,
     client_certificate_expiry,
@@ -575,7 +576,10 @@ class _AgentHandler(socketserver.BaseRequestHandler):
             if int(node.get("cert_expires_at") or 0) != peer_expiry:
                 app.store.set_cert_expiry(node["id"], peer_expiry)
             renewed_certificate: str | None = None
-            if peer_expiry - int(time.time()) <= 30 * 86400:
+            if (
+                not hello.get("csr_renewal")
+                and peer_expiry - int(time.time()) <= CLIENT_RENEWAL_DAYS * 86400
+            ):
                 try:
                     (
                         renewed_certificate,
@@ -656,6 +660,9 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                     continue
                 if kind == "uninstall_result":
                     app.handle_agent_result(node["id"], message)
+                    continue
+                if kind == "renew_cert":
+                    app.renew_node_certificate(connection, message)
                     continue
                 if kind == "pong":
                     continue
@@ -1411,6 +1418,72 @@ class TethergateServer:
             payload={"name": node["name"]},
         )
         return {**node, "deleted": True}
+
+    def renew_node_certificate(
+        self, connection: NodeConnection, message: dict[str, Any]
+    ) -> None:
+        request_id = str(message.get("request_id", ""))
+        if not request_id:
+            return
+        csr_pem = message.get("csr")
+        node = connection.node
+        old_expiry = int(node.get("cert_expires_at") or 0)
+        try:
+            if not isinstance(csr_pem, str) or len(csr_pem) > 16_384:
+                raise CryptoError("invalid CSR payload")
+            certificate, fingerprint, serial = sign_client_csr(
+                self.ca_cert,
+                self.ca_key,
+                csr_pem,
+                node["id"],
+                node["name"],
+            )
+            expiry = client_certificate_expiry(certificate)
+            self.store.record_cert_renewal(
+                node["id"], fingerprint, serial, expiry
+            )
+            self.audit(
+                actor=f"node:{node['name']}",
+                node_id=node["id"],
+                action="cert_renew",
+                outcome="ok",
+                payload={
+                    "old_expires_at": old_expiry,
+                    "new_expires_at": expiry,
+                    "new_serial": serial,
+                    "key_rotated": True,
+                    "activated": False,
+                },
+            )
+            connection.send(
+                {
+                    "type": "renew_cert_result",
+                    "request_id": request_id,
+                    "ok": True,
+                    "certificate": certificate,
+                    "expires_at": expiry,
+                }
+            )
+        except (CryptoError, ValueError) as exc:
+            LOG.warning("certificate renewal failed for %s: %s", node["name"], exc)
+            self.audit(
+                actor=f"node:{node['name']}",
+                node_id=node["id"],
+                action="cert_renew",
+                outcome="failed",
+                payload={"error": str(exc), "key_rotated": False},
+            )
+            try:
+                connection.send(
+                    {
+                        "type": "renew_cert_result",
+                        "request_id": request_id,
+                        "ok": False,
+                        "error": str(exc),
+                    }
+                )
+            except (OSError, ConnectionClosed):
+                pass
 
     def update_agent(self, identifier: str, *, rollback: bool = False) -> dict[str, Any]:
         node = self.store.get_node(identifier)

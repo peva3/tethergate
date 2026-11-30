@@ -167,11 +167,21 @@ updates are available.
 
 ## 8. Certificate renewal
 
-Node certificates are valid for 365 days. The server records `cert_expires_at` from the
-enrollment result and from the live peer certificate. Inside the final 30 days it issues
-a new certificate for the same public key over the authenticated mTLS connection, keeps
-the old fingerprint accepted until the next connection, and the agent writes the new
-certificate atomically.
+Node certificates are valid for 180 days. The server records `cert_expires_at` from the
+enrollment result and from the live peer certificate. The agent checks its certificate
+every six hours with `openssl x509 -checkend`. Inside the final 30 days it generates a
+fresh P-256 private key and CSR, sends the CSR over the authenticated mTLS connection,
+and the server validates it before issuing a new 180-day certificate. The agent installs
+the new key and certificate as a recoverable pair and reconnects. The server stages the new
+fingerprint and promotes it only when the node presents it, so a lost renewal response does
+not lock the node out. The old key and fingerprint stop being accepted after that reconnect.
+
+This is fully automatic. A node that stays connected for months still renews because the
+check runs inside the live connection; there is no timer, cron job, or operator action.
+Old agents that do not send a CSR are still supported: the server reissues a certificate
+for the same public key during the final 30 days. Run `node update <name>` once on
+pre-rotation agents to give them the new key-rotating renewal logic; the certificate
+renewal itself remains automatic after that.
 
 Watch:
 

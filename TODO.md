@@ -406,7 +406,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Added `tests/test_web.py` covering bind/token validation, bearer auth, control
   mapping, static serving, action whitelisting, and destructive-action confirmation.
 - Packaging, Compose, `.env.example`, and the Dockerfile now include the web UI
-  port and assets. Full suite: **233 tests** pass.
+  port and assets. Full suite: **235 tests** pass.
 
 ## Node/Fleet Deletion and IP Visibility — 2026-12-01
 
@@ -422,11 +422,32 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   every fleet installer; both require browser confirmation. `DELETE` is also
   available through the admin socket with the control capability.
 - Added store and web tests for permanent deletion, confirmation enforcement,
-  and the connected-IP field. Full suite: **233 tests**; Node plugin **53/53**.
+  and the connected-IP field. Full suite: **235 tests**; Node plugin **53/53**.
 - Live verification: the web node table reported Tailscale addresses for six
   online nodes (for example `node-c` at `100.64.0.11`); a temporary fleet
   installer was created and permanently deleted through the web API; the audit
   chain remained valid with 302 entries.
+
+## Automatic Certificate Renewal — 2026-12-01
+
+- Node client certificates are now valid for 180 days and renew inside the final
+  30 days. The agent checks every six hours in its live loop, so a long-lived
+  connection no longer waits for a reconnect to renew.
+- Renewal now rotates the private key: the agent generates a fresh P-256 key and
+  CSR, sends it over the authenticated mTLS channel, and the server validates and
+  signs it with the existing CA.
+- The server stages the renewed fingerprint and promotes it only when the node
+  reconnects with the new certificate. A lost renewal response therefore leaves
+  the old certificate active instead of locking the node out.
+- The agent installs the new key and certificate as a recoverable pair, validates
+  that they match, keeps `.prev` files, and restores the previous pair if startup
+  finds a mismatched credential. Certificate renewal never requires cron, a
+  systemd timer, or manual operator action.
+- Older agents that do not send a CSR remain supported through the same-key
+  hello renewal path; new agents skip that path to avoid a second rotation.
+- Added store tests for staged activation and the lost-response case, crypto tests
+  for 180-day issuance, and agent tests for pair validation and recovery. Full
+  suite: **235 tests**; Node plugin **53/53**; ruff and compileall clean.
 
 ## Scheduled Backup Scope — not started
 

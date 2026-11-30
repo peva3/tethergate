@@ -52,7 +52,9 @@ to retain state.
 - Versioned agent releases with checksum-verified update/rollback over the existing
   mTLS channel; no inbound update port.
 - Node lifecycle: rename, retire/replace, and clean remote uninstall.
-- Node certificate expiry visibility and automatic renewal inside a 30-day window.
+- 180-day node certificates with automatic key-rotating renewal inside a 30-day
+  window; no recurring certificate maintenance. Existing nodes get key rotation after
+  one `node update`.
 - Encrypted state backups and HMAC-anchored audit retention.
 - Administration lives inside OpenCode. The TUI `/tethergate` menu and server-side
   `/tethergate` command are the only supported authorization paths; MCP tools cannot

@@ -25,7 +25,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 CA_VALIDITY_DAYS = 3650
 SERVER_VALIDITY_DAYS = 825
-CLIENT_VALIDITY_DAYS = 365
+CLIENT_VALIDITY_DAYS = 180
+CLIENT_RENEWAL_DAYS = 30
 _NODE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _DNS_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 

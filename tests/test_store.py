@@ -276,20 +276,26 @@ def test_session_grant_expiry_and_invalid_inputs(store):
         monkeypatch.undo()
 
 
-def test_certificate_renewal_keeps_both_fingerprints_and_expiry(store):
+def test_certificate_renewal_activates_only_after_the_node_proves_it(store):
     node = _node(store, "renew-node", "99999999-9999-4999-8999-999999999999")
     assert node["status"] == "active"
     store.set_cert_expiry(node["id"], 1234567890)
     assert store.get_node(node["id"])["cert_expires_at"] == 1234567890
     store.record_cert_renewal(node["id"], "a" * 64, "newserial", 1987654321)
-    # A node that reconnects with the old certificate before it saves the new
-    # one is still accepted, then the old fingerprint is cleared.
+
+    # A lost renewal response must not lock the node out: the old certificate
+    # stays active until the replacement is actually presented.
     old = store.authenticate_node(node["cert_fingerprint"])
     assert old is not None
+    assert store.get_node(node["id"])["cert_fingerprint"] == node["cert_fingerprint"]
+    assert store.get_node(node["id"])["cert_expires_at"] == 1234567890
+
     renewed = store.authenticate_node("a" * 64)
     assert renewed is not None
     assert renewed["cert_expires_at"] == 1987654321
-    assert store.get_node(node["id"])["prev_cert_fingerprint"] is None
+    assert store.get_node(node["id"])["cert_fingerprint"] == "a" * 64
+    assert store.get_node(node["id"])["pending_cert_fingerprint"] is None
+    assert store.authenticate_node(node["cert_fingerprint"]) is None
 
 
 def test_retire_node_frees_the_name_for_a_replacement(store):

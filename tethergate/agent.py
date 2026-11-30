@@ -51,6 +51,9 @@ MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_PROCESSES = 512
 MAX_OPEN_FILES = 1024
 MAX_UPDATE_BYTES = 1_500_000
+CERT_RENEWAL_SECONDS = 30 * 86400
+CERT_CHECK_INTERVAL = 6 * 3600
+CERT_RENEWAL_TIMEOUT = 30.0
 UPDATE_MEMBERS = {
     "tethergate/__init__.py",
     "tethergate/agent.py",
@@ -121,6 +124,13 @@ def _load_config(path: Path) -> dict[str, Any]:
     for key in ("cert_file", "key_file", "ca_file"):
         if not Path(str(data[key])).is_file():
             raise ConfigError(f"{key} does not exist: {data[key]}")
+    cert_path = Path(str(data["cert_file"]))
+    key_path = Path(str(data["key_file"]))
+    if not _credentials_match(cert_path, key_path):
+        if _restore_credential_backup(cert_path, key_path):
+            LOG.warning("restored the previous certificate and key pair")
+        else:
+            raise ConfigError("client certificate and private key do not match")
     key_mode = stat.S_IMODE(os.stat(str(data["key_file"])).st_mode)
     if key_mode & 0o077:
         raise ConfigError("client private key must not be group/world accessible")
@@ -171,6 +181,96 @@ def _save_certificate(path: Path, pem: str) -> None:
         except OSError:
             pass
         raise
+
+
+def _credentials_match(cert_path: Path, key_path: Path) -> bool:
+    """Check that a certificate and private key belong together."""
+    try:
+        cert_public = subprocess.run(
+            ["openssl", "x509", "-in", str(cert_path), "-pubkey", "-noout"],
+            check=True,
+            capture_output=True,
+            timeout=10,
+        ).stdout
+        key_public = subprocess.run(
+            ["openssl", "pkey", "-in", str(key_path), "-pubout"],
+            check=True,
+            capture_output=True,
+            timeout=10,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return cert_public.strip() == key_public.strip()
+
+
+def _restore_credential_backup(cert_path: Path, key_path: Path) -> bool:
+    cert_backup = cert_path.with_name(cert_path.name + ".prev")
+    key_backup = key_path.with_name(key_path.name + ".prev")
+    if not (cert_backup.is_file() and key_backup.is_file()):
+        return False
+    if not _credentials_match(cert_backup, key_backup):
+        return False
+    try:
+        os.replace(cert_backup, cert_path)
+        os.replace(key_backup, key_path)
+        os.chmod(key_path, 0o600)
+    except OSError:
+        return False
+    return True
+
+
+def _install_renewed_credentials(
+    cert_path: Path, key_path: Path, source_key: Path, certificate: str
+) -> None:
+    """Install a renewed certificate and key as a recoverable pair."""
+    key_data = source_key.read_bytes()
+    if b"PRIVATE KEY-----" not in key_data:
+        raise ProtocolError("openssl produced an invalid private key")
+    body = certificate.strip()
+    if not body.startswith("-----BEGIN CERTIFICATE-----") or not body.endswith(
+        "-----END CERTIFICATE-----"
+    ):
+        raise ProtocolError("server sent an invalid certificate")
+    cert_path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    key_path.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    key_fd, key_temp_name = tempfile.mkstemp(
+        prefix=".key-new-", dir=str(key_path.parent)
+    )
+    cert_fd, cert_temp_name = tempfile.mkstemp(
+        prefix=".cert-new-", dir=str(cert_path.parent)
+    )
+    key_temp = Path(key_temp_name)
+    cert_temp = Path(cert_temp_name)
+    try:
+        with os.fdopen(key_fd, "wb") as handle:
+            handle.write(key_data)
+        os.chmod(key_temp, 0o600)
+        with os.fdopen(cert_fd, "w", encoding="ascii") as handle:
+            handle.write(body + "\n")
+        os.chmod(cert_temp, 0o644)
+        if not _credentials_match(cert_temp, key_temp):
+            raise ProtocolError("server certificate does not match the new key")
+        cert_backup = cert_path.with_name(cert_path.name + ".prev")
+        key_backup = key_path.with_name(key_path.name + ".prev")
+        if cert_path.is_file():
+            shutil.copy2(cert_path, cert_backup)
+        if key_path.is_file():
+            shutil.copy2(key_path, key_backup)
+            os.chmod(key_backup, 0o600)
+        try:
+            os.replace(key_temp, key_path)
+            os.replace(cert_temp, cert_path)
+            if not _credentials_match(cert_path, key_path):
+                raise ProtocolError("installed certificate and key do not match")
+        except BaseException:
+            _restore_credential_backup(cert_path, key_path)
+            raise
+    finally:
+        for path in (key_temp, cert_temp):
+            try:
+                path.unlink()
+            except OSError:
+                pass
 
 
 def _release_version(release: Path) -> str:
@@ -311,6 +411,11 @@ class Agent:
         self.sock: ssl.SSLSocket | None = None
         self.exec_thread: threading.Thread | None = None
         self.current_request: str | None = None
+        self.renewal_request: str | None = None
+        self.renewal_sent_at = 0.0
+        self.renewal_temp: Path | None = None
+        self.renewal_key: Path | None = None
+        self.next_cert_check = 0.0
 
     def _send(self, message: dict[str, Any]) -> None:
         sock = self.sock
@@ -346,6 +451,7 @@ class Agent:
                     "node_name": self.config["node_name"],
                     "hostname": socket.gethostname(),
                     "agent_version": __version__,
+                    "csr_renewal": True,
                 }
             )
             buffer = LineBuffer()
@@ -360,10 +466,12 @@ class Agent:
                 _save_certificate(Path(str(self.config["cert_file"])), renewed)
                 LOG.info("installed renewed client certificate")
             LOG.info("connected to server %s", ack.get("server_version", "?"))
+            self.next_cert_check = 0.0
             sock.settimeout(1.0)
             self._loop(sock, buffer)
         finally:
             self.sock = None
+            self._clear_renewal()
             try:
                 sock.close()
             except OSError:
@@ -373,6 +481,7 @@ class Agent:
         heartbeat = float(self.config["heartbeat_seconds"])
         next_heartbeat = time.monotonic() + heartbeat
         while not self.stop.is_set():
+            self._renewal_tick()
             try:
                 chunk = sock.recv(65536)
             except socket.timeout:
@@ -389,6 +498,141 @@ class Agent:
                 self._send({"type": "heartbeat", "ts": int(time.time())})
                 next_heartbeat = time.monotonic() + heartbeat
 
+    def _clear_renewal(self) -> None:
+        if self.renewal_temp is not None:
+            shutil.rmtree(self.renewal_temp, ignore_errors=True)
+        self.renewal_temp = None
+        self.renewal_key = None
+        self.renewal_request = None
+        self.renewal_sent_at = 0.0
+
+    def _renewal_tick(self) -> None:
+        now = time.monotonic()
+        if self.renewal_request is not None:
+            if now - self.renewal_sent_at > CERT_RENEWAL_TIMEOUT:
+                LOG.warning("certificate renewal timed out")
+                self._clear_renewal()
+                self.next_cert_check = now + 3600
+            return
+        if now < self.next_cert_check:
+            return
+        self.next_cert_check = now + CERT_CHECK_INTERVAL
+        if self.exec_thread is not None and self.exec_thread.is_alive():
+            self.next_cert_check = now + 60
+            return
+        cert_path = Path(str(self.config["cert_file"]))
+        try:
+            result = subprocess.run(
+                [
+                    "openssl",
+                    "x509",
+                    "-checkend",
+                    str(CERT_RENEWAL_SECONDS),
+                    "-noout",
+                    "-in",
+                    str(cert_path),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            LOG.warning("cannot check certificate expiry: %s", exc)
+            return
+        if result.returncode == 0:
+            return
+        self._request_certificate_renewal()
+
+    def _request_certificate_renewal(self) -> None:
+        cert_path = Path(str(self.config["cert_file"]))
+        temp: Path | None = None
+        try:
+            temp = Path(
+                tempfile.mkdtemp(prefix=".renew-", dir=str(cert_path.parent))
+            )
+            key_path = temp / "client.key"
+            csr_path = temp / "client.csr"
+            subprocess.run(
+                [
+                    "openssl",
+                    "req",
+                    "-new",
+                    "-sha256",
+                    "-newkey",
+                    "ec",
+                    "-pkeyopt",
+                    "ec_paramgen_curve:prime256v1",
+                    "-nodes",
+                    "-keyout",
+                    str(key_path),
+                    "-out",
+                    str(csr_path),
+                    "-subj",
+                    f"/O=tethergate node/CN={self.config['node_id']}",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=30,
+            )
+            csr = csr_path.read_text(encoding="ascii")
+        except (OSError, subprocess.SubprocessError, UnicodeDecodeError) as exc:
+            LOG.warning("cannot create certificate renewal request: %s", exc)
+            if temp is not None:
+                shutil.rmtree(temp, ignore_errors=True)
+            self.next_cert_check = time.monotonic() + 3600
+            return
+        self.renewal_temp = temp
+        self.renewal_key = temp / "client.key"
+        self.renewal_request = os.urandom(16).hex()
+        self.renewal_sent_at = time.monotonic()
+        try:
+            self._send(
+                {
+                    "type": "renew_cert",
+                    "request_id": self.renewal_request,
+                    "csr": csr,
+                }
+            )
+            LOG.info("requested client certificate and key rotation")
+        except (OSError, ConnectionClosed) as exc:
+            LOG.warning("cannot send certificate renewal request: %s", exc)
+            self._clear_renewal()
+            self.next_cert_check = time.monotonic() + 3600
+
+    def _handle_renewal_result(self, message: dict[str, Any]) -> None:
+        if str(message.get("request_id", "")) != self.renewal_request:
+            return
+        if message.get("ok") is not True:
+            LOG.warning(
+                "server rejected certificate renewal: %s",
+                message.get("error", "unknown error"),
+            )
+            self._clear_renewal()
+            self.next_cert_check = time.monotonic() + 3600
+            return
+        certificate = message.get("certificate")
+        if not isinstance(certificate, str) or self.renewal_key is None:
+            LOG.warning("server sent an invalid renewal response")
+            self._clear_renewal()
+            self.next_cert_check = time.monotonic() + 3600
+            return
+        try:
+            _install_renewed_credentials(
+                Path(str(self.config["cert_file"])),
+                Path(str(self.config["key_file"])),
+                self.renewal_key,
+                certificate,
+            )
+        except (OSError, ProtocolError) as exc:
+            LOG.warning("cannot install rotated certificate: %s", exc)
+            self._clear_renewal()
+            self.next_cert_check = time.monotonic() + 3600
+            return
+        LOG.info("installed rotated client certificate and key")
+        self._clear_renewal()
+        raise ConnectionClosed("certificate rotated; reconnecting")
+
     def _handle(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
         if kind == "ping":
@@ -399,6 +643,9 @@ class Agent:
             return
         if kind == "uninstall":
             self._handle_uninstall(message)
+            return
+        if kind == "renew_cert_result":
+            self._handle_renewal_result(message)
             return
         if kind != "exec":
             LOG.debug("ignoring message type %s", kind)
