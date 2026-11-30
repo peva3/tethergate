@@ -15,7 +15,7 @@ from typing import Any
 from . import __version__
 from .client import ControlError, control_data
 
-LOG = logging.getLogger("remote_mcp.mcp")
+LOG = logging.getLogger("tethergate.mcp")
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS: list[dict[str, Any]] = [
@@ -204,7 +204,7 @@ def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": params.get("protocolVersion", PROTOCOL_VERSION),
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "remote-mcp", "version": __version__},
+                "serverInfo": {"name": "tethergate", "version": __version__},
             },
         }
     if method == "notifications/initialized":

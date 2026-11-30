@@ -68,7 +68,7 @@ def validate_bind(value: str) -> str:
     """
     value = (value or "").strip()
     if not value:
-        raise AddressPolicyError("REMOTE_MCP_BIND is required (LAN or Tailscale IP)")
+        raise AddressPolicyError("TETHER_BIND is required (LAN or Tailscale IP)")
     try:
         ip = ipaddress.ip_address(value)
     except ValueError as exc:
@@ -77,7 +77,7 @@ def validate_bind(value: str) -> str:
         ) from exc
     if ip.is_unspecified:
         raise AddressPolicyError(
-            "refusing wildcard bind; set REMOTE_MCP_BIND to a LAN/Tailscale IP"
+            "refusing wildcard bind; set TETHER_BIND to a LAN/Tailscale IP"
         )
     if not is_private_address(ip):
         raise AddressPolicyError(

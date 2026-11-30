@@ -36,7 +36,7 @@ from .protocol import (
     send_message,
 )
 
-LOG = logging.getLogger("remote_mcp.agent")
+LOG = logging.getLogger("tethergate.agent")
 MAX_OUTPUT_BYTES = 1024 * 1024
 EXEC_TIMEOUT_MAX = 300
 
@@ -292,7 +292,7 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             "truncated": False,
         }
 
-    cwd = tempfile.mkdtemp(prefix="remote-mcp-exec-")
+    cwd = tempfile.mkdtemp(prefix="tethergate-exec-")
     os.chmod(cwd, 0o700)
     env = {
         "PATH": SAFE_PATH,
@@ -386,8 +386,8 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="remote-mcp-agent")
-    parser.add_argument("--config", default="/etc/remote-mcp-agent/agent.json")
+    parser = argparse.ArgumentParser(prog="tethergate-agent")
+    parser.add_argument("--config", default="/etc/tethergate-agent/agent.json")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(argv)
     _setup_logging(args.verbose)
@@ -405,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
     LOG.info(
-        "remote-mcp-agent %s starting for node %s", __version__, config["node_name"]
+        "tethergate-agent %s starting for node %s", __version__, config["node_name"]
     )
     agent.run()
     return 0

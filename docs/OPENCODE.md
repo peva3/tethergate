@@ -1,7 +1,7 @@
 # OpenCode setup
 
-OpenCode talks to `remote-mcp` over stdio. The bridge process runs inside the
-`remote-mcp` container and forwards requests to the daemon's Unix socket.
+OpenCode talks to `tethergate` over stdio. The bridge process runs inside the
+`tethergate` container and forwards requests to the daemon's Unix socket.
 
 ## Configuration
 
@@ -10,11 +10,11 @@ Add this to a project `opencode.json` or to `~/.config/opencode/opencode.json`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["/app/plugins/remote-mcp/opencode-plugin"],
+  "plugins": ["the repository/opencode-plugin"],
   "mcp": {
-    "remote-mcp": {
+    "tethergate": {
       "type": "local",
-      "command": ["docker", "exec", "-i", "remote-mcp", "remote-mcp", "mcp"],
+      "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"],
       "enabled": true
     }
   }
@@ -22,13 +22,13 @@ Add this to a project `opencode.json` or to `~/.config/opencode/opencode.json`:
 ```
 
 The plugin is optional; without it, use the CLI grant commands below. It adds a
-TUI `/remote-mcp` panel and a server-side `/remote-mcp` slash command for the web
+TUI `/tethergate` panel and a server-side `/tethergate` slash command for the web
 and desktop clients. The plugin invokes the same CLI and cannot bypass the daemon.
 
 Important:
 
 - Use `-i`, not `-it`. A TTY corrupts MCP's JSON stream.
-- The container name must match Compose (`remote-mcp`).
+- The container name must match Compose (`tethergate`).
 - The Docker CLI must be available to the process running OpenCode and must be able to
   reach the Docker daemon that runs the container. If OpenCode runs on a different host,
   point `DOCKER_HOST` at the daemon or run the bridge on the server and use a local
@@ -48,27 +48,27 @@ are refused. This is a UX authorization gate, not authentication: the session id
 correlation value, and the node hard floor remains the security boundary.
 
 ```bash
-docker exec remote-mcp remote-mcp session grant ses_... --all
-docker exec remote-mcp remote-mcp session grant ses_... --node workstation --ttl 3600
-docker exec remote-mcp remote-mcp session revoke ses_...
-docker exec remote-mcp remote-mcp session list
-docker exec remote-mcp remote-mcp access show
+docker exec tethergate tethergate session grant ses_... --all
+docker exec tethergate tethergate session grant ses_... --node workstation --ttl 3600
+docker exec tethergate tethergate session revoke ses_...
+docker exec tethergate tethergate session list
+docker exec tethergate tethergate access show
 # explicit opt-in only:
-docker exec remote-mcp remote-mcp access default all --yes
+docker exec tethergate tethergate access default all --yes
 ```
 
-Get the current id from the TUI `/remote-mcp` panel when available, or from
+Get the current id from the TUI `/tethergate` panel when available, or from
 `/sessions`/the session URL. The CLI rejects malformed ids.
 
 The TUI panel and web command are specified in
 [SESSION-GATING.md](SESSION-GATING.md) and implemented in
 [`opencode-plugin/`](../opencode-plugin/README.md). The backend gate is enforced
 without either UI, so a missing menu cannot silently grant access. A footer status
-pill and a browser GUI panel are follow-ups; the TUI menu and `/remote-mcp` command
+pill and a browser GUI panel are follow-ups; the TUI menu and `/tethergate` command
 are available now.
 
 OpenCode may namespace tool names with the server name (for example
-`remote-mcp_remote_node_exec`). The underlying tools are:
+`tethergate_remote_node_exec`). The underlying tools are:
 
 ### `remote_list_nodes`
 
@@ -119,10 +119,10 @@ tool. A model cannot grant itself access to a new machine or weaken the hard flo
 Use the local CLI:
 
 ```bash
-docker exec remote-mcp remote-mcp node add workstation
-docker exec remote-mcp remote-mcp node revoke workstation
-docker exec remote-mcp remote-mcp audit tail --limit 20
-docker exec remote-mcp remote-mcp audit verify
+docker exec tethergate tethergate node add workstation
+docker exec tethergate tethergate node revoke workstation
+docker exec tethergate tethergate audit tail --limit 20
+docker exec tethergate tethergate audit verify
 ```
 
 ## Suggested agent workflow
@@ -140,12 +140,12 @@ docker exec remote-mcp remote-mcp audit verify
 |---------|-------------|
 | `control socket … not found` | Container is not running: `docker compose up -d`. |
 | `permission denied` on socket | The MCP process is not the same UID as the daemon; use `docker exec` into the same container. |
-| `node … is offline` | Agent service down or network blocked; check `systemctl status remote-mcp-agent` on the node and `docker logs remote-mcp`. |
+| `node … is offline` | Agent service down or network blocked; check `systemctl status tethergate-agent` on the node and `docker logs tethergate`. |
 | MCP server not listed | Invalid JSON config or OpenCode not restarted. Run `opencode mcp list` if your version supports it. |
 | Tool call hangs | The node is executing a long command or is unreachable; the server returns a timeout after `timeout + 10s`. |
 | `certificate is not active` | Node was revoked. Enroll under a new name. |
-| `no remote-mcp grant` | Grant this OpenCode session: `remote-mcp session grant ses_... --all`. |
-| Installer fails TLS | Server certificate SAN does not match `REMOTE_MCP_PUBLIC_HOST`; set it to the address nodes use and restart. |
+| `no tethergate grant` | Grant this OpenCode session: `tethergate session grant ses_... --all`. |
+| Installer fails TLS | Server certificate SAN does not match `TETHER_PUBLIC_HOST`; set it to the address nodes use and restart. |
 
 ## Security expectations for agents
 

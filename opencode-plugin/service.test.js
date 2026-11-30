@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { RemoteMcpService } from "./service.js"
+import { TethergateService } from "./service.js"
 
 function fakeRunner() {
   const state = {
@@ -50,7 +50,7 @@ function fakeRunner() {
     }
     throw new Error(`unexpected command ${args.join(" ")}`)
   }
-  return { state, service: new RemoteMcpService(run) }
+  return { state, service: new TethergateService(run) }
 }
 
 test("snapshot defaults to deny with no grant", async () => {

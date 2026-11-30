@@ -2,11 +2,11 @@ import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 
 import { Plugin } from "@opencode/plugin"
-import { RemoteMcp } from "./rpc.js"
-import { RemoteMcpService } from "./service.js"
+import { Tethergate } from "./rpc.js"
+import { TethergateService } from "./service.js"
 
 const execFileAsync = promisify(execFile)
-const DEFAULT_COMMAND = ["docker", "exec", "-i", "remote-mcp", "remote-mcp"]
+const DEFAULT_COMMAND = ["docker", "exec", "-i", "tethergate", "tethergate"]
 
 function makeRunner(ctx) {
   const configured =
@@ -28,7 +28,7 @@ function makeRunner(ctx) {
         error && typeof error === "object" && "stderr" in error
           ? String(error.stderr).trim()
           : ""
-      throw new Error(stderr || `remote-mcp command failed: ${binary}`)
+      throw new Error(stderr || `tethergate command failed: ${binary}`)
     }
   }
 }
@@ -54,7 +54,7 @@ async function runCommand(service, sessionID, text) {
       .map((name) => name.trim())
       .filter(Boolean)
     if (names.length === 0) {
-      return "usage: /remote-mcp grant all | grant node1,node2 | revoke | default all --yes | default deny"
+      return "usage: /tethergate grant all | grant node1,node2 | revoke | default all --yes | default deny"
     }
     const data = await service.grantNodes(sessionID, names)
     return service.describe(data)
@@ -62,7 +62,7 @@ async function runCommand(service, sessionID, text) {
   if (action === "revoke") {
     const current = await service.snapshot(sessionID)
     if (current.defaultAccess === "all") {
-      return "default-all is active; set /remote-mcp default deny before revoking individual sessions"
+      return "default-all is active; set /tethergate default deny before revoking individual sessions"
     }
     const data = await service.revoke(sessionID)
     return service.describe(data)
@@ -70,23 +70,23 @@ async function runCommand(service, sessionID, text) {
   if (action === "default") {
     const mode = (parts[1] || "").toLowerCase()
     if (mode !== "deny" && mode !== "all") {
-      return "usage: /remote-mcp default deny | default all --yes"
+      return "usage: /tethergate default deny | default all --yes"
     }
     if (mode === "all" && !parts.includes("--yes")) {
-      return "refusing default-all without --yes; run /remote-mcp default all --yes"
+      return "refusing default-all without --yes; run /tethergate default all --yes"
     }
     const result = await service.setDefault(mode, mode === "all")
     return `default access for new sessions: ${result.default}`
   }
-  return "usage: /remote-mcp [grant all | grant node1,node2 | revoke | default deny | default all --yes]"
+  return "usage: /tethergate [grant all | grant node1,node2 | revoke | default deny | default all --yes]"
 }
 
 export default Plugin.define({
-  id: "remote-mcp",
+  id: "tethergate",
   async setup(ctx) {
-    const service = new RemoteMcpService(makeRunner(ctx))
+    const service = new TethergateService(makeRunner(ctx))
 
-    await ctx.rpc.register(RemoteMcp, {
+    await ctx.rpc.register(Tethergate, {
       snapshot: async (input) => service.snapshot(input.sessionID),
       grantAll: async (input) => service.grantAll(input.sessionID),
       grantNodes: async (input) =>
@@ -100,14 +100,14 @@ export default Plugin.define({
     // server commands. It runs in the server plugin, not through the model.
     await ctx.command.transform((editor) => {
       editor.add({
-        name: "remote-mcp",
-        description: "Manage remote-mcp access for the current session",
+        name: "tethergate",
+        description: "Manage tethergate access for the current session",
         execute: async ({ sessionID, prompt }) => {
           let message
           try {
             message = await runCommand(service, sessionID, prompt?.text)
           } catch (error) {
-            message = `remote-mcp error: ${
+            message = `tethergate error: ${
               error instanceof Error ? error.message : String(error)
             }`
           }

@@ -29,6 +29,8 @@ from .crypto import (
 SCHEMA_VERSION = 1
 GENESIS_HASH = "GENESIS"
 DEFAULT_ACCESS_KEY = "session_default_access"
+# Kept for reading audit entries written before the Tethergate rename.
+LEGACY_AUDIT_INFO = "remote-mcp/audit/v1"
 _SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]{4,128}$")
 
 
@@ -52,7 +54,8 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.execute("PRAGMA foreign_keys=ON")
-        self._fernet = derive_fernet(master_key, "remote-mcp/audit/v1")
+        self._fernet = derive_fernet(master_key, "tethergate/audit/v1")
+        self._legacy_fernet = derive_fernet(master_key, LEGACY_AUDIT_INFO)
         self._init_schema()
         try:
             path.chmod(0o600)
@@ -133,7 +136,8 @@ class Store:
         name = validate_node_name(name)
         ttl_seconds = max(60, min(int(ttl_seconds), 86400))
         now = int(time.time())
-        if self.get_node(name) is not None:
+        existing = self.get_node(name)
+        if existing is not None and existing["status"] == "active":
             raise StoreError(f"a node named {name!r} is already enrolled")
         token = new_enrollment_token()
         with self._lock:
@@ -180,11 +184,13 @@ class Store:
                 if int(row["expires_at"]) < now:
                     raise StoreError("enrollment token has expired")
                 existing = self._db.execute(
-                    "SELECT id FROM nodes WHERE name=? OR id=?",
+                    "SELECT id, status FROM nodes WHERE name=? OR id=?",
                     (row["name"], node_id),
-                ).fetchone()
-                if existing is not None:
+                ).fetchall()
+                if any(item["status"] == "active" for item in existing):
                     raise StoreError("node name or id is already enrolled")
+                for item in existing:
+                    self._db.execute("DELETE FROM nodes WHERE id=?", (item["id"],))
                 self._db.execute(
                     "INSERT INTO nodes"
                     "(id,name,cert_fingerprint,cert_serial,hostname,agent_version,"
@@ -562,7 +568,16 @@ class Store:
         for row in reversed(rows):
             try:
                 payload = json.loads(decrypt_text(self._fernet, row["payload"]))
-            except (CryptoError, json.JSONDecodeError):
+            except CryptoError:
+                try:
+                    payload = json.loads(
+                        decrypt_text(self._legacy_fernet, row["payload"])
+                    )
+                except (CryptoError, json.JSONDecodeError):
+                    payload = {
+                        "error": "payload unavailable (wrong master key or corruption)"
+                    }
+            except json.JSONDecodeError:
                 payload = {
                     "error": "payload unavailable (wrong master key or corruption)"
                 }

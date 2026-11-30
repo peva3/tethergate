@@ -1,7 +1,7 @@
 const SESSION_RE = /^ses_[A-Za-z0-9_-]{4,128}$/
 const NODE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 
-export class RemoteMcpService {
+export class TethergateService {
   /**
    * @param {(args: string[]) => Promise<string>} run
    */
@@ -28,12 +28,12 @@ export class RemoteMcpService {
     try {
       return JSON.parse(output)
     } catch {
-      throw new Error(`remote-mcp returned non-JSON output for ${args.join(" ")}`)
+      throw new Error(`tethergate returned non-JSON output for ${args.join(" ")}`)
     }
   }
 
   async snapshot(sessionID) {
-    sessionID = RemoteMcpService.validateSession(sessionID)
+    sessionID = TethergateService.validateSession(sessionID)
     const [nodes, access] = await Promise.all([
       this._json(["node", "list", "--json"]),
       this._json(["access", "show", "--json"]),
@@ -66,17 +66,17 @@ export class RemoteMcpService {
   }
 
   async grantAll(sessionID) {
-    sessionID = RemoteMcpService.validateSession(sessionID)
+    sessionID = TethergateService.validateSession(sessionID)
     await this.run(["session", "grant", sessionID, "--all"])
     return this.snapshot(sessionID)
   }
 
   async grantNodes(sessionID, nodes) {
-    sessionID = RemoteMcpService.validateSession(sessionID)
+    sessionID = TethergateService.validateSession(sessionID)
     if (!Array.isArray(nodes) || nodes.length === 0) {
       throw new Error("choose at least one node")
     }
-    const names = [...new Set(nodes.map(RemoteMcpService.validateNode))]
+    const names = [...new Set(nodes.map(TethergateService.validateNode))]
     const args = ["session", "grant", sessionID]
     for (const name of names) args.push("--node", name)
     await this.run(args)
@@ -84,7 +84,7 @@ export class RemoteMcpService {
   }
 
   async revoke(sessionID) {
-    sessionID = RemoteMcpService.validateSession(sessionID)
+    sessionID = TethergateService.validateSession(sessionID)
     await this.run(["session", "revoke", sessionID])
     return this.snapshot(sessionID)
   }
@@ -109,6 +109,6 @@ export class RemoteMcpService {
       : snapshot.grantNodes.length
         ? snapshot.grantNodes.join(", ")
         : "no nodes"
-    return `remote-mcp: this session has ${scope}; default for new sessions: ${snapshot.defaultAccess}`
+    return `tethergate: this session has ${scope}; default for new sessions: ${snapshot.defaultAccess}`
   }
 }

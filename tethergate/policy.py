@@ -52,7 +52,7 @@ TRUSTED_BIN_DIRS = (
 
 # Deleting or overwriting anything below these trees is refused. A target that
 # is itself an ancestor of one of these trees is refused too, so `rm -rf /var`
-# and `rm -rf /opt` are blocked by /var/lib and /opt/remote-mcp-agent.
+# and `rm -rf /opt` are blocked by /var/lib and /opt/tethergate-agent.
 PROTECTED_TREES = (
     "/bin",
     "/boot",
@@ -306,7 +306,7 @@ _BLOCK_DEVICE_REDIRECT = re.compile(
     re.IGNORECASE,
 )
 _CRITICAL_UNITS = (
-    "remote-mcp-agent",
+    "tethergate-agent",
     "ssh",
     "sshd",
     "ssh.service",

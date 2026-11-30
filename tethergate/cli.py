@@ -17,7 +17,7 @@ from .netutil import AddressPolicyError
 from .policy import evaluate
 from .store import StoreError
 
-LOG = logging.getLogger("remote_mcp.cli")
+LOG = logging.getLogger("tethergate.cli")
 
 
 def _print_json(value: Any) -> None:
@@ -229,23 +229,23 @@ def _cmd_healthcheck(args: argparse.Namespace) -> int:
 
 def _cmd_serve(args: argparse.Namespace) -> int:
     if args.data:
-        os.environ["REMOTE_MCP_DATA"] = args.data
+        os.environ["TETHER_DATA"] = args.data
     if args.bind:
-        os.environ["REMOTE_MCP_BIND"] = args.bind
+        os.environ["TETHER_BIND"] = args.bind
     if args.port is not None:
-        os.environ["REMOTE_MCP_PORT"] = str(args.port)
+        os.environ["TETHER_PORT"] = str(args.port)
     if args.control_port is not None:
-        os.environ["REMOTE_MCP_CONTROL_PORT"] = str(args.control_port)
+        os.environ["TETHER_CONTROL_PORT"] = str(args.control_port)
     if args.public_host:
-        os.environ["REMOTE_MCP_PUBLIC_HOST"] = args.public_host
+        os.environ["TETHER_PUBLIC_HOST"] = args.public_host
     if args.socket:
-        os.environ["REMOTE_MCP_SOCKET"] = args.socket
+        os.environ["TETHER_SOCKET"] = args.socket
     if args.sans:
-        os.environ["REMOTE_MCP_SANS"] = ",".join(args.sans)
-    from .server import RemoteMCPServer, ServerConfig
+        os.environ["TETHER_SANS"] = ",".join(args.sans)
+    from .server import TethergateServer, ServerConfig
 
     config = ServerConfig.from_env()
-    server = RemoteMCPServer(config)
+    server = TethergateServer(config)
     server.serve_forever()
     return 0
 
@@ -263,7 +263,7 @@ def _cmd_version(_args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="remote-mcp",
+        prog="tethergate",
         description="Security-first remote node control for OpenCode.",
     )
     parser.add_argument("--version", action="version", version=__version__)

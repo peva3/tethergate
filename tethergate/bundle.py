@@ -22,7 +22,7 @@ def build_agent_bundle() -> bytes:
         for name in _AGENT_FILES:
             path = package_dir / name
             data = path.read_bytes()
-            info = tarfile.TarInfo(f"remote_mcp/{name}")
+            info = tarfile.TarInfo(f"tethergate/{name}")
             info.size = len(data)
             info.mode = 0o644
             info.uid = 0
@@ -31,9 +31,9 @@ def build_agent_bundle() -> bytes:
             info.gname = ""
             info.mtime = 0
             archive.addfile(info, io.BytesIO(data))
-        service = package_dir / "templates" / "remote-mcp-agent.service"
+        service = package_dir / "templates" / "tethergate-agent.service"
         data = service.read_bytes()
-        info = tarfile.TarInfo("remote-mcp-agent.service")
+        info = tarfile.TarInfo("tethergate-agent.service")
         info.size = len(data)
         info.mode = 0o644
         info.uid = 0

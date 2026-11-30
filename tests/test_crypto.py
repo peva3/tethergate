@@ -5,7 +5,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from remote_mcp.crypto import (
+from tethergate.crypto import (
     ca_fingerprint,
     ensure_server_cert,
     load_master_key,

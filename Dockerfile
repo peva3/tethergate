@@ -5,25 +5,25 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-RUN groupadd --gid 10001 remote \
-    && useradd --uid 10001 --gid remote --create-home --home-dir /home/remote remote
+RUN groupadd --gid 10001 tether \
+    && useradd --uid 10001 --gid tether --create-home --home-dir /home/tether tether
 
 WORKDIR /app
 COPY pyproject.toml README.md ./
-COPY remote_mcp ./remote_mcp
+COPY tethergate ./tethergate
 RUN pip install --no-cache-dir . \
-    && install -d -o remote -g remote -m 0700 /data /run/remote-mcp
+    && install -d -o tether -g tether -m 0700 /data /run/tethergate
 
-USER remote
-ENV REMOTE_MCP_DATA=/data \
-    REMOTE_MCP_SOCKET=/run/remote-mcp/control.sock
+USER tether
+ENV TETHER_DATA=/data \
+    TETHER_SOCKET=/run/tethergate/control.sock
 
 VOLUME ["/data"]
 EXPOSE 8787 8788
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD ["remote-mcp", "healthcheck"]
+    CMD ["tethergate", "healthcheck"]
 
-ENTRYPOINT ["remote-mcp"]
+ENTRYPOINT ["tethergate"]
 CMD ["serve"]

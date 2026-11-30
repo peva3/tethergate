@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# remote-mcp node installer (served over pinned HTTPS; run as root)
+# tethergate node installer (served over pinned HTTPS; run as root)
 set -euo pipefail
 umask 077
 
@@ -13,12 +13,12 @@ CA_SHA=@@CA_SHA@@
 NODE_NAME=@@NODE_NAME@@
 AGENT_VERSION=@@AGENT_VERSION@@
 
-CONFIG=/etc/remote-mcp-agent/agent.json
-CERT=/etc/remote-mcp-agent/client.crt
-KEY=/etc/remote-mcp-agent/client.key
-CA=/etc/remote-mcp-agent/ca.crt
+CONFIG=/etc/tethergate-agent/agent.json
+CERT=/etc/tethergate-agent/client.crt
+KEY=/etc/tethergate-agent/client.key
+CA=/etc/tethergate-agent/ca.crt
 
-log() { printf '[remote-mcp] %s\n' "$*" >&2; }
+log() { printf '[tethergate] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
 [ "$(id -u)" -eq 0 ] || die "run as root: curl ... | sudo bash"
@@ -32,12 +32,12 @@ python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)
 # Re-running the one-liner after a successful enrollment is an idempotent
 # restart. It must happen before downloads because the token is single-use.
 if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ] \
-   && [ -s /etc/systemd/system/remote-mcp-agent.service ]; then
+   && [ -s /etc/systemd/system/tethergate-agent.service ]; then
   log "existing enrollment found; restarting agent"
   systemctl daemon-reload
-  systemctl restart remote-mcp-agent.service
+  systemctl restart tethergate-agent.service
   sleep 1
-  systemctl is-active --quiet remote-mcp-agent.service \
+  systemctl is-active --quiet tethergate-agent.service \
     || die "existing agent failed to restart"
   log "node is already installed"
   exit 0
@@ -56,10 +56,10 @@ printf '%s  %s\n' "$BUNDLE_SHA" "$TMP/agent.tar.gz" | sha256sum -c - >/dev/null 
 printf '%s  %s\n' "$CA_SHA" "$TMP/ca.crt" | sha256sum -c - >/dev/null \
   || die "CA checksum mismatch"
 
-install -d -m 0755 /opt/remote-mcp-agent
-install -d -m 0700 /etc/remote-mcp-agent
-rm -rf /opt/remote-mcp-agent/remote_mcp
-tar -xzf "$TMP/agent.tar.gz" -C /opt/remote-mcp-agent
+install -d -m 0755 /opt/tethergate-agent
+install -d -m 0700 /etc/tethergate-agent
+rm -rf /opt/tethergate-agent/tethergate
+tar -xzf "$TMP/agent.tar.gz" -C /opt/tethergate-agent
 install -m 0644 "$TMP/ca.crt" "$CA"
 
 if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ]; then
@@ -142,14 +142,14 @@ with open(config, "w", encoding="utf-8") as handle:
 PY
 chmod 0600 "$CONFIG"
 
-install -m 0644 /opt/remote-mcp-agent/remote-mcp-agent.service \
-  /etc/systemd/system/remote-mcp-agent.service
+install -m 0644 /opt/tethergate-agent/tethergate-agent.service \
+  /etc/systemd/system/tethergate-agent.service
 systemctl daemon-reload
-systemctl enable remote-mcp-agent.service >/dev/null 2>&1
-systemctl restart remote-mcp-agent.service
+systemctl enable tethergate-agent.service >/dev/null 2>&1
+systemctl restart tethergate-agent.service
 sleep 2
-if ! systemctl is-active --quiet remote-mcp-agent.service; then
-  journalctl -u remote-mcp-agent.service -n 30 --no-pager >&2 || true
-  die "remote-mcp-agent failed to start"
+if ! systemctl is-active --quiet tethergate-agent.service; then
+  journalctl -u tethergate-agent.service -n 30 --no-pager >&2 || true
+  die "tethergate-agent failed to start"
 fi
 log "node '$NODE_NAME' is installed and the agent is running"

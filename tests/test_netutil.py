@@ -1,6 +1,6 @@
 import pytest
 
-from remote_mcp.netutil import (
+from tethergate.netutil import (
     AddressPolicyError,
     host_port,
     is_tailscale_address,

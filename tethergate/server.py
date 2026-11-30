@@ -1,4 +1,4 @@
-"""remote-mcp daemon.
+"""tethergate daemon.
 
 Three listeners, all bound to one explicitly configured private address:
 
@@ -64,13 +64,13 @@ from .protocol import (
 )
 from .store import Store, StoreError
 
-LOG = logging.getLogger("remote_mcp.server")
+LOG = logging.getLogger("tethergate.server")
 MAX_ENROLL_BODY = 32 * 1024
 MAX_CONTROL_LINE = 1024 * 1024
 AUDIT_OUTPUT_LIMIT = 8192
 SESSION_ACCESS_DENIED = (
-    "this OpenCode session has no remote-mcp grant; run /remote-mcp, or "
-    "`remote-mcp session grant <ses_...> --all` on the host"
+    "this OpenCode session has no tethergate grant; run /tethergate, or "
+    "`tethergate session grant <ses_...> --all` on the host"
 )
 
 
@@ -90,30 +90,30 @@ class ServerConfig:
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
-        data_dir = Path(os.environ.get("REMOTE_MCP_DATA", "/data")).expanduser()
+        data_dir = Path(os.environ.get("TETHER_DATA", "/data")).expanduser()
         try:
-            bind = validate_bind(os.environ.get("REMOTE_MCP_BIND", "127.0.0.1"))
+            bind = validate_bind(os.environ.get("TETHER_BIND", "127.0.0.1"))
             http_port = validate_port(
-                int(os.environ.get("REMOTE_MCP_PORT", "8787")), allow_zero=True
+                int(os.environ.get("TETHER_PORT", "8787")), allow_zero=True
             )
             control_port = validate_port(
-                int(os.environ.get("REMOTE_MCP_CONTROL_PORT", "8788")),
+                int(os.environ.get("TETHER_CONTROL_PORT", "8788")),
                 allow_zero=True,
             )
             public_host = validate_public_host(
-                os.environ.get("REMOTE_MCP_PUBLIC_HOST", "").strip() or bind
+                os.environ.get("TETHER_PUBLIC_HOST", "").strip() or bind
             )
         except (AddressPolicyError, ValueError) as exc:
             raise ServerError(str(exc)) from exc
         if http_port and control_port and http_port == control_port:
             raise ServerError("HTTPS and control ports must differ")
         socket_path = Path(
-            os.environ.get("REMOTE_MCP_SOCKET", str(data_dir / "control.sock"))
+            os.environ.get("TETHER_SOCKET", str(data_dir / "control.sock"))
         ).expanduser()
         sans: list[str] = [bind, public_host]
         if public_host in ("127.0.0.1", "::1", "localhost"):
             sans.extend(["localhost", "127.0.0.1", "::1"])
-        for extra in os.environ.get("REMOTE_MCP_SANS", "").split(","):
+        for extra in os.environ.get("TETHER_SANS", "").split(","):
             extra = extra.strip()
             if extra:
                 sans.append(extra)
@@ -171,7 +171,7 @@ class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address, handler, app: "RemoteMCPServer") -> None:
+    def __init__(self, address, handler, app: "TethergateServer") -> None:
         self.app = app
         super().__init__(address, handler)
 
@@ -184,7 +184,7 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address, handler, app: "RemoteMCPServer") -> None:
+    def __init__(self, address, handler, app: "TethergateServer") -> None:
         self.app = app
         super().__init__(address, handler)
 
@@ -196,7 +196,7 @@ class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
     daemon_threads = True
     request_queue_size = 32
 
-    def __init__(self, address, handler, app: "RemoteMCPServer") -> None:
+    def __init__(self, address, handler, app: "TethergateServer") -> None:
         self.app = app
         super().__init__(address, handler)
 
@@ -212,12 +212,12 @@ def _redact_path(path: str) -> str:
 
 
 class _HttpHandler(http.server.BaseHTTPRequestHandler):
-    server_version = "remote-mcp"
+    server_version = "tethergate"
     sys_version = ""
     protocol_version = "HTTP/1.1"
 
     @property
-    def app(self) -> "RemoteMCPServer":
+    def app(self) -> "TethergateServer":
         return self.server.app  # type: ignore[attr-defined]
 
     def log_message(self, fmt: str, *args) -> None:
@@ -321,7 +321,7 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
 
 class _AgentHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
-        app: RemoteMCPServer = self.server.app  # type: ignore[attr-defined]
+        app: TethergateServer = self.server.app  # type: ignore[attr-defined]
         sock: ssl.SSLSocket = self.request  # type: ignore[assignment]
         connection: NodeConnection | None = None
         node: dict[str, Any] | None = None
@@ -434,7 +434,7 @@ class _AgentHandler(socketserver.BaseRequestHandler):
 
 class _ControlHandler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
-        app: RemoteMCPServer = self.server.app  # type: ignore[attr-defined]
+        app: TethergateServer = self.server.app  # type: ignore[attr-defined]
         sock: socket.socket = self.request  # type: ignore[assignment]
         try:
             raw_creds = sock.getsockopt(
@@ -477,7 +477,7 @@ class _ControlHandler(socketserver.BaseRequestHandler):
                 pass
 
 
-class RemoteMCPServer:
+class TethergateServer:
     def __init__(self, config: ServerConfig) -> None:
         self.config = config
         self.data_dir = config.data_dir
@@ -486,9 +486,10 @@ class RemoteMCPServer:
             self.data_dir.chmod(0o700)
         except OSError:
             pass
-        self.master_key = load_master_key(
-            self.data_dir, os.environ.get("REMOTE_MCP_MASTER_KEY")
+        master_env = os.environ.get("TETHER_MASTER_KEY") or os.environ.get(
+            "REMOTE_MCP_MASTER_KEY"  # compatibility with pre-rename deployments
         )
+        self.master_key = load_master_key(self.data_dir, master_env)
         self.ca_cert, self.ca_key = load_or_create_ca(self.data_dir, self.master_key)
         self.ca_path = self.data_dir / "ca" / "ca.crt"
         self.cert_path, self.key_path, _ = ensure_server_cert(
@@ -497,7 +498,7 @@ class RemoteMCPServer:
             self.ca_key,
             self.master_key,
             list(config.sans),
-            "remote-mcp server",
+            "tethergate server",
         )
         self.server_cert = x509.load_pem_x509_certificate(self.cert_path.read_bytes())
         self.http_context = make_server_context(
@@ -559,7 +560,7 @@ class RemoteMCPServer:
             except OSError:
                 path.unlink(missing_ok=True)
             else:
-                raise ServerError(f"another remote-mcp daemon owns {path}")
+                raise ServerError(f"another tethergate daemon owns {path}")
             finally:
                 probe.close()
 
@@ -599,14 +600,14 @@ class RemoteMCPServer:
             ):
                 thread = threading.Thread(
                     target=server.serve_forever,
-                    name=f"remote-mcp-{name}",
+                    name=f"tethergate-{name}",
                     daemon=True,
                 )
                 thread.start()
                 self._threads.append(thread)
             self._started.set()
             LOG.info(
-                "remote-mcp %s listening on %s (https=%s control=%s) socket=%s",
+                "tethergate %s listening on %s (https=%s control=%s) socket=%s",
                 __version__,
                 self.config.bind,
                 self.http_port,
@@ -739,7 +740,7 @@ class RemoteMCPServer:
     def health(self) -> dict[str, Any]:
         return {
             "ok": True,
-            "service": "remote-mcp",
+            "service": "tethergate",
             "version": __version__,
             "protocol_version": PROTOCOL_VERSION,
         }
@@ -765,7 +766,7 @@ class RemoteMCPServer:
         if not session_id:
             reason = (
                 "OpenCode did not include a session id; refusing a gated "
-                "remote-mcp call"
+                "tethergate call"
             )
             self._audit_session_denied(None, action, reason)
             raise StoreError(reason)

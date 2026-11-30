@@ -1,14 +1,14 @@
 [Unit]
-Description=remote-mcp node agent
-Documentation=https://github.com/peva3/remote-mcp
+Description=tethergate node agent
+Documentation=https://github.com/peva3/tethergate
 After=network-online.target tailscaled.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/remote-mcp-agent
-ExecStart=/usr/bin/python3 -m remote_mcp.agent --config /etc/remote-mcp-agent/agent.json
+WorkingDirectory=/opt/tethergate-agent
+ExecStart=/usr/bin/python3 -m tethergate.agent --config /etc/tethergate-agent/agent.json
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

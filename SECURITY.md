@@ -21,7 +21,7 @@ deployment mode, and a minimal reproduction.
 
 ## Non-goals
 
-`remote-mcp` is **not** a sandbox, a multi-tenant system, or a substitute for host
+`tethergate` is **not** a sandbox, a multi-tenant system, or a substitute for host
 security. The agent runs as root so it can perform administrative work. A local root
 attacker, a compromised node, a compromised Docker host, or a stolen CA/master key can
 defeat the controls. The hard floor reduces accidental and model-driven catastrophes;
@@ -58,9 +58,9 @@ TLS 1.0/1.1 are disabled. Compression and renegotiation are disabled where suppo
 
 ## Address policy
 
-`REMOTE_MCP_BIND` must be a literal loopback, RFC1918, link-local, CGNAT
+`TETHER_BIND` must be a literal loopback, RFC1918, link-local, CGNAT
 (`100.64.0.0/10`, used by Tailscale), or IPv6 ULA/link-local address. Wildcard,
-multicast, unspecified, and public addresses are refused. `REMOTE_MCP_PUBLIC_HOST`
+multicast, unspecified, and public addresses are refused. `TETHER_PUBLIC_HOST`
 may be a hostname only if **every** resolved address is private. The server never
 binds `0.0.0.0` or `::`, even if all current interfaces are private, because a later
 interface could expose it.
@@ -80,7 +80,7 @@ interface could expose it.
 
 ## At-rest encryption
 
-- Master key: 32 bytes, from `REMOTE_MCP_MASTER_KEY` (base64url) or
+- Master key: 32 bytes, from `TETHER_MASTER_KEY` (base64url) or
   `/data/secrets/master.key` (0600).
 - CA and server private keys: PKCS#8 encrypted with the master key.
 - Audit payloads: Fernet (AES-CBC + HMAC) with an HKDF-SHA256-derived per-purpose key.
@@ -121,16 +121,16 @@ The Compose service uses:
 - read-only root filesystem,
 - `cap_drop: ALL`,
 - `no-new-privileges`,
-- named volumes only for `/data` and `/run/remote-mcp`,
+- named volumes only for `/data` and `/run/tethergate`,
 - a healthcheck through the local control socket.
 
 Host networking means the server sees the host's interfaces. The bind policy is the
-only thing preventing public exposure, so **do not** override `REMOTE_MCP_BIND` with a
+only thing preventing public exposure, so **do not** override `TETHER_BIND` with a
 public address and **do not** port-forward the container.
 
 ## Key and incident handling
 
-1. **Lost/stolen node:** `remote-mcp node revoke NAME`. The live connection closes and
+1. **Lost/stolen node:** `tethergate node revoke NAME`. The live connection closes and
    the certificate fingerprint is rejected. If the node is physically compromised,
    treat its data and any credentials on it as compromised.
 2. **Stolen enrollment token:** tokens are single-use and short-lived. Create a new

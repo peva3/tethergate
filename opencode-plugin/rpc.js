@@ -40,8 +40,8 @@ const sessionInput = {
   additionalProperties: false,
 }
 
-export const RemoteMcp = Rpc.define({
-  id: "remote-mcp",
+export const Tethergate = Rpc.define({
+  id: "tethergate",
   methods: {
     snapshot: {
       input: sessionInput,

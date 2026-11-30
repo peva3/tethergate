@@ -93,7 +93,7 @@ For the first version:
 - TUI: full menu and status pill.
 - Web/Desktop: slash command plus CLI/HTTP-free RPC. A GUI panel can be added
   when web GUI plugin loading is stable.
-- Everywhere: `remote-mcp session ...` CLI as the source of truth.
+- Everywhere: `tethergate session ...` CLI as the source of truth.
 
 ## Data model
 
@@ -138,13 +138,13 @@ mode 0600.
 ## CLI
 
 ```bash
-remote-mcp access show
-remote-mcp access default deny            # explicit, default
-remote-mcp access default all --yes       # explicit opt-in for all sessions
-remote-mcp session list
-remote-mcp session grant ses_... --all
-remote-mcp session grant ses_... --node node-a --node workstation --ttl 3600
-remote-mcp session revoke ses_...
+tethergate access show
+tethergate access default deny            # explicit, default
+tethergate access default all --yes       # explicit opt-in for all sessions
+tethergate session list
+tethergate session grant ses_... --all
+tethergate session grant ses_... --node node-a --node workstation --ttl 3600
+tethergate session revoke ses_...
 ```
 
 `session grant` prints the session, scope, expiry, and the node names. It never
@@ -152,7 +152,7 @@ grants by session title alone; the id is required.
 
 ## TUI
 
-`/remote-mcp` opens a panel modeled on DCP:
+`/tethergate` opens a panel modeled on DCP:
 
 - Header: current session id, current grant, default policy.
 - Actions: **Grant all**, **Choose nodes**, **Revoke**, **Default for new
@@ -164,17 +164,17 @@ grants by session title alone; the id is required.
 - A footer status pill shows `remote: off`, `remote: 2 nodes`, or
   `remote: all`.
 - Grant changes go through the server plugin RPC, which invokes the local
-  `remote-mcp` control client. The TUI never writes the database directly.
+  `tethergate` control client. The TUI never writes the database directly.
 
 ## Web/Desktop
 
 In 2.4.x, web gets a server-registered slash command:
 
 ```text
-/remote-mcp                     show current grant
-/remote-mcp grant all
-/remote-mcp grant node-a
-/remote-mcp revoke
+/tethergate                     show current grant
+/tethergate grant all
+/tethergate grant node-a
+/tethergate revoke
 ```
 
 The command executes in the server plugin, not through the model. When web GUI
@@ -185,14 +185,14 @@ plugin support becomes stable, the same RPC methods power a GUI panel.
 Permissions are a good defense-in-depth layer, but they cannot express
 "session A may use only node X" because MCP permission matching covers the
 normalized tool name, not arbitrary tool arguments. We still recommend adding a
-server plugin hook that denies `remote-mcp_*` for ungranted sessions. It makes
+server plugin hook that denies `tethergate_*` for ungranted sessions. It makes
 the denial immediate and removes the tools from the model's effective list, but
 the MCP server repeats the check so a plugin failure cannot grant access.
 
 ## Failure behavior
 
 - Missing `_meta`: deny with "call did not include an OpenCode session id".
-- Unknown/expired session: deny and suggest `/remote-mcp`.
+- Unknown/expired session: deny and suggest `/tethergate`.
 - Default all: log an audit event when enabled and on every new session's first
   privileged call, so the opt-in is visible.
 - Grant changes audit `session_grant`, `session_revoke`, and

@@ -8,7 +8,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
-DEFAULT_SOCKET = "/run/remote-mcp/control.sock"
+DEFAULT_SOCKET = "/run/tethergate/control.sock"
 MAX_RESPONSE = 4 * 1024 * 1024
 
 
@@ -22,10 +22,10 @@ def control_request(
     socket_path: str | Path | None = None,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
-    path = Path(socket_path or os.environ.get("REMOTE_MCP_SOCKET", DEFAULT_SOCKET))
+    path = Path(socket_path or os.environ.get("TETHER_SOCKET", DEFAULT_SOCKET))
     if not path.exists():
         raise ControlError(
-            f"control socket {path} not found; is the remote-mcp daemon running?"
+            f"control socket {path} not found; is the tethergate daemon running?"
         )
     message = (json.dumps(payload) + "\n").encode("utf-8")
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -42,18 +42,18 @@ def control_request(
             if len(chunks) > MAX_RESPONSE:
                 raise ControlError("control response is too large")
     except OSError as exc:
-        raise ControlError(f"cannot talk to remote-mcp daemon: {exc}") from exc
+        raise ControlError(f"cannot talk to tethergate daemon: {exc}") from exc
     finally:
         sock.close()
     line = bytes(chunks).split(b"\n", 1)[0]
     if not line:
-        raise ControlError("empty response from remote-mcp daemon")
+        raise ControlError("empty response from tethergate daemon")
     try:
         response = json.loads(line.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ControlError("invalid response from remote-mcp daemon") from exc
+        raise ControlError("invalid response from tethergate daemon") from exc
     if not isinstance(response, dict):
-        raise ControlError("invalid response type from remote-mcp daemon")
+        raise ControlError("invalid response type from tethergate daemon")
     return response
 
 

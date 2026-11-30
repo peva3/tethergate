@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { RemoteMcp } from "./rpc.js"
+import { Tethergate } from "./rpc.js"
 
 function scopeLabel(data) {
   if (data.defaultAccess === "all") return "all nodes (default)"
@@ -9,9 +9,9 @@ function scopeLabel(data) {
 }
 
 export default Plugin.define({
-  id: "remote-mcp-tui",
+  id: "tethergate-tui",
   async setup(ctx) {
-    const rpc = ctx.client.rpc(RemoteMcp)
+    const rpc = ctx.client.rpc(Tethergate)
     const where = () => ({
       location: ctx.location ?? ctx.data.location.default(),
     })
@@ -53,7 +53,7 @@ export default Plugin.define({
           })
         }
         const value = await ctx.ui.dialog.select({
-          title: "remote-mcp · choose nodes",
+          title: "tethergate · choose nodes",
           options,
         })
         if (!value || value === "__done__") return [...selected]
@@ -66,7 +66,7 @@ export default Plugin.define({
       const sessionID = activeSession()
       if (!sessionID) {
         await ctx.ui.dialog.alert({
-          title: "remote-mcp",
+          title: "tethergate",
           message: "Open a session first; access is granted per session.",
         })
         return
@@ -88,7 +88,7 @@ export default Plugin.define({
           options.push({
             title: "Revoke this session",
             value: "revoke",
-            description: "Remove all remote-mcp access",
+            description: "Remove all tethergate access",
           })
         }
         options.push({
@@ -98,7 +98,7 @@ export default Plugin.define({
           category: "Advanced",
         })
         const choice = await ctx.ui.dialog.select({
-          title: `remote-mcp · ${scopeLabel(data)}`,
+          title: `tethergate · ${scopeLabel(data)}`,
           options,
         })
         if (!choice) return
@@ -139,7 +139,7 @@ export default Plugin.define({
         }
       } catch (error) {
         toast(
-          `remote-mcp: ${
+          `tethergate: ${
             error instanceof Error ? error.message : String(error)
           }`,
           "error",
@@ -151,12 +151,12 @@ export default Plugin.define({
       mode: "global",
       commands: [
         {
-          id: "remote-mcp.panel",
-          title: "remote-mcp access",
+          id: "tethergate.panel",
+          title: "tethergate access",
           description: "Grant this OpenCode session access to remote nodes",
-          group: "remote-mcp",
+          group: "tethergate",
           palette: true,
-          slash: { name: "remote-mcp", arguments: true },
+          slash: { name: "tethergate", arguments: true },
           run: menu,
         },
       ],

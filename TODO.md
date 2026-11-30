@@ -1,4 +1,4 @@
-# TODO.md — remote-mcp
+# TODO.md — Tethergate
 
 > Lightweight, security-first remote command access for OpenCode.
 > Every ✅ item is implemented, tested, and pushed.
@@ -10,7 +10,7 @@
 
 ## Scope
 
-`remote-mcp` exists to give an OpenCode session authenticated root command execution on
+`tethergate` exists to give an OpenCode session authenticated root command execution on
 enrolled LAN/Tailscale devices, without SSH setup or inbound ports on the nodes. The MCP
 server is local; each node runs a systemd agent and dials the server over mutual TLS.
 
@@ -31,20 +31,44 @@ small and aligned with remote command access.
 | C7 | ✅ | Commit and push the scope reset |
 | C8 | ✅ | Default-deny per-session grants keyed by OpenCode `_meta` session id; all/subset/default-all |
 | C9 | ✅ | CLI `session`/`access` commands, gated MCP tools, filtered audit, 97 tests |
-| C10 | ✅ | OpenCode plugin: TUI `/remote-mcp` dialog menu + server-side web slash command; 4 Node service tests |
-| C11 | 🔄 | Push session-gating/UI commit; live TUI dialog interaction needs a human terminal |
+| C10 | ✅ | OpenCode plugin: TUI `/tethergate` dialog menu + server-side web slash command; 4 Node service tests |
+| C11 | ✅ | Push session-gating/UI commit; live TUI dialog interaction needs a human terminal |
+| C12 | ✅ | Rename GitHub repo, package, CLI, plugin, agent, paths, env vars, docs to Tethergate |
+| C13 | ✅ | Rename verification: 99 pytest, 4 Node, ruff/compile, Docker 0.3.0, real node-a install/exec/revoke/uninstall |
+| C14 | ✅ | Push v0.3.0 rename commit and confirm GitHub repository metadata |
 
 ## UI notes
 
 - The daemon gate is complete and does not depend on the plugin. A missing menu cannot
   grant access; a caller without a grant is denied.
-- TUI: `/remote-mcp` uses `ctx.ui.router.current()`, `ctx.ui.dialog.select/confirm`,
+- TUI: `/tethergate` uses `ctx.ui.router.current()`, `ctx.ui.dialog.select/confirm`,
   and `ctx.keymap.layer`, mirroring DCP's V2 TUI pattern. No footer pill yet.
-- Web/Desktop: the server plugin registers `/remote-mcp` as a server command, so it
+- Web/Desktop: the server plugin registers `/tethergate` as a server command, so it
   works without browser GUI plugin loading. Browser GUI panels are still experimental
   upstream (OpenCode 2.4.x); do not depend on them.
 - The plugin service is unit-tested with a fake CLI runner; live dialog rendering is not
   exercised by this headless harness.
+
+## Verification — v0.3.0 rename
+
+- Python: `99 passed`; `ruff check tethergate tests` clean; `python -m compileall` clean.
+- Node plugin: syntax checks clean; `node --test` 4/4 passed.
+- Docker: `tethergate:0.3.0` built; image runs as `uid=10001(tether)`; healthcheck and status pass.
+- Compose: `TETHER_BIND=127.0.0.1 docker compose config` validated.
+- Real node `node-a` over an SSH reverse tunnel: one-command installer created
+  `/etc/tethergate-agent` and `/opt/tethergate-agent`, systemd
+  `tethergate-agent.service` is active, agent `0.3.0` connected over mTLS.
+- Remote execution: `uname -a` (Linux node-a 7.0.0-43-generic), `id` (`uid=0(root)`),
+  `systemctl is-active tethergate-agent` (`active`), and `rm -rf /` denied by the
+  protected-path rule.
+- Session gate: MCP `remote_node_exec` succeeded with a granted session
+  `ses_realtest1234` and was refused without `_meta` session id.
+- Audit: hash chain valid with 14 entries; revocation made the node offline and
+  subsequent exec failed with `node realnode is revoked`.
+- Cleanup: agent service disabled/removed, `/opt/tethergate-agent` and
+  `/etc/tethergate-agent` removed; node reported clean. Reverse tunnel/container
+  removed.
+- GitHub repo renamed to `peva3/tethergate` (private) and metadata updated.
 
 ## Core Sprints (completed)
 

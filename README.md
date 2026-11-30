@@ -1,9 +1,9 @@
-# remote-mcp
+# Tethergate
 
 Lightweight, security-first remote command access for OpenCode over a private LAN or
 Tailscale network.
 
-`remote-mcp` is a local MCP server plus a small node agent. The server runs beside
+`tethergate` is a local MCP server plus a small node agent. The server runs beside
 OpenCode (normally in Docker). Each node is enrolled with one curl command, installs
 itself as a systemd service, and keeps an **outbound** mutual-TLS connection to the
 server. There is no SSH daemon to expose and no inbound port on the node.
@@ -12,8 +12,31 @@ The point is simple: an OpenCode session gets authenticated root command executi
 your enrolled devices, subject to a hard safety floor, without managing SSH keys and
 without opening nodes to inbound traffic.
 
-> Status: MVP, end-to-end tested on a real Ubuntu 26.04 node over Tailscale.
+> Status: v0.3.0 MVP, end-to-end tested on a real Ubuntu 26.04 node over Tailscale.
 > See [TODO.md](TODO.md) and [SECURITY.md](SECURITY.md).
+
+## Renamed from remote-mcp
+
+This project was previously `remote-mcp`. GitHub redirects the old repository URL, but
+local installations should migrate names:
+
+| Old | New |
+|-----|-----|
+| Python package / CLI `remote-mcp` | `tethergate` |
+| `REMOTE_MCP_*` environment variables | `TETHER_*` |
+| `remote-mcp-agent` service and paths | `tethergate-agent` |
+| `/opt/remote-mcp-agent`, `/etc/remote-mcp-agent` | `/opt/tethergate-agent`, `/etc/tethergate-agent` |
+| Docker service / container / image `remote-mcp` | `tethergate` |
+| OpenCode plugin `remote-mcp-opencode` | `opencode-tethergate` |
+| Slash command `/remote-mcp` | `/tethergate` |
+
+Existing enrolled agents keep working after a server rename because the CA, wire
+protocol, and ports do not change. To move an existing agent to the new unit/paths,
+revoke it, uninstall the old unit, create a new token, and rerun the installer. The
+server still reads `REMOTE_MCP_MASTER_KEY` as a fallback and can decrypt audit entries
+written under the old key-derivation label. Compose volume names changed to
+`tethergate-data` and `tethergate-run`; copy old `/data` before first start if you need
+to retain state.
 
 ## What you get
 
@@ -35,7 +58,7 @@ without opening nodes to inbound traffic.
 
 ```text
 ┌─────────────────────────────── server host (Docker, host network) ──┐
-│  OpenCode ──stdio──> remote-mcp mcp ──Unix socket──> remote-mcp      │
+│  OpenCode ──stdio──> tethergate mcp ──Unix socket──> tethergate      │
 │                                                        │             │
 │                       HTTPS 8787: installer/enrollment │             │
 │                       mTLS  8788: persistent agents ───┘             │
@@ -60,7 +83,7 @@ peer-UID checked.
 
 ```bash
 cp .env.example .env
-# Set REMOTE_MCP_BIND to the host's Tailscale or LAN IP.
+# Set TETHER_BIND to the host's Tailscale or LAN IP.
 docker compose up -d --build
 docker compose ps
 ```
@@ -71,15 +94,15 @@ DNS names are rejected.
 ### 2. Enroll a node
 
 ```bash
-docker exec remote-mcp remote-mcp node add workstation
+docker exec tethergate tethergate node add workstation
 ```
 
 Run the printed command on the node as root. It downloads the agent over pinned TLS,
-enrolls a P-256 client certificate, installs `/opt/remote-mcp-agent`, enables
-`remote-mcp-agent.service`, and connects back. No further input is needed.
+enrolls a P-256 client certificate, installs `/opt/tethergate-agent`, enables
+`tethergate-agent.service`, and connects back. No further input is needed.
 
 ```bash
-docker exec remote-mcp remote-mcp node list
+docker exec tethergate tethergate node list
 ```
 
 ### 3. Grant the OpenCode session access
@@ -88,18 +111,18 @@ MCP calls from OpenCode include the session id (`ses_...`), and the server refus
 them unless that session has a grant:
 
 ```bash
-docker exec remote-mcp remote-mcp session grant ses_... --all
+docker exec tethergate tethergate session grant ses_... --all
 # or a named subset:
-docker exec remote-mcp remote-mcp session grant ses_... --node workstation --ttl 3600
-docker exec remote-mcp remote-mcp session list
-docker exec remote-mcp remote-mcp access show
+docker exec tethergate tethergate session grant ses_... --node workstation --ttl 3600
+docker exec tethergate tethergate session list
+docker exec tethergate tethergate access show
 ```
 
 The default for a session without a grant is deny. To opt in to allowing every
 session by default, which is intentionally a separate explicit action:
 
 ```bash
-docker exec remote-mcp remote-mcp access default all --yes
+docker exec tethergate tethergate access default all --yes
 ```
 
 See [docs/SESSION-GATING.md](docs/SESSION-GATING.md) for the full model, UI plans, and
@@ -113,9 +136,9 @@ Add this to a project `opencode.json` or `~/.config/opencode/opencode.json`:
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "remote-mcp": {
+    "tethergate": {
       "type": "local",
-      "command": ["docker", "exec", "-i", "remote-mcp", "remote-mcp", "mcp"],
+      "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"],
       "enabled": true
     }
   }
@@ -133,17 +156,17 @@ remote_node_exec(node="workstation", command="uname -a")
 
 ### Optional OpenCode menu
 
-The `opencode-plugin/` directory adds a TUI `/remote-mcp` panel and a server-side
+The `opencode-plugin/` directory adds a TUI `/tethergate` panel and a server-side
 slash command. Add the plugin path beside the MCP server:
 
 ```json
 {
-  "plugins": ["/app/plugins/remote-mcp/opencode-plugin"]
+  "plugins": ["the repository/opencode-plugin"]
 }
 ```
 
-Use `/remote-mcp` in the TUI to grant all nodes, choose a subset, revoke, or opt in to
-the default-all policy. In the web UI the same `/remote-mcp` command works through the
+Use `/tethergate` in the TUI to grant all nodes, choose a subset, revoke, or opt in to
+the default-all policy. In the web UI the same `/tethergate` command works through the
 server plugin; a browser GUI panel is waiting on stable upstream web GUI plugin support.
 See [opencode-plugin/README.md](opencode-plugin/README.md).
 
@@ -202,12 +225,12 @@ root by design. See [docs/COMMAND-POLICY.md](docs/COMMAND-POLICY.md) and
 ## Common operations
 
 ```bash
-docker exec remote-mcp remote-mcp status
-docker exec remote-mcp remote-mcp node list
-docker exec remote-mcp remote-mcp node revoke workstation
-docker exec remote-mcp remote-mcp audit tail --limit 20
-docker exec remote-mcp remote-mcp audit verify
-docker logs -f remote-mcp
+docker exec tethergate tethergate status
+docker exec tethergate tethergate node list
+docker exec tethergate tethergate node revoke workstation
+docker exec tethergate tethergate audit tail --limit 20
+docker exec tethergate tethergate audit verify
+docker logs -f tethergate
 ```
 
 Revocation closes the live agent connection immediately and makes future mTLS
@@ -216,16 +239,16 @@ connections fail. To re-enroll a revoked name, use a new node name.
 ### Uninstall a node
 
 ```bash
-sudo systemctl disable --now remote-mcp-agent
-sudo rm -f /etc/systemd/system/remote-mcp-agent.service
-sudo rm -rf /opt/remote-mcp-agent /etc/remote-mcp-agent
+sudo systemctl disable --now tethergate-agent
+sudo rm -f /etc/systemd/system/tethergate-agent.service
+sudo rm -rf /opt/tethergate-agent /etc/tethergate-agent
 sudo systemctl daemon-reload
 ```
 
 ## Server state
 
-The `remote-mcp-data` volume contains the CA key (encrypted with the master key), the
-state database, and the audit log. Keep the master key safe: if `REMOTE_MCP_MASTER_KEY`
+The `tethergate-data` volume contains the CA key (encrypted with the master key), the
+state database, and the audit log. Keep the master key safe: if `TETHER_MASTER_KEY`
 is unset, it is in `<data>/secrets/master.key` (0600). Losing it means losing the CA
 and re-enrolling every node.
 
@@ -243,7 +266,7 @@ agent code to installed nodes; uninstall/re-enroll a node to update its agent.
 
 ```bash
 python3 -m pytest -q
-python3 -m compileall -q remote_mcp
+python3 -m compileall -q tethergate
 ```
 
 Tests cover private-bind refusal, command-policy bypasses, encrypted state and audit

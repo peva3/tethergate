@@ -1,9 +1,9 @@
-# remote-mcp OpenCode plugin
+# Tethergate OpenCode plugin
 
-Adds the session-access menu to OpenCode and a server-side `/remote-mcp` command.
+Adds the session-access menu to OpenCode and a server-side `/tethergate` command.
 
-The plugin never talks to a node directly. It calls the local `remote-mcp` CLI
-(`docker exec -i remote-mcp remote-mcp …` by default), which uses the daemon's
+The plugin never talks to a node directly. It calls the local `tethergate` CLI
+(`docker exec -i tethergate tethergate …` by default), which uses the daemon's
 Unix control socket. The daemon remains the enforcement point.
 
 ## Install
@@ -15,12 +15,12 @@ Add the plugin directory to `plugins` in the global or project
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    "/app/plugins/remote-mcp/opencode-plugin"
+    "the repository/opencode-plugin"
   ],
   "mcp": {
-    "remote-mcp": {
+    "tethergate": {
       "type": "local",
-      "command": ["docker", "exec", "-i", "remote-mcp", "remote-mcp", "mcp"]
+      "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"]
     }
   }
 }
@@ -32,9 +32,9 @@ If your container has a different name, pass the CLI command as plugin options:
 {
   "plugins": [
     {
-      "package": "/app/plugins/remote-mcp/opencode-plugin",
+      "package": "the repository/opencode-plugin",
       "options": {
-        "command": ["docker", "exec", "-i", "my-remote-mcp", "remote-mcp"]
+        "command": ["docker", "exec", "-i", "my-tethergate", "tethergate"]
       }
     }
   ]
@@ -42,11 +42,11 @@ If your container has a different name, pass the CLI command as plugin options:
 ```
 
 The command can also be a direct CLI, for example
-`["/usr/local/bin/remote-mcp"]` when the daemon and CLI run on the same host.
+`["/usr/local/bin/tethergate"]` when the daemon and CLI run on the same host.
 
 ## TUI
 
-Run `/remote-mcp`:
+Run `/tethergate`:
 
 - **Grant all nodes** — this session may use every currently enrolled node.
 - **Choose nodes…** — toggle a subset; offline nodes are disabled.
@@ -61,16 +61,16 @@ does not need host access to the Docker socket or database.
 
 ## Web and desktop
 
-The server plugin registers a `/remote-mcp` command. It runs on the server, not
+The server plugin registers a `/tethergate` command. It runs on the server, not
 through the model, so it works wherever server commands are exposed:
 
 ```text
-/remote-mcp
-/remote-mcp grant all
-/remote-mcp grant node-a,workstation
-/remote-mcp revoke
-/remote-mcp default deny
-/remote-mcp default all --yes
+/tethergate
+/tethergate grant all
+/tethergate grant node-a,workstation
+/tethergate revoke
+/tethergate default deny
+/tethergate default all --yes
 ```
 
 The server-side command is the compatibility path. Third-party GUI panels in

@@ -2,8 +2,8 @@ import time
 
 import pytest
 
-from remote_mcp.crypto import load_master_key
-from remote_mcp.store import Store, StoreError
+from tethergate.crypto import load_master_key
+from tethergate.store import Store, StoreError
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def test_token_is_single_use_and_stored_hashed(store):
 def test_token_expiry(store, monkeypatch):
     info = store.add_enrollment_token("node-two", 60)
     real_time = time.time
-    monkeypatch.setattr("remote_mcp.store.time.time", lambda: real_time() + 120)
+    monkeypatch.setattr("tethergate.store.time.time", lambda: real_time() + 120)
     assert store.peek_enrollment_token(info["token"]) is None
     with pytest.raises(StoreError):
         store.consume_enrollment_token(
@@ -109,6 +109,31 @@ def test_duplicate_node_name_is_rejected(store):
         store.add_enrollment_token("same-name", 900)
 
 
+def test_revoked_node_name_can_re_enroll(store):
+    first = store.add_enrollment_token("re-enroll", 900)
+    old = store.consume_enrollment_token(
+        first["token"],
+        "88888888-8888-4888-8888-888888888888",
+        "host",
+        "1" * 64,
+        "serial",
+        "0.1.0",
+    )
+    store.revoke_node(old["id"])
+    second = store.add_enrollment_token("re-enroll", 900)
+    new = store.consume_enrollment_token(
+        second["token"],
+        "99999999-9999-4999-8999-999999999999",
+        "host2",
+        "2" * 64,
+        "serial2",
+        "0.3.0",
+    )
+    assert new["name"] == "re-enroll"
+    assert store.authenticate_node("2" * 64)["id"] == new["id"]
+    assert store.authenticate_node("1" * 64) is None
+
+
 def _node(store, name, node_id):
     info = store.add_enrollment_token(name, 900)
     return store.consume_enrollment_token(
@@ -158,7 +183,7 @@ def test_session_grant_expiry_and_invalid_inputs(store):
     store.grant_session("ses_test-expiry", all_nodes=True, ttl_seconds=60)
     monkeypatch = pytest.MonkeyPatch()
     try:
-        monkeypatch.setattr("remote_mcp.store.time.time", lambda: real_time() + 120)
+        monkeypatch.setattr("tethergate.store.time.time", lambda: real_time() + 120)
         assert store.get_session_grant("ses_test-expiry") is None
     finally:
         monkeypatch.undo()

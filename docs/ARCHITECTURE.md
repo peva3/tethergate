@@ -4,10 +4,10 @@
 
 | Component | Runs where | Responsibility |
 |-----------|------------|----------------|
-| `remote-mcp serve` | Server host, Docker | HTTPS bootstrap/enrollment, mTLS agent channel, local control socket, state, audit |
-| `remote-mcp mcp` | Same container, launched by OpenCode via `docker exec` | MCP stdio ↔ Unix-socket bridge |
-| `remote-mcp` CLI | Same container / operator | Local-only enrollment, revoke, status, audit, policy check |
-| `remote-mcp.agent` | Each node, root under systemd | Outbound mTLS client, local hard-floor policy, command execution |
+| `tethergate serve` | Server host, Docker | HTTPS bootstrap/enrollment, mTLS agent channel, local control socket, state, audit |
+| `tethergate mcp` | Same container, launched by OpenCode via `docker exec` | MCP stdio ↔ Unix-socket bridge |
+| `tethergate` CLI | Same container / operator | Local-only enrollment, revoke, status, audit, policy check |
+| `tethergate.agent` | Each node, root under systemd | Outbound mTLS client, local hard-floor policy, command execution |
 
 The server is the only component with a network listener. Nodes never listen.
 
@@ -17,7 +17,7 @@ The server is the only component with a network listener. Nodes never listen.
 |----------|---------|----------|----------------|
 | HTTPS | `8787` | TLS 1.2+ | Token in URL for install/enroll; health is public |
 | Agent | `8788` | Mutual TLS | Client cert signed by local CA + active node row |
-| Unix socket | `/run/remote-mcp/control.sock` | JSON lines | Filesystem mode 0600 + `SO_PEERCRED` UID check |
+| Unix socket | `/run/tethergate/control.sock` | JSON lines | Filesystem mode 0600 + `SO_PEERCRED` UID check |
 
 Both TCP listeners bind the **same explicitly configured private IP**. The config
 layer rejects `0.0.0.0`, `::`, public addresses, hostnames used as bind addresses, and
@@ -26,7 +26,7 @@ the host's Tailscale/LAN interface.
 
 ## Enrollment sequence
 
-1. Operator runs `remote-mcp node add NAME`. The server creates a 32-byte token,
+1. Operator runs `tethergate node add NAME`. The server creates a 32-byte token,
    stores only SHA-256(token), sets a TTL (default 15 minutes), invalidates older
    unused tokens for that name, and prints a one-liner containing the token.
 2. The node runs the one-liner as root. `curl` connects with `-k` **plus**
@@ -34,7 +34,7 @@ the host's Tailscale/LAN interface.
    though the node does not yet trust the private CA.
 3. The installer downloads `agent.tar.gz` and `ca.crt` over that pinned channel and
    verifies SHA-256 hashes embedded in the install script.
-4. The installer creates `/etc/remote-mcp-agent` (0700), writes the CA, generates an
+4. The installer creates `/etc/tethergate-agent` (0700), writes the CA, generates an
    EC P-256 key and CSR with `openssl`, and POSTs the CSR to `/enroll/<token>`.
 5. The server validates the CSR signature/key type, signs a client certificate with
    `clientAuth` EKU, stores the cert fingerprint, and atomically consumes the token.
@@ -87,7 +87,7 @@ when its connection closes; the server does not rely on a heartbeat for correctn
 `/data` layout:
 
 ```text
-secrets/master.key       32-byte master key (0600) unless REMOTE_MCP_MASTER_KEY is set
+secrets/master.key       32-byte master key (0600) unless TETHER_MASTER_KEY is set
 ca/ca.key                CA private key, encrypted with the master key (0600)
 ca/ca.crt                CA certificate (public, 0644)
 tls/server.key           server key, encrypted with the master key (0600)
@@ -98,12 +98,12 @@ control.sock             Unix control socket (0600)
 
 - Enrollment tokens: SHA-256 only; no plaintext token at rest.
 - Audit payloads: Fernet (AES-CBC + HMAC) with a key derived from the master key using
-  HKDF-SHA256 and the info string `remote-mcp/audit/v1`.
+  HKDF-SHA256 and the info string `tethergate/audit/v1`.
 - Audit chain: each row hashes `prev_hash`, timestamp, actor, node, action, outcome,
   and encrypted payload. `audit verify` recomputes the chain.
 - Node metadata (names, fingerprints, hostnames, timestamps) is not secret and is
   stored in plaintext in SQLite.
-- The master key can be supplied via `REMOTE_MCP_MASTER_KEY` (base64url, 32 bytes) so
+- The master key can be supplied via `TETHER_MASTER_KEY` (base64url, 32 bytes) so
   it is not stored in the data volume. This is recommended if the volume is backed up
   to less-trusted storage.
 

@@ -16,8 +16,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from remote_mcp.server import RemoteMCPServer, ServerConfig
-from remote_mcp.store import StoreError
+from tethergate.server import TethergateServer, ServerConfig
+from tethergate.store import StoreError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -57,7 +57,7 @@ def _post_json(url: str, body: dict, ca: Path) -> dict:
 
 @pytest.fixture
 def running_server(tmp_path, monkeypatch):
-    monkeypatch.delenv("REMOTE_MCP_MASTER_KEY", raising=False)
+    monkeypatch.delenv("TETHER_MASTER_KEY", raising=False)
     config = ServerConfig(
         data_dir=tmp_path / "data",
         bind="127.0.0.1",
@@ -67,13 +67,13 @@ def running_server(tmp_path, monkeypatch):
         public_host="127.0.0.1",
         sans=("127.0.0.1", "localhost"),
     )
-    server = RemoteMCPServer(config)
+    server = TethergateServer(config)
     server.start()
     yield server
     server.stop()
 
 
-def _enroll(server: RemoteMCPServer, tmp_path: Path, name="node-e2e"):
+def _enroll(server: TethergateServer, tmp_path: Path, name="node-e2e"):
     info = server.add_node(name, 900)
     token = info["token"]
     csr_pem, key_path = _csr_and_key(tmp_path)
@@ -117,7 +117,7 @@ def _start_agent(config_path: Path):
     env["PYTHONPATH"] = str(REPO_ROOT)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return subprocess.Popen(
-        [sys.executable, "-m", "remote_mcp.agent", "--config", str(config_path)],
+        [sys.executable, "-m", "tethergate.agent", "--config", str(config_path)],
         cwd=str(REPO_ROOT),
         env=env,
         stdin=subprocess.DEVNULL,
@@ -127,7 +127,7 @@ def _start_agent(config_path: Path):
     )
 
 
-def _wait_online(server: RemoteMCPServer, timeout=15):
+def _wait_online(server: TethergateServer, timeout=15):
     deadline = time.time() + timeout
     while time.time() < deadline:
         nodes = server.list_nodes()
@@ -137,12 +137,12 @@ def _wait_online(server: RemoteMCPServer, timeout=15):
     raise AssertionError("agent did not come online")
 
 
-def _cli(server: RemoteMCPServer, *args: str) -> subprocess.CompletedProcess:
+def _cli(server: TethergateServer, *args: str) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    env["REMOTE_MCP_SOCKET"] = str(server.config.socket_path)
+    env["TETHER_SOCKET"] = str(server.config.socket_path)
     env["PYTHONPATH"] = str(REPO_ROOT)
     return subprocess.run(
-        [sys.executable, "-m", "remote_mcp", *args],
+        [sys.executable, "-m", "tethergate", *args],
         cwd=str(REPO_ROOT),
         env=env,
         capture_output=True,
@@ -214,7 +214,7 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
 
         # MCP stdio bridge against the same daemon.
         env = os.environ.copy()
-        env["REMOTE_MCP_SOCKET"] = str(server.config.socket_path)
+        env["TETHER_SOCKET"] = str(server.config.socket_path)
         env["PYTHONPATH"] = str(REPO_ROOT)
         requests = "\n".join(
             json.dumps(message)
@@ -255,7 +255,7 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
             )
         )
         bridge = subprocess.run(
-            [sys.executable, "-m", "remote_mcp.mcp"],
+            [sys.executable, "-m", "tethergate.mcp"],
             input=requests + "\n",
             capture_output=True,
             text=True,
@@ -263,7 +263,7 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
             timeout=30,
         )
         responses = [json.loads(line) for line in bridge.stdout.splitlines() if line]
-        assert responses[0]["result"]["serverInfo"]["name"] == "remote-mcp"
+        assert responses[0]["result"]["serverInfo"]["name"] == "tethergate"
         assert len(responses[1]["result"]["tools"]) == 4
         assert "via-mcp" in responses[2]["result"]["content"][0]["text"]
         assert responses[3]["result"]["isError"] is True

@@ -3,8 +3,8 @@ import shutil
 
 import pytest
 
-import remote_mcp.policy as policy_module
-from remote_mcp.policy import evaluate
+import tethergate.policy as policy_module
+from tethergate.policy import evaluate
 
 
 def allowed(command, **kwargs):
@@ -26,15 +26,15 @@ def denied(command, **kwargs):
         "id",
         "cat /etc/os-release",
         "df -h",
-        "systemctl is-active remote-mcp-agent",
+        "systemctl is-active tethergate-agent",
         "systemctl restart nginx",
-        "rm -rf /tmp/remote-mcp-test",
-        "dd if=/dev/zero of=/tmp/remote-mcp-test bs=1 count=1",
+        "rm -rf /tmp/tethergate-test",
+        "dd if=/dev/zero of=/tmp/tethergate-test bs=1 count=1",
         "find / -name os-release",
         "apt install curl",
-        "curl -o /tmp/remote-mcp-download https://example.com",
-        "cp /bin/rm /tmp/remote-mcp-copy",
-        "tar -czf /tmp/remote-mcp-test.tar.gz /etc",
+        "curl -o /tmp/tethergate-download https://example.com",
+        "cp /bin/rm /tmp/tethergate-copy",
+        "tar -czf /tmp/tethergate-test.tar.gz /etc",
         "kill -9 1234",
     ],
 )
@@ -71,7 +71,7 @@ def test_common_admin_commands_allowed(command):
         "ssh root@example.com",
         "curl -o /etc/passwd https://example.com",
         "wget -O /etc/passwd https://example.com",
-        "systemctl stop remote-mcp-agent",
+        "systemctl stop tethergate-agent",
         "systemctl disable ssh",
         "systemctl mask sshd",
         "systemctl poweroff",
@@ -98,7 +98,7 @@ def test_destructive_and_bypass_commands_denied(command):
 
 
 def test_safe_temp_delete_allowed():
-    allowed("rm -rf /var/tmp/remote-mcp-safe", resolve_paths=False, enforce_exec=False)
+    allowed("rm -rf /var/tmp/tethergate-safe", resolve_paths=False, enforce_exec=False)
 
 
 def test_glob_into_protected_tree_denied():

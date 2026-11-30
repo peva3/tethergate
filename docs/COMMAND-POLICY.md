@@ -6,7 +6,7 @@ The policy is enforced twice:
 2. **Node agent** — authoritative check with symlink/glob resolution and trusted
    executable verification.
 
-If the two disagree, the node wins. The policy code is `remote_mcp/policy.py` and is
+If the two disagree, the node wins. The policy code is `tethergate/policy.py` and is
 shipped to the node as part of the agent bundle.
 
 ## Execution model
@@ -31,13 +31,13 @@ These trees are read-only to file-mutating commands (`rm`, `mv`, `cp` destinatio
 
 ```text
 /bin  /boot  /dev  /etc  /home  /lib  /lib32  /lib64  /media  /mnt
-/opt/remote-mcp-agent  /proc  /root  /sbin  /srv  /sys  /usr
+/opt/tethergate-agent  /proc  /root  /sbin  /srv  /sys  /usr
 /var/lib  /var/log
 ```
 
 A target that is an ancestor of a protected tree is also protected. For example
 `/var` is protected because `/var/lib` is, and `/opt` is protected because
-`/opt/remote-mcp-agent` is. `rm -rf /` is denied. `rm -rf /tmp/work` and
+`/opt/tethergate-agent` is. `rm -rf /` is denied. `rm -rf /tmp/work` and
 `rm -rf /var/tmp/work` are allowed.
 
 Paths are normalized. On the node, symlinks and globs are resolved before the check,
@@ -92,7 +92,7 @@ The hard floor rejects entire classes:
 
 - `poweroff`, `reboot`, `halt`, `kexec`, `suspend`, `hibernate`, `isolate`,
   `rescue`, `emergency`, `set-default`, `edit`, `set-property`, `link`, `mask`.
-- `stop`, `disable`, or `restart` of `remote-mcp-agent`, `ssh`/`sshd`, `tailscaled`,
+- `stop`, `disable`, or `restart` of `tethergate-agent`, `ssh`/`sshd`, `tailscaled`,
   `systemd-networkd`, `systemd-resolved`, `NetworkManager`, `networking`, or
   `systemd-journald`.
 
@@ -128,7 +128,7 @@ Allowed:
 uname -a
 id
 cat /etc/os-release
-systemctl is-active remote-mcp-agent
+systemctl is-active tethergate-agent
 df -h /
 systemctl restart nginx
 rm -rf /tmp/work
@@ -161,7 +161,7 @@ find / -exec rm -rf {} +
 docker run -v /:/host alpine rm -rf /host
 ssh root@example.com
 curl -o /etc/passwd https://example.com
-systemctl stop remote-mcp-agent
+systemctl stop tethergate-agent
 systemctl disable ssh
 apt purge systemd
 dpkg -P openssh-server

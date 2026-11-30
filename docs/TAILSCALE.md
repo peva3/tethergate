@@ -1,6 +1,6 @@
 # Tailscale / private-network setup
 
-`remote-mcp` is designed for a tailnet or a trusted LAN. It refuses public binds, but
+`tethergate` is designed for a tailnet or a trusted LAN. It refuses public binds, but
 network ACLs are still part of the security boundary.
 
 ## Server address
@@ -15,20 +15,20 @@ tailscale ip -4
 Set it in `.env`:
 
 ```dotenv
-REMOTE_MCP_BIND=100.64.0.10
-REMOTE_MCP_PUBLIC_HOST=100.64.0.10
+TETHER_BIND=100.64.0.10
+TETHER_PUBLIC_HOST=100.64.0.10
 ```
 
-If you use MagicDNS, set `REMOTE_MCP_PUBLIC_HOST` to the server's MagicDNS name and add
+If you use MagicDNS, set `TETHER_PUBLIC_HOST` to the server's MagicDNS name and add
 it to SANs:
 
 ```dotenv
-REMOTE_MCP_BIND=100.64.0.10
-REMOTE_MCP_PUBLIC_HOST=opencode-server.tailnet-name.ts.net
-REMOTE_MCP_SANS=opencode-server.tailnet-name.ts.net
+TETHER_BIND=100.64.0.10
+TETHER_PUBLIC_HOST=opencode-server.tailnet-name.ts.net
+TETHER_SANS=opencode-server.tailnet-name.ts.net
 ```
 
-`REMOTE_MCP_PUBLIC_HOST` is validated: every address it resolves to must be private.
+`TETHER_PUBLIC_HOST` is validated: every address it resolves to must be private.
 The certificate includes the bind IP and the public host, so both IP and MagicDNS
 installs work.
 
@@ -36,7 +36,7 @@ Restart after changing SANs:
 
 ```bash
 docker compose up -d --build
-docker exec remote-mcp remote-mcp status
+docker exec tethergate tethergate status
 ```
 
 Existing nodes trust the CA, so leaf certificate reissue does not require re-enrollment.
@@ -68,7 +68,7 @@ ports from nodes to the server:
 ```
 
 This lets nodes fetch the installer and connect the agent. It does not let nodes reach
-each other. Add separate rules for SSH/admin access if you need them; `remote-mcp`
+each other. Add separate rules for SSH/admin access if you need them; `tethergate`
 does not require any.
 
 If OpenCode runs on a different tailnet device from the server, allow that device to
@@ -84,12 +84,12 @@ Check:
 tailscale funnel status
 ```
 
-The expected output is that Funnel is not enabled. `remote-mcp` will not bind a public
+The expected output is that Funnel is not enabled. `tethergate` will not bind a public
 address, but Funnel could still proxy to a private bind; do not configure it.
 
 ## LAN instead of Tailscale
 
-Set `REMOTE_MCP_BIND` to the host's RFC1918 address (for example `192.168.1.10`) and
+Set `TETHER_BIND` to the host's RFC1918 address (for example `192.168.1.10`) and
 allow TCP 8787/8788 only from the node subnet in the host firewall. Do not expose
 these ports on a router or public interface.
 
@@ -99,7 +99,7 @@ Compose uses `network_mode: host` because the server must bind the host's privat
 address. Port mappings are not used. Verify:
 
 ```bash
-docker exec remote-mcp remote-mcp status
+docker exec tethergate tethergate status
 ss -ltn | grep -E '8787|8788'
 ```
 
@@ -110,7 +110,7 @@ Both listeners should show the private IP, never `0.0.0.0` or `::`.
 | Symptom | Check |
 |---------|-------|
 | Node cannot reach server | `tailscale ping <server>`, `curl -k https://<server>:8787/healthz` from the node |
-| TLS SAN mismatch | `REMOTE_MCP_PUBLIC_HOST` must be the address used in the URL; restart to reissue the leaf |
-| Server refuses to start | `REMOTE_MCP_BIND` is public/wildcard; choose the Tailscale `100.x` or LAN IP |
-| Agent connects then drops | `docker logs remote-mcp`, `journalctl -u remote-mcp-agent -n 50` on the node |
+| TLS SAN mismatch | `TETHER_PUBLIC_HOST` must be the address used in the URL; restart to reissue the leaf |
+| Server refuses to start | `TETHER_BIND` is public/wildcard; choose the Tailscale `100.x` or LAN IP |
+| Agent connects then drops | `docker logs tethergate`, `journalctl -u tethergate-agent -n 50` on the node |
 | ACL blocks traffic | Tailscale admin → Access controls; nodes need 8787 and 8788 to the server tag |

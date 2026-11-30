@@ -72,7 +72,7 @@ def _write_private(path: Path, data: bytes, mode: int = 0o600) -> None:
 def load_master_key(data_dir: Path, env_value: str | None = None) -> bytes:
     """Return a 32-byte master key.
 
-    ``REMOTE_MCP_MASTER_KEY`` (base64url, 32 bytes) takes precedence and is not
+    ``TETHER_MASTER_KEY`` (base64url, 32 bytes) takes precedence and is not
     written to disk. Otherwise a key is created under ``<data>/secrets`` with
     mode 0600. Keep a backup: without it the CA key and audit log are unreadable.
     """
@@ -80,9 +80,9 @@ def load_master_key(data_dir: Path, env_value: str | None = None) -> bytes:
         try:
             raw = b64d(env_value.strip())
         except Exception as exc:  # noqa: BLE001 - normalized to a config error
-            raise CryptoError("REMOTE_MCP_MASTER_KEY is not valid base64url") from exc
+            raise CryptoError("TETHER_MASTER_KEY is not valid base64url") from exc
         if len(raw) != 32:
-            raise CryptoError("REMOTE_MCP_MASTER_KEY must decode to exactly 32 bytes")
+            raise CryptoError("TETHER_MASTER_KEY must decode to exactly 32 bytes")
         return raw
 
     secrets_dir = data_dir / "secrets"
@@ -159,15 +159,15 @@ def load_or_create_ca(
             )
         except (ValueError, TypeError) as exc:
             raise CryptoError(
-                "CA key cannot be decrypted; wrong REMOTE_MCP_MASTER_KEY?"
+                "CA key cannot be decrypted; wrong TETHER_MASTER_KEY?"
             ) from exc
         return cert, key
 
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name(
         [
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "remote-mcp"),
-            x509.NameAttribute(NameOID.COMMON_NAME, "remote-mcp local CA"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "tethergate"),
+            x509.NameAttribute(NameOID.COMMON_NAME, "tethergate local CA"),
         ]
     )
     now = _utcnow()
@@ -310,7 +310,7 @@ def ensure_server_cert(
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name(
         [
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "remote-mcp"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "tethergate"),
             x509.NameAttribute(NameOID.COMMON_NAME, common_name),
         ]
     )
@@ -410,7 +410,7 @@ def sign_client_csr(
     now = _utcnow()
     subject = x509.Name(
         [
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "remote-mcp node"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "tethergate node"),
             x509.NameAttribute(NameOID.COMMON_NAME, node_id),
         ]
     )
@@ -443,7 +443,7 @@ def sign_client_csr(
         .add_extension(
             x509.SubjectAlternativeName(
                 [
-                    x509.DNSName(f"{node_id}.node.remote-mcp"),
+                    x509.DNSName(f"{node_id}.node.tethergate"),
                     x509.DNSName(node_name),
                 ]
             ),

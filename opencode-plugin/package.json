@@ -1,9 +1,9 @@
 {
-  "name": "remote-mcp-opencode",
-  "version": "0.1.0",
+  "name": "opencode-tethergate",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "OpenCode TUI menu and server command for remote-mcp session access",
+  "description": "OpenCode TUI menu and server command for tethergate session access",
   "exports": {
     ".": "./index.js",
     "./tui": "./tui.js",

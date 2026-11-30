@@ -1,8 +1,8 @@
 services:
-  remote-mcp:
+  tethergate:
     build: .
-    image: remote-mcp:0.2.0
-    container_name: remote-mcp
+    image: tethergate:0.3.0
+    container_name: tethergate
     restart: unless-stopped
     # Host networking is required so the server can bind the host's Tailscale
     # or LAN address. It refuses wildcard/public binds at startup.
@@ -11,27 +11,27 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
     volumes:
-      - remote-mcp-data:/data
-      - remote-mcp-run:/run/remote-mcp
+      - tethergate-data:/data
+      - tethergate-run:/run/tethergate
     environment:
-      REMOTE_MCP_BIND: ${REMOTE_MCP_BIND:?set REMOTE_MCP_BIND to a LAN/Tailscale IP}
-      REMOTE_MCP_PUBLIC_HOST: ${REMOTE_MCP_PUBLIC_HOST:-}
-      REMOTE_MCP_PORT: ${REMOTE_MCP_PORT:-8787}
-      REMOTE_MCP_CONTROL_PORT: ${REMOTE_MCP_CONTROL_PORT:-8788}
-      REMOTE_MCP_SANS: ${REMOTE_MCP_SANS:-}
-      REMOTE_MCP_MASTER_KEY: ${REMOTE_MCP_MASTER_KEY:-}
+      TETHER_BIND: ${TETHER_BIND:?set TETHER_BIND to a LAN/Tailscale IP}
+      TETHER_PUBLIC_HOST: ${TETHER_PUBLIC_HOST:-}
+      TETHER_PORT: ${TETHER_PORT:-8787}
+      TETHER_CONTROL_PORT: ${TETHER_CONTROL_PORT:-8788}
+      TETHER_SANS: ${TETHER_SANS:-}
+      TETHER_MASTER_KEY: ${TETHER_MASTER_KEY:-}
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 20s
     healthcheck:
-      test: ["CMD", "remote-mcp", "healthcheck"]
+      test: ["CMD", "tethergate", "healthcheck"]
       interval: 30s
       timeout: 5s
       start_period: 10s
       retries: 3
 
 volumes:
-  remote-mcp-data:
-  remote-mcp-run:
+  tethergate-data:
+  tethergate-run:
