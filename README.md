@@ -179,10 +179,12 @@ Add this to a project `opencode.json` or `~/.config/opencode/opencode.json`:
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "tethergate": {
-      "type": "local",
-      "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"],
-      "enabled": true
+    "servers": {
+      "tethergate": {
+        "type": "local",
+        "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"],
+        "enabled": true
+      }
     }
   }
 }

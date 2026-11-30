@@ -12,10 +12,12 @@ Add this to a project `opencode.json` or to `~/.config/opencode/opencode.json`:
   "$schema": "https://opencode.ai/config.json",
   "plugins": ["the repository/opencode-plugin"],
   "mcp": {
-    "tethergate": {
-      "type": "local",
-      "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"],
-      "enabled": true
+    "servers": {
+      "tethergate": {
+        "type": "local",
+        "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"],
+        "enabled": true
+      }
     }
   }
 }
