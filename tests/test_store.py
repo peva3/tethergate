@@ -66,9 +66,12 @@ def test_node_auth_and_revoke(store):
         "0.1.0",
     )
     assert store.authenticate_node("a" * 64)["id"] == node["id"]
+    store.grant_session("ses_revoke-test", node_ids=[node["id"]])
+    assert store.session_can_access("ses_revoke-test", node["id"]) is True
     store.revoke_node(node["id"])
     assert store.authenticate_node("a" * 64) is None
     assert store.get_node(node["id"])["status"] == "revoked"
+    assert store.session_can_access("ses_revoke-test", node["id"]) is False
 
 
 def test_fleet_token_allows_multiple_nodes_until_limit(store):
@@ -182,7 +185,7 @@ def test_duplicate_node_name_is_rejected(store):
         store.add_enrollment_token("same-name", 900)
 
 
-def test_revoked_node_name_can_re_enroll(store):
+def test_revoked_node_name_cannot_be_reused(store):
     first = store.add_enrollment_token("re-enroll", 900)
     old = store.consume_enrollment_token(
         first["token"],
@@ -193,18 +196,20 @@ def test_revoked_node_name_can_re_enroll(store):
         "0.1.0",
     )
     store.revoke_node(old["id"])
-    second = store.add_enrollment_token("re-enroll", 900)
-    new = store.consume_enrollment_token(
-        second["token"],
-        "99999999-9999-4999-8999-999999999999",
-        "host2",
-        "2" * 64,
-        "serial2",
-        "0.3.0",
-    )
-    assert new["name"] == "re-enroll"
-    assert store.authenticate_node("2" * 64)["id"] == new["id"]
+    with pytest.raises(StoreError, match="already exists"):
+        store.add_enrollment_token("re-enroll", 900)
+    second = store.add_enrollment_token("different-name", 900)
+    with pytest.raises(StoreError, match="already exists"):
+        store.consume_enrollment_token(
+            second["token"],
+            old["id"],
+            "host2",
+            "2" * 64,
+            "serial2",
+            "0.3.0",
+        )
     assert store.authenticate_node("1" * 64) is None
+    assert store.get_node(old["id"])["status"] == "revoked"
 
 
 def _node(store, name, node_id):

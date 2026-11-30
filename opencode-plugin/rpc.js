@@ -136,6 +136,53 @@ export const Tethergate = Rpc.define({
         additionalProperties: false,
       },
     },
+    fleetList: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          tokens: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                id: { type: "string" },
+                label: { type: "string" },
+                uses: { type: "integer" },
+                maxUses: { type: "integer" },
+                valid: { type: "boolean" },
+                expiresAt: { type: ["integer", "null"] },
+              },
+              required: ["id", "label", "uses", "maxUses", "valid", "expiresAt"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["tokens"],
+        additionalProperties: false,
+      },
+    },
+    fleetRevoke: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          id: { type: "string", pattern: "^flt_[A-Za-z0-9_-]{4,64}$" },
+        },
+        required: ["sessionID", "id"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    },
     fleetAdd: {
       input: {
         type: "object",

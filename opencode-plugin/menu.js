@@ -32,6 +32,12 @@ export function buildMenuOptions(data) {
       category: "Nodes",
     },
     {
+      title: "Manage fleet installers…",
+      value: "fleet-manage",
+      description: "Review or revoke reusable installers",
+      category: "Nodes",
+    },
+    {
       title: "Revoke a node…",
       value: "node-revoke",
       description: "Disable a node certificate immediately",

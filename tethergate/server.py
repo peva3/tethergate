@@ -117,8 +117,13 @@ class ServerConfig:
             sans.extend(["localhost", "127.0.0.1", "::1"])
         for extra in os.environ.get("TETHER_SANS", "").split(","):
             extra = extra.strip()
-            if extra:
-                sans.append(extra)
+            if not extra:
+                continue
+            try:
+                validate_public_host(extra)
+            except AddressPolicyError as exc:
+                raise ServerError(f"TETHER_SANS entry {extra!r} is not private: {exc}") from exc
+            sans.append(extra)
         deduped = tuple(dict.fromkeys(sans))
         return cls(
             data_dir=data_dir,
@@ -168,14 +173,43 @@ class NodeConnection:
             pass
 
 
+
+
+def _as_bool(value: Any, field: str) -> bool:
+    """Accept only real JSON booleans, never truthy strings/numbers."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    raise ValueError(f"{field} must be a boolean")
+
+
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address, handler, app: "TethergateServer") -> None:
+    def __init__(self, address, handler, app: "TethergateServer", context) -> None:
         self.app = app
+        self.tls_context = context
         super().__init__(address, handler)
+
+    def finish_request(self, request, client_address) -> None:
+        wrapped = None
+        try:
+            request.settimeout(10)
+            wrapped = self.tls_context.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False
+            )
+            wrapped.do_handshake()
+            wrapped.settimeout(30)
+            super().finish_request(wrapped, client_address)
+        except (ssl.SSLError, OSError, TimeoutError) as exc:
+            LOG.debug("HTTPS handshake failed from %s: %s", client_address[0], exc)
+            try:
+                (wrapped or request).close()
+            except OSError:
+                pass
 
     def handle_error(self, request, client_address) -> None:
         LOG.warning("HTTPS connection error from %s", client_address[0])
@@ -186,9 +220,27 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     request_queue_size = 64
 
-    def __init__(self, address, handler, app: "TethergateServer") -> None:
+    def __init__(self, address, handler, app: "TethergateServer", context) -> None:
         self.app = app
+        self.tls_context = context
         super().__init__(address, handler)
+
+    def finish_request(self, request, client_address) -> None:
+        wrapped = None
+        try:
+            request.settimeout(10)
+            wrapped = self.tls_context.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False
+            )
+            wrapped.do_handshake()
+            wrapped.settimeout(30)
+            super().finish_request(wrapped, client_address)
+        except (ssl.SSLError, OSError, TimeoutError) as exc:
+            LOG.debug("agent handshake failed from %s: %s", client_address[0], exc)
+            try:
+                (wrapped or request).close()
+            except OSError:
+                pass
 
     def handle_error(self, request, client_address) -> None:
         LOG.warning("agent connection error from %s", client_address[0])
@@ -207,9 +259,14 @@ class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
 
 
 def _redact_path(path: str) -> str:
+    if "://" in path:
+        path = urlsplit(path).path
+    path = re.sub(r"/+", "/", path)
     parts = path.split("/")
     if len(parts) >= 3 and parts[1] in {"install", "download", "enroll"}:
         return f"/{parts[1]}/<redacted>"
+    if len(parts) >= 4 and parts[1] == "fleet":
+        return f"/fleet/{parts[2]}/<redacted>"
     return path
 
 
@@ -505,6 +562,11 @@ class TethergateServer:
         master_env = os.environ.get("TETHER_MASTER_KEY") or os.environ.get(
             "REMOTE_MCP_MASTER_KEY"  # compatibility with pre-rename deployments
         )
+        if not master_env and os.environ.get("TETHER_ALLOW_LOCAL_KEY") != "1":
+            raise CryptoError(
+                "TETHER_MASTER_KEY is required; set TETHER_ALLOW_LOCAL_KEY=1 only "
+                "for a single-host development install"
+            )
         self.master_key = load_master_key(self.data_dir, master_env)
         self.ca_cert, self.ca_key = load_or_create_ca(self.data_dir, self.master_key)
         self.ca_path = self.data_dir / "ca" / "ca.crt"
@@ -528,6 +590,7 @@ class TethergateServer:
             require_client_cert=True,
         )
         self.store = Store(self.data_dir / "state.db", self.master_key)
+        self.store.purge_expired_tokens()
         self.bundle = build_agent_bundle()
         self.bundle_sha = bundle_sha256(self.bundle)
         self.ca_bytes = self.ca_path.read_bytes()
@@ -583,20 +646,23 @@ class TethergateServer:
     def start(self) -> None:
         if self._started.is_set():
             return
+        if ":" in self.config.bind:
+            _ThreadingHTTPServer.address_family = socket.AF_INET6
+            _ThreadingTCPServer.address_family = socket.AF_INET6
         try:
             self.http_server = _ThreadingHTTPServer(
-                (self.config.bind, self.config.http_port), _HttpHandler, self
-            )
-            self.http_server.socket = self.http_context.wrap_socket(
-                self.http_server.socket, server_side=True
+                (self.config.bind, self.config.http_port),
+                _HttpHandler,
+                self,
+                self.http_context,
             )
             self.http_port = int(self.http_server.server_address[1])
 
             self.control_server = _ThreadingTCPServer(
-                (self.config.bind, self.config.control_port), _AgentHandler, self
-            )
-            self.control_server.socket = self.control_context.wrap_socket(
-                self.control_server.socket, server_side=True
+                (self.config.bind, self.config.control_port),
+                _AgentHandler,
+                self,
+                self.control_context,
             )
             self.control_port = int(self.control_server.server_address[1])
 
@@ -749,9 +815,9 @@ class TethergateServer:
                 payload=payload,
             )
             return True
-        except Exception:
+        except Exception as exc:
             LOG.exception("failed to append audit entry")
-            return False
+            raise StoreError("audit log unavailable; refusing the action") from exc
 
     def health(self) -> dict[str, Any]:
         return {
@@ -871,7 +937,13 @@ class TethergateServer:
             outcome="revoked",
             payload={"fleet_id": fleet_id},
         )
-        return info
+        return {
+            "id": info["id"],
+            "label": info.get("label"),
+            "revoked_at": info.get("revoked_at"),
+            "uses": info.get("uses"),
+            "max_uses": info.get("max_uses"),
+        }
 
     def install_command(self, token: str) -> str:
         url = (
@@ -991,16 +1063,16 @@ class TethergateServer:
             },
         )
         return {
-            "allowed": True,
+            "allowed": False,
             "node": node["name"],
             "exit_code": None,
             "stdout": "",
             "stderr": "",
             "duration_ms": 0,
-            "timed_out": True,
+            "timed_out": False,
             "truncated": False,
             "tripwire": True,
-            "error": "node stopped responding; command status unknown",
+            "error": "command blocked by the node safety tripwire; node quarantined",
         }
 
     def execute_node(
@@ -1207,6 +1279,20 @@ class TethergateServer:
             pending = self._pending.pop(request_id, None)
         if pending is None or pending["node_id"] != node_id:
             LOG.debug("ignoring result for unknown request %s", request_id)
+            self.audit(
+                actor="node",
+                node_id=node_id,
+                action="exec_late",
+                outcome="late_result",
+                payload={
+                    "request_id": request_id,
+                    "allowed": message.get("allowed"),
+                    "exit_code": message.get("exit_code"),
+                    "timed_out": message.get("timed_out", False),
+                    "stdout": str(message.get("stdout", ""))[:AUDIT_OUTPUT_LIMIT],
+                    "stderr": str(message.get("stderr", ""))[:AUDIT_OUTPUT_LIMIT],
+                },
+            )
             return
         try:
             pending["queue"].put_nowait(message)
@@ -1429,6 +1515,10 @@ class TethergateServer:
         return {**grant, "node_names": names}
 
     def revoke_session_control(self, session_id: str) -> dict[str, Any]:
+        if self.store.get_default_access() == "all" and not self.store.get_session_grant(session_id):
+            raise StoreError(
+                "default-all is active; set the default to deny before revoking a session"
+            )
         revoked = self.store.revoke_session(session_id)
         self.audit(
             actor="operator:local",
@@ -1477,7 +1567,7 @@ class TethergateServer:
                 "ok": True,
                 "data": self.list_nodes(
                     message.get("session_id"),
-                    gated=bool(message.get("gated", False)),
+                    gated=_as_bool(message.get("gated", False), "gated"),
                 ),
             }
         if command == "nodes.add":
@@ -1514,7 +1604,7 @@ class TethergateServer:
         if command == "exec":
             actor = str(message.get("actor", "cli"))
             if actor not in ("mcp", "cli"):
-                actor = "cli"
+                raise ValueError("actor must be mcp or cli")
             session_id = message.get("session_id")
             if session_id is not None:
                 session_id = str(session_id)
@@ -1533,7 +1623,7 @@ class TethergateServer:
                 "data": self.audit_tail_control(
                     int(message.get("limit", 20)),
                     session_id=str(session_id) if session_id is not None else None,
-                    gated=bool(message.get("gated", False)),
+                    gated=_as_bool(message.get("gated", False), "gated"),
                 ),
             }
         if command == "audit.verify":
@@ -1548,7 +1638,7 @@ class TethergateServer:
                 "ok": True,
                 "data": self.grant_session_control(
                     str(message.get("session_id", "")),
-                    all_nodes=bool(message.get("all_nodes", False)),
+                    all_nodes=_as_bool(message.get("all_nodes", False), "all_nodes"),
                     nodes=[str(node) for node in nodes],
                     ttl_seconds=int(message.get("ttl_seconds", 0)),
                     label=message.get("label"),
@@ -1574,7 +1664,7 @@ class TethergateServer:
                 "ok": True,
                 "data": self.set_default_access_control(
                     str(message.get("mode", "deny")),
-                    bool(message.get("confirm", False)),
+                    _as_bool(message.get("confirm", False), "confirm"),
                 ),
             }
         raise ValueError(f"unknown control command {command!r}")

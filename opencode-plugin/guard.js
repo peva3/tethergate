@@ -1,16 +1,27 @@
-const ADMIN_SHELL = /(?:^|[\s;&|()])(?:tethergate\s+(?:session|access|node|fleet)\b|(?:docker|podman)\s+(?:compose\s+)?(?:exec|run)\b[^\n]*\btethergate\b)/i
+const ADMIN_SHELL =
+  /(?:^|[\s;&|()'"`/])(?:tethergate(?:\.cli)?\s+(?:session|access|node|fleet)\b|python[0-9.]*\s+-m\s+tethergate(?:\.cli)?\b|(?:docker|podman|nerdctl)\s+(?:compose\s+)?(?:exec|run|create)\b[\s\S]*?\btethergate\b)/i
+
+function collectStrings(value, out, depth = 0) {
+  if (depth > 8) return
+  if (typeof value === "string") {
+    out.push(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out, depth + 1)
+    return
+  }
+  if (value && typeof value === "object") {
+    for (const item of Object.values(value)) collectStrings(item, out, depth + 1)
+  }
+}
 
 export function commandFromInput(input) {
   if (typeof input === "string") return input
   if (!input || typeof input !== "object") return ""
-  for (const key of ["command", "cmd", "script", "input"]) {
-    if (typeof input[key] === "string") return input[key]
-  }
-  try {
-    return JSON.stringify(input)
-  } catch {
-    return ""
-  }
+  const out = []
+  collectStrings(input, out)
+  return out.join("\n")
 }
 
 export function assertNoAdminShell(command) {

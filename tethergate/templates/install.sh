@@ -34,7 +34,16 @@ python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)
 # Re-running the one-liner after a successful enrollment is an idempotent
 # restart. It must happen before downloads because the token is single-use.
 if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ] \
+   && [ -s /opt/tethergate-agent/tethergate/agent.py ] \
    && [ -s /etc/systemd/system/tethergate-agent.service ]; then
+  python3 - "$CONFIG" "$SERVER_HOST" "$CONTROL_PORT" <<'PY' \
+    || die "existing install targets a different server; remove it explicitly first"
+import json, sys
+config, host, port = sys.argv[1:]
+data = json.load(open(config))
+if data.get("server_host") != host or int(data.get("server_port")) != int(port):
+    raise SystemExit(1)
+PY
   log "existing enrollment found; restarting agent"
   systemctl daemon-reload
   systemctl restart tethergate-agent.service
@@ -47,7 +56,7 @@ fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-CURL=(curl -fsSL -k --proto '=https' --tlsv1.2 --pinnedpubkey "$PIN"
+CURL=(curl -fsSL -k --proto '=https' --proto-redir '=https' --tlsv1.2 --pinnedpubkey "$PIN"
       --connect-timeout 10 --max-time 120)
 
 log "downloading agent bundle from $BASE_URL"

@@ -123,6 +123,37 @@ export default Plugin.define({
       })
     }
 
+    async function manageFleet(sessionID) {
+      const result = await rpc.fleetList({}, where())
+      const active = result.tokens.filter((token) => token.valid)
+      if (active.length === 0) {
+        toast("No active fleet installers", "warning")
+        return
+      }
+      const id = await ctx.ui.dialog.select({
+        title: "tethergate · fleet installers",
+        options: active.map((token) => ({
+          title: token.label || token.id,
+          value: token.id,
+          description: `${token.uses}/${token.maxUses} uses · expires ${
+            token.expiresAt
+              ? new Date(token.expiresAt * 1000).toISOString()
+              : "never"
+          }`,
+        })),
+      })
+      if (!id) return
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: "Revoke this fleet installer?",
+        message:
+          "New nodes can no longer use this one-liner. Already enrolled nodes keep their certificates until revoked individually.",
+        label: { confirm: "Revoke installer", cancel: "Cancel" },
+      })
+      if (!confirmed) return
+      await rpc.fleetRevoke({ sessionID, id }, where())
+      toast("Fleet installer revoked")
+    }
+
     async function reactivateNode(sessionID) {
       const result = await rpc.nodeList({}, where())
       const quarantined = result.nodes.filter(
@@ -193,6 +224,10 @@ export default Plugin.define({
         }
         if (choice === "fleet-add") {
           await fleetInstaller(sessionID)
+          return
+        }
+        if (choice === "fleet-manage") {
+          await manageFleet(sessionID)
           return
         }
         if (choice === "node-revoke") {

@@ -16,7 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from tethergate.server import TethergateServer, ServerConfig
+from tethergate.server import TethergateServer, ServerConfig, _redact_path
 from tethergate.store import StoreError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +58,7 @@ def _post_json(url: str, body: dict, ca: Path) -> dict:
 @pytest.fixture
 def running_server(tmp_path, monkeypatch):
     monkeypatch.delenv("TETHER_MASTER_KEY", raising=False)
+    monkeypatch.setenv("TETHER_ALLOW_LOCAL_KEY", "1")
     config = ServerConfig(
         data_dir=tmp_path / "data",
         bind="127.0.0.1",
@@ -358,7 +359,8 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
             "node-e2e", "bash -c 'rm -rf /'", 10, session_id=session_id
         )
         assert tripwire["tripwire"] is True
-        assert tripwire["timed_out"] is True
+        assert tripwire["allowed"] is False
+        assert tripwire["timed_out"] is False
         assert server.store.get_node("node-e2e")["status"] == "quarantined"
         with pytest.raises(StoreError):
             server.execute_node(
@@ -390,3 +392,26 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
             agent.wait(timeout=5)
         if agent.stderr is not None:
             agent.stderr.close()
+
+
+def test_fleet_and_install_tokens_are_redacted_from_http_logs():
+    assert _redact_path("/fleet/install/abc/def") == "/fleet/install/<redacted>"
+    assert _redact_path("//fleet/install/abc") == "/fleet/install/<redacted>"
+    assert _redact_path("https://example.test/install/secret") == "/install/<redacted>"
+    assert _redact_path("/download/token/agent.tar.gz") == "/download/<redacted>"
+
+
+def test_stalled_tls_handshake_does_not_block_health(running_server):
+    server = running_server
+    stalled = socket.create_connection(("127.0.0.1", server.http_port), timeout=3)
+    try:
+        context = ssl.create_default_context(cafile=str(server.ca_path))
+        with urllib.request.urlopen(
+            f"https://127.0.0.1:{server.http_port}/healthz",
+            context=context,
+            timeout=5,
+        ) as response:
+            body = json.load(response)
+        assert body["ok"] is True
+    finally:
+        stalled.close()

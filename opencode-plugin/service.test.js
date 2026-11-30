@@ -40,6 +40,21 @@ function fakeRunner() {
         max_uses: 50,
       })
     }
+    if (args[0] === "fleet" && args[1] === "list") {
+      return JSON.stringify([
+        {
+          id: "flt_test",
+          label: "tailnet",
+          uses: 2,
+          max_uses: 50,
+          valid: true,
+          expires_at: 123,
+        },
+      ])
+    }
+    if (args[0] === "fleet" && args[1] === "revoke") {
+      return ""
+    }
     if (args[0] === "access" && args[1] === "show") {
       return JSON.stringify({
         default: state.defaultAccess,
@@ -148,6 +163,22 @@ test("fleet installer uses argv-safe CLI arguments", async () => {
       (args) =>
         args.join(" ") ===
         "fleet add --json --label tailnet --ttl 3600 --max-uses 50",
+    ),
+  )
+})
+
+test("fleet installers can be listed and revoked from the UI", async () => {
+  const { state, service } = fakeRunner()
+  const tokens = await service.fleetList()
+  assert.equal(tokens.length, 1)
+  assert.equal(tokens[0].label, "tailnet")
+  assert.equal(tokens[0].uses, 2)
+
+  await assert.rejects(() => service.fleetRevoke("bad-id"), /fleet installer/)
+  await service.fleetRevoke("flt_test")
+  assert.ok(
+    state.calls.some(
+      (args) => args.join(" ") === "fleet revoke flt_test",
     ),
   )
 })

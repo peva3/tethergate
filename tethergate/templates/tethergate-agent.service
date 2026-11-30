@@ -13,8 +13,8 @@ Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=read-only
-UMask=0077
+ProtectHome=no
+UMask=0022
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 TimeoutStopSec=20

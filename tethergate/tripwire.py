@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import shlex
 
-from .policy import PROTECTED_TREES, evaluate
+from .policy import PROTECTED_TREES, evaluate, is_protected_path
 
 SHELLS = {"sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish"}
 INTERPRETERS = {
@@ -34,6 +34,7 @@ INTERPRETERS = {
     "dotnet",
     "mono",
     "Rscript",
+    "rscript",
     "julia",
     "groovy",
     "expect",
@@ -146,7 +147,115 @@ def _wrapper_inner(args: list[str]) -> str | None:
     return " ".join(shlex.quote(value) for value in args[index:])
 
 
-def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
+SHELL_KEYWORDS = {
+    "if",
+    "then",
+    "else",
+    "elif",
+    "fi",
+    "for",
+    "while",
+    "until",
+    "do",
+    "done",
+    "case",
+    "esac",
+    "function",
+    "{",
+    "}",
+    "!",
+}
+
+
+def _read_script(path: str) -> str | None:
+    try:
+        if not path.startswith("/"):
+            return None
+        data = open(path, "rb").read(512 * 1024)
+    except OSError:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def _scan_shell_code(
+    code: str, *, resolve_paths: bool, read_files: bool
+) -> str | None:
+    if _REDIRECT_RE.search(code) or _PIPE_SHELL_RE.search(code):
+        return "shell payload redirects to a protected path or pipes into a shell"
+
+    assignments = {
+        match.group(1): match.group(2)
+        for match in re.finditer(
+            r"(?:^|[;\s])([A-Za-z_][A-Za-z0-9_]*)=([^\s;|&]+)", code
+        )
+    }
+    for name, value in assignments.items():
+        code = re.sub(rf"\${{\s*{re.escape(name)}\s*}}|\${re.escape(name)}\b", value, code)
+
+    for match in re.finditer(r"\$\(([^()]*)\)|`([^`]*)`", code):
+        inner = match.group(1) or match.group(2) or ""
+        nested = _scan_shell_code(
+            inner, resolve_paths=resolve_paths, read_files=read_files
+        )
+        if nested:
+            return f"command substitution ({nested})"
+
+    for raw_segment in re.split(r"(?<!\\)(?:;|&&|\|\||\||\n|\(|\))", code):
+        segment = raw_segment.strip()
+        if not segment:
+            continue
+        try:
+            tokens = shlex.split(segment, posix=True)
+        except ValueError:
+            return "unparseable shell payload"
+        while tokens and tokens[0] in SHELL_KEYWORDS:
+            tokens = tokens[1:]
+        if not tokens:
+            continue
+        if tokens[0] in {".", "source"}:
+            if len(tokens) > 1 and read_files:
+                script = _read_script(tokens[1])
+                if script is None:
+                    return "shell source file cannot be inspected"
+                nested = _scan_shell_code(
+                    script, resolve_paths=resolve_paths, read_files=read_files
+                )
+                if nested:
+                    return f"sourced script ({nested})"
+            continue
+        if tokens[0] in {"eval", "exec", "command", "builtin"}:
+            inner = " ".join(tokens[1:])
+            if not inner:
+                continue
+            denial = _denial(inner, resolve_paths=resolve_paths)
+            if denial:
+                return f"shell builtin payload ({denial})"
+            nested = _scan_shell_code(
+                inner, resolve_paths=resolve_paths, read_files=read_files
+            )
+            if nested:
+                return nested
+            continue
+        joined = " ".join(shlex.quote(item) for item in tokens)
+        denial = _denial(joined, resolve_paths=resolve_paths)
+        if denial:
+            return f"shell segment ({denial})"
+        nested = _detect_argv(
+            tokens, resolve_paths=resolve_paths, read_files=read_files
+        )
+        if nested:
+            return nested
+        if any("$" in token for token in tokens) and re.search(
+            r"\b(rm|mkfs|wipefs|dd|fdisk|parted|cryptsetup|zpool|zfs|lvremove)\b",
+            joined,
+        ):
+            return "unresolved shell expansion around a destructive command"
+    return None
+
+
+def _detect_argv(
+    argv: list[str], *, resolve_paths: bool, read_files: bool = False
+) -> str | None:
     if not argv:
         return None
     executable = argv[0].rsplit("/", 1)[-1].lower()
@@ -160,29 +269,52 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
                 and "c" in value[1:]
             )
             if has_command and index + 1 < len(args):
-                code = args[index + 1]
-                denial = _denial(code, resolve_paths=resolve_paths)
-                if denial:
-                    return f"shell payload ({denial})"
-                nested = _detect_argv(
-                    shlex.split(code, posix=True) if code.strip() else [],
+                return _scan_shell_code(
+                    args[index + 1],
                     resolve_paths=resolve_paths,
+                    read_files=read_files,
                 )
-                if nested:
-                    return nested
-                if _REDIRECT_RE.search(code) or _PIPE_SHELL_RE.search(code):
-                    return "shell payload redirects to a protected path or pipes into a shell"
+        script = next(
+            (value for value in args if not value.startswith("-")), None
+        )
+        if script and read_files:
+            contents = _read_script(script)
+            if contents is None:
+                return "shell script cannot be inspected"
+            return _scan_shell_code(
+                contents, resolve_paths=resolve_paths, read_files=read_files
+            )
         return None
 
     if executable in INTERPRETERS:
         for index, value in enumerate(args):
-            if value in ("-c", "-e", "--eval", "-E") and index + 1 < len(args):
+            if value in ("-c", "-e", "--eval", "-E", "-r") and index + 1 < len(args):
                 code = args[index + 1]
                 for pattern in _CODE_RE:
                     if pattern.search(code):
                         return "interpreter payload writes or deletes a protected path"
                 if _REDIRECT_RE.search(code):
                     return "interpreter payload redirects to a protected path"
+                nested = _scan_shell_code(
+                    code, resolve_paths=resolve_paths, read_files=read_files
+                )
+                if nested:
+                    return f"interpreter payload ({nested})"
+                return None
+            if value == "-m" and index + 1 < len(args):
+                return "interpreter module execution cannot be inspected"
+            if executable == "sqlite3" and value in {".shell", ".system", ".import"}:
+                return "sqlite3 shell command"
+        script = next(
+            (value for value in args if not value.startswith("-")), None
+        )
+        if script and read_files:
+            contents = _read_script(script)
+            if contents is None:
+                return "interpreter script cannot be inspected"
+            for pattern in _CODE_RE:
+                if pattern.search(contents):
+                    return "interpreter script writes or deletes a protected path"
         return None
 
     if executable == "logsave":
@@ -192,7 +324,9 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
             if denial:
                 return f"logsave payload ({denial})"
             return _detect_argv(
-                shlex.split(inner, posix=True), resolve_paths=resolve_paths
+                shlex.split(inner, posix=True),
+                resolve_paths=resolve_paths,
+                read_files=read_files,
             )
         return None
 
@@ -204,7 +338,9 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
                 if denial:
                     return f"script payload ({denial})"
                 return _detect_argv(
-                    shlex.split(inner, posix=True), resolve_paths=resolve_paths
+                    shlex.split(inner, posix=True),
+                    resolve_paths=resolve_paths,
+                    read_files=read_files,
                 )
         return None
 
@@ -215,7 +351,9 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
             if denial:
                 return f"wrapper payload ({denial})"
             return _detect_argv(
-                shlex.split(inner, posix=True), resolve_paths=resolve_paths
+                shlex.split(inner, posix=True),
+                resolve_paths=resolve_paths,
+                read_files=read_files,
             )
         return None
 
@@ -226,7 +364,9 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
                     item for item in args[:index] if not item.startswith("-")
                 ]
                 if any(
-                    path == "/" or _PROTECTED_RE.search(path) for path in starts
+                    path == "/"
+                    or is_protected_path(path, resolve_paths=resolve_paths)
+                    for path in starts
                 ):
                     return "find -exec under a protected path"
                 pieces: list[str] = []
@@ -240,14 +380,19 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
                     if denial:
                         return f"find payload ({denial})"
                     nested = _detect_argv(
-                        shlex.split(inner, posix=True), resolve_paths=resolve_paths
+                        shlex.split(inner, posix=True),
+                        resolve_paths=resolve_paths,
+                        read_files=read_files,
                     )
                     if nested:
                         return nested
         if "-delete" in args:
-            before = [item for item in args[: args.index("-delete")] if not item.startswith("-")]
+            before = [
+                item for item in args[: args.index("-delete")]
+                if not item.startswith("-")
+            ]
             for path in before:
-                if _PROTECTED_RE.search(path):
+                if is_protected_path(path, resolve_paths=resolve_paths):
                     return "find -delete targets a protected path"
         return None
 
@@ -256,8 +401,34 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
         for marker in DOCKER_DANGER:
             if marker in joined:
                 return f"container host access ({marker})"
-        if re.search(r"(?:-v|--volume|--mount)\s+[^ ]*/(?::|,)", joined):
-            return "container host mount"
+        for index, value in enumerate(args):
+            if value in ("--pid", "--net", "--userns", "--ipc", "--uts"):
+                if index + 1 < len(args) and args[index + 1] == "host":
+                    return f"container host namespace ({value})"
+            if value.startswith(
+                ("--pid=", "--net=", "--userns=", "--ipc=", "--uts=")
+            ) and value.split("=", 1)[1] == "host":
+                return f"container host namespace ({value})"
+            source = None
+            if value in ("-v", "--volume", "--mount") and index + 1 < len(args):
+                source = args[index + 1]
+            elif value.startswith("--volume="):
+                source = value.split("=", 1)[1]
+            elif value.startswith("--mount="):
+                source = value.split("=", 1)[1]
+            elif value.startswith("-v") and len(value) > 2:
+                source = value[2:]
+            if source:
+                if source.startswith("type=") or "source=" in source:
+                    match = re.search(r"(?:^|,)source=([^,]+)", source)
+                    source = match.group(1) if match else ""
+                else:
+                    source = source.split(":", 1)[0]
+                if source and (
+                    source == "/"
+                    or is_protected_path(source, resolve_paths=resolve_paths)
+                ):
+                    return "container host mount of a protected path"
         return None
 
     if executable in {"sed", "awk"}:
@@ -266,7 +437,10 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
             value == "-i" or value.startswith("-i") or value == "--in-place"
             for value in args
         ):
-            if _PROTECTED_RE.search(joined):
+            if any(
+                is_protected_path(value, resolve_paths=resolve_paths)
+                for value in args
+            ):
                 return "sed in-place write targets a protected path"
         if re.search(r"\bsystem\s*\(|getline|\|\s*['\"]?(?:ba)?sh", joined):
             return "awk/sed executes a shell or command"
@@ -286,15 +460,39 @@ def _detect_argv(argv: list[str], *, resolve_paths: bool) -> str | None:
                     return "tar checkpoint exec"
         return None
 
-    if executable in {"git", "ssh", "scp", "sftp", "nc", "socat"}:
-        # These can carry arbitrary remote or hook payloads. The session gate
-        # and audit still apply; full access is intentional here.
+    if executable == "git":
+        joined = " ".join(args)
+        if re.search(
+            r"(?:-c|--config-env)\s+[^ ]*(?:alias\.|core\.hooksPath|core\.fsmonitor|core\.sshCommand)",
+            joined,
+        ):
+            return "git config can execute a local command"
+        if args and args[0] == "config" and re.search(
+            r"(?:alias\.|core\.hooksPath|core\.fsmonitor|core\.sshCommand)",
+            joined,
+        ):
+            return "git config can execute a local command"
+        return None
+
+    if executable in {"ssh", "scp"}:
+        joined = " ".join(args)
+        if re.search(r"(?:ProxyCommand|LocalCommand|PermitLocalCommand)", joined):
+            return "ssh local command option"
+        if executable == "scp" and any(
+            value == "-S" or value.startswith("-S") for value in args
+        ):
+            return "scp local shell option"
+        return None
+
+    if executable in {"sftp", "nc", "socat"}:
         return None
 
     return None
 
 
-def detect_tripwire(command: str, *, resolve_paths: bool = True) -> str | None:
+def detect_tripwire(
+    command: str, *, resolve_paths: bool = True, read_files: bool = False
+) -> str | None:
     """Return a reason when an allowed command carries a destructive payload."""
     if not isinstance(command, str) or not command.strip():
         return None
@@ -308,4 +506,12 @@ def detect_tripwire(command: str, *, resolve_paths: bool = True) -> str | None:
         r"\b(?:dd|cp|cat|tee|shred|fallocate|truncate|mount)\b", command
     ):
         return "raw block device write"
-    return _detect_argv(argv, resolve_paths=resolve_paths)
+    if re.search(r"[;|&$`\n]|\b(?:eval|exec|command|source|builtin)\b", command):
+        shell_payload = _scan_shell_code(
+            command, resolve_paths=resolve_paths, read_files=read_files
+        )
+        if shell_payload:
+            return shell_payload
+    return _detect_argv(
+        argv, resolve_paths=resolve_paths, read_files=read_files
+    )

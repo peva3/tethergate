@@ -38,6 +38,21 @@ class StoreError(RuntimeError):
     pass
 
 
+
+
+MAX_AUDIT_FIELD = 8192
+
+
+def _trim_audit(value: Any) -> Any:
+    if isinstance(value, str):
+        return value[:MAX_AUDIT_FIELD]
+    if isinstance(value, dict):
+        return {str(key): _trim_audit(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_trim_audit(item) for item in value]
+    return value
+
+
 class Store:
     def __init__(self, path: Path, master_key: bytes) -> None:
         self.path = path
@@ -155,8 +170,11 @@ class Store:
         ttl_seconds = max(60, min(int(ttl_seconds), 86400))
         now = int(time.time())
         existing = self.get_node(name)
-        if existing is not None and existing["status"] == "active":
-            raise StoreError(f"a node named {name!r} is already enrolled")
+        if existing is not None:
+            raise StoreError(
+                f"node name {name!r} already exists ({existing['status']}); "
+                "use a new name"
+            )
         token = new_enrollment_token()
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
@@ -204,11 +222,11 @@ class Store:
                 existing = self._db.execute(
                     "SELECT id, status FROM nodes WHERE name=? OR id=?",
                     (row["name"], node_id),
-                ).fetchall()
-                if any(item["status"] == "active" for item in existing):
-                    raise StoreError("node name or id is already enrolled")
-                for item in existing:
-                    self._db.execute("DELETE FROM nodes WHERE id=?", (item["id"],))
+                ).fetchone()
+                if existing is not None:
+                    raise StoreError(
+                        "node name or id already exists; use a new name"
+                    )
                 self._db.execute(
                     "INSERT INTO nodes"
                     "(id,name,cert_fingerprint,cert_serial,hostname,agent_version,"
@@ -459,8 +477,27 @@ class Store:
                 "WHERE name=? AND used_at IS NULL",
                 (now, node["name"]),
             )
+            self._remove_node_from_grants_locked(node["id"])
         node["status"] = "revoked"
         return node
+
+    def _remove_node_from_grants_locked(self, node_id: str) -> None:
+        rows = self._db.execute(
+            "SELECT session_id, node_ids FROM session_grants"
+        ).fetchall()
+        for row in rows:
+            try:
+                ids = json.loads(row["node_ids"])
+            except (TypeError, ValueError):
+                continue
+            if node_id not in ids:
+                continue
+            remaining = [item for item in ids if item != node_id]
+            self._db.execute(
+                "UPDATE session_grants SET node_ids=?, updated_at=? "
+                "WHERE session_id=?",
+                (json.dumps(remaining), int(time.time()), row["session_id"]),
+            )
 
     def node_count(self) -> dict[str, int]:
         with self._lock:
@@ -482,6 +519,11 @@ class Store:
                 "UPDATE nodes SET status='quarantined', quarantine_reason=?, "
                 "quarantined_at=?, last_seen=? WHERE id=?",
                 (reason[:1000], now, now, node["id"]),
+            )
+            self._db.execute(
+                "UPDATE enrollment_tokens SET expires_at=? "
+                "WHERE name=? AND used_at IS NULL",
+                (now, node["name"]),
             )
         node["status"] = "quarantined"
         node["quarantine_reason"] = reason[:1000]
@@ -689,7 +731,9 @@ class Store:
         outcome: str,
         payload: dict[str, Any],
     ) -> int:
-        body = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+        body = json.dumps(
+            _trim_audit(payload), sort_keys=True, separators=(",", ":"), default=str
+        )
         encrypted = encrypt_text(self._fernet, body)
         now = int(time.time())
         with self._lock:

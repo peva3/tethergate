@@ -37,6 +37,25 @@ test("extracts the command field from shell tool input", () => {
   assert.equal(commandFromInput("pwd"), "pwd")
 })
 
+test("blocks path, module, argv, and wrapper variants", () => {
+  for (const command of [
+    "/usr/local/bin/tethergate session grant ses_abc --all",
+    "bash -c '/usr/local/bin/tethergate access default all --yes'",
+    "python3 -m tethergate.cli session grant ses_abc --all",
+    "docker exec -i 0123456789ab tethergate session grant ses_abc --all",
+    "docker exec tethergate /usr/local/bin/tethergate node revoke workstation",
+  ]) {
+    assert.throws(() => assertNoAdminShell(command), /\/tethergate/)
+  }
+  assert.throws(
+    () =>
+      assertNoAdminShell(
+        commandFromInput({ argv: ["bash", "-lc", "tethergate fleet add x"] }),
+      ),
+    /\/tethergate/,
+  )
+})
+
 test("approval resources include the session and requested scope", () => {
   const approval = approvalFor("ses_test-one", "grant", ["scope:all"], "grant all")
   assert.equal(approval.action, "tethergate.session.grant")

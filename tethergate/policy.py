@@ -28,7 +28,6 @@ import os
 import posixpath
 import re
 import shlex
-import shutil
 import stat
 from dataclasses import dataclass
 
@@ -73,231 +72,6 @@ PROTECTED_TREES = (
     "/usr",
     "/var/lib",
     "/var/log",
-)
-
-# Executables denied outright. Substring names such as mkfs.* are handled in
-# evaluate(). The list is deliberately explicit rather than pattern-only.
-DENY_EXECUTABLES = frozenset(
-    {
-        # privilege / context changes
-        "sudo",
-        "su",
-        "doas",
-        "pkexec",
-        "runuser",
-        "chroot",
-        "unshare",
-        "nsenter",
-        "setpriv",
-        "capsh",
-        "bwrap",
-        "firejail",
-        "systemd-nspawn",
-        # shells and language runtimes
-        "sh",
-        "bash",
-        "dash",
-        "ash",
-        "zsh",
-        "ksh",
-        "mksh",
-        "csh",
-        "tcsh",
-        "fish",
-        "busybox",
-        "toybox",
-        "python",
-        "python2",
-        "python3",
-        "pypy",
-        "pypy3",
-        "perl",
-        "ruby",
-        "node",
-        "nodejs",
-        "php",
-        "lua",
-        "luajit",
-        "tclsh",
-        "wish",
-        "awk",
-        "gawk",
-        "mawk",
-        "nawk",
-        "sed",
-        "java",
-        "javac",
-        "jshell",
-        "dotnet",
-        "mono",
-        "Rscript",
-        "julia",
-        "groovy",
-        "expect",
-        "unbuffer",
-        "sqlite3",
-        "psql",
-        "mysql",
-        "mariadb",
-        "mongo",
-        "mongosh",
-        "redis-cli",
-        # command wrappers / schedulers / debuggers
-        "env",
-        "xargs",
-        "parallel",
-        "watch",
-        "timeout",
-        "nohup",
-        "setsid",
-        "nice",
-        "ionice",
-        "chrt",
-        "taskset",
-        "numactl",
-        "cpulimit",
-        "stdbuf",
-        "time",
-        "flock",
-        "script",
-        "screen",
-        "tmux",
-        "strace",
-        "ltrace",
-        "gdb",
-        "lldb",
-        "perf",
-        "valgrind",
-        "systemd-run",
-        "systemd-nspawn",
-        "at",
-        "batch",
-        "crontab",
-        "run-parts",
-        "start-stop-daemon",
-        "logsave",
-        "make",
-        "cmake",
-        "ninja",
-        "meson",
-        "bazel",
-        "gradle",
-        "mvn",
-        "npm",
-        "npx",
-        "yarn",
-        "pnpm",
-        "bun",
-        "pip",
-        "pip3",
-        "uv",
-        "uvx",
-        "gcc",
-        "cc",
-        "g++",
-        "clang",
-        "clang++",
-        "ld",
-        "as",
-        "go",
-        "cargo",
-        "rustc",
-        "git",
-        "hg",
-        "svn",
-        "ansible",
-        "ansible-playbook",
-        "salt-call",
-        "puppet",
-        "chef-client",
-        # remote shells / lateral movement
-        "ssh",
-        "scp",
-        "sftp",
-        "telnet",
-        "nc",
-        "ncat",
-        "netcat",
-        "socat",
-        "ftp",
-        "tftp",
-        # container / virtualization escapes
-        "docker",
-        "docker-compose",
-        "podman",
-        "podman-compose",
-        "nerdctl",
-        "ctr",
-        "crictl",
-        "kubectl",
-        "lxc",
-        "lxd",
-        "virsh",
-        "runc",
-        "crun",
-        # editors with shell escapes
-        "vi",
-        "vim",
-        "nvim",
-        "nano",
-        "emacs",
-        "ed",
-        "ex",
-        "visudo",
-        # disk / filesystem / boot destruction
-        "mkfs",
-        "mke2fs",
-        "mkswap",
-        "wipefs",
-        "wipe",
-        "blkdiscard",
-        "fdisk",
-        "sfdisk",
-        "cfdisk",
-        "gdisk",
-        "sgdisk",
-        "parted",
-        "partprobe",
-        "hdparm",
-        "cryptsetup",
-        "mdadm",
-        "btrfs",
-        "xfs_repair",
-        "resize2fs",
-        "tune2fs",
-        "debugfs",
-        "lvremove",
-        "vgremove",
-        "pvremove",
-        "lvreduce",
-        "zpool",
-        "zfs",
-        "grub-install",
-        "grub-mkconfig",
-        "update-grub",
-        "update-initramfs",
-        "dracut",
-        "kernel-install",
-        "efibootmgr",
-        "bootctl",
-        "flashrom",
-        "fwupdmgr",
-        "fwupdtool",
-        "kexec",
-        # kernel / system state
-        "insmod",
-        "rmmod",
-        "modprobe",
-        "dbus-send",
-        "busctl",
-        # archive extraction is not safe to police by argument
-        "unzip",
-        "7z",
-        "7za",
-        "7zr",
-        "cpio",
-        "pax",
-    }
 )
 
 # Tripwire mode: execution engines (shells, interpreters, git, Docker, remote
@@ -347,6 +121,55 @@ DENY_EXECUTABLES = frozenset(
         "resize2fs",
         "tune2fs",
         "debugfs",
+        # privilege/context indirection and multiplexers
+        "su",
+        "chroot",
+        "unshare",
+        "nsenter",
+        "setpriv",
+        "capsh",
+        "bwrap",
+        "firejail",
+        "systemd-run",
+        "busybox",
+        "toybox",
+        "mknod",
+        "pivot_root",
+        "dmsetup",
+        "killall5",
+        # scheduler/build execution bypasses
+        "at",
+        "batch",
+        "crontab",
+        "run-parts",
+        "start-stop-daemon",
+        "visudo",
+        "make",
+        "cmake",
+        "ninja",
+        "meson",
+        "bazel",
+        "gradle",
+        "mvn",
+        "gcc",
+        "cc",
+        "g++",
+        "clang",
+        "clang++",
+        "ld",
+        "as",
+        "go",
+        "cargo",
+        "rustc",
+        "npm",
+        "npx",
+        "yarn",
+        "pnpm",
+        "bun",
+        "pip",
+        "pip3",
+        "uv",
+        "uvx",
     }
 )
 
@@ -356,6 +179,7 @@ _BLOCK_DEVICE_REDIRECT = re.compile(
     re.IGNORECASE,
 )
 _CRITICAL_UNITS = (
+    "tethergate",
     "tethergate-agent",
     "ssh",
     "sshd",
@@ -535,7 +359,12 @@ def _check_executable(name: str) -> PolicyDecision | None:
     if "/" in name:
         candidate = name
     else:
-        candidate = shutil.which(name, path=SAFE_PATH) or ""
+        candidate = ""
+        for root in TRUSTED_BIN_DIRS:
+            proposed = os.path.join(root, name)
+            if os.path.isfile(proposed) and os.access(proposed, os.X_OK):
+                candidate = proposed
+                break
     if not candidate:
         return _deny("untrusted-executable", f"blocked: executable {name!r} not found")
     try:
@@ -656,11 +485,27 @@ def _handle_install(
 def _handle_ln(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
-    return _check_dest(
-        argv,
+    symbolic = any(
+        value in ("-s", "--symbolic")
+        or (
+            value.startswith("-")
+            and not value.startswith("--")
+            and "s" in value[1:]
+        )
+        for value in argv[1:]
+    )
+    if symbolic:
+        return _check_dest(
+            argv,
+            resolve_paths=resolve_paths,
+            rule="protected-path",
+            options=("-t", "--target-directory", "-S", "--suffix"),
+        )
+    return _check_paths(
+        _operands(argv, options_with_values=("-t", "--target-directory", "-S", "--suffix")),
         resolve_paths=resolve_paths,
         rule="protected-path",
-        options=("-t", "--target-directory", "-S", "--suffix"),
+        label="hardlink",
     )
 
 
@@ -703,6 +548,11 @@ def _handle_tar(
     for value in argv[1:]:
         if value == "--to-command" or value.startswith("--to-command="):
             return _deny("archive-exec", "blocked: tar --to-command")
+        if value in ("-P", "--absolute-names"):
+            return _deny(
+                "archive-absolute",
+                "blocked: tar absolute-name extraction can escape -C",
+            )
         if value.startswith("--checkpoint-action") and "exec" in value:
             return _deny("archive-exec", "blocked: tar checkpoint exec action")
         if value in ("-I", "--use-compress-program", "--rsh-command", "--rmt-command"):
@@ -881,6 +731,97 @@ def _handle_zip(
     return None
 
 
+def _handle_mount(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    bind_flags = ("--bind", "-B", "--rbind", "-R", "--move", "-M")
+    for index, value in enumerate(argv[1:], start=1):
+        if value in bind_flags or any(
+            value.startswith(flag + "=") for flag in ("--bind", "--rbind", "--move")
+        ):
+            return _deny(
+                "mount-bind",
+                "blocked: bind/rbind/move mounts can hide protected paths",
+            )
+        if value in ("-o", "--options") and index + 1 < len(argv):
+            options = argv[index + 1].lower()
+            if any(flag in options for flag in ("bind", "rbind", "move")):
+                return _deny(
+                    "mount-bind",
+                    "blocked: bind/rbind/move mounts can hide protected paths",
+                )
+        if value.startswith("--options=") and any(
+            flag in value.lower() for flag in ("bind", "rbind", "move")
+        ):
+            return _deny(
+                "mount-bind",
+                "blocked: bind/rbind/move mounts can hide protected paths",
+            )
+    return None
+
+
+def _handle_service(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    args = _operands(argv)
+    if len(args) < 2:
+        return None
+    unit, action = args[0].lower(), args[1].lower()
+    if action in {"stop", "restart", "reload", "force-reload"}:
+        if any(critical in unit for critical in _CRITICAL_UNITS):
+            return _deny(
+                "access-preservation",
+                f"blocked: service {unit} {action}",
+            )
+    return None
+
+
+def _handle_process_kill(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    joined = " ".join(argv[1:]).lower()
+    if any(
+        marker in joined
+        for marker in (
+            "tethergate",
+            "ssh",
+            "sshd",
+            "tailscaled",
+            "systemd",
+            "journald",
+        )
+    ):
+        return _deny(
+            "access-preservation",
+            "blocked: process-kill target is a critical service",
+        )
+    return None
+
+
+def _handle_fuser(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    if any(value in ("-k", "-K", "--kill") for value in argv[1:]):
+        targets = [value for value in argv[1:] if not value.startswith("-")]
+        if any(value in ("/", "/etc", "/home", "/root") for value in targets):
+            return _deny(
+                "process-safety",
+                "blocked: fuser kill on a protected root",
+            )
+    return None
+
+
+def _handle_hdparm(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    if any(
+        value.startswith(("--security-erase", "--security-set-pass", "--security-disable"))
+        for value in argv[1:]
+    ):
+        return _deny("disk-destruction", "blocked: hdparm security erase")
+    return None
+
+
 def _handle_logrotate(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
@@ -972,6 +913,18 @@ def _handle_find(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     for index, value in enumerate(argv[1:], start=1):
+        if value in ("-exec", "-execdir", "-ok", "-okdir"):
+            starts = [
+                item for item in argv[1:index] if not item.startswith("-")
+            ]
+            if any(
+                is_protected_path(item, resolve_paths=resolve_paths)
+                for item in starts
+            ):
+                return _deny(
+                    "protected-path",
+                    "blocked: find -exec under a protected start path",
+                )
         if value == "-delete":
             starts = [
                 item for item in argv[1:index] if not item.startswith("-")
@@ -1100,6 +1053,12 @@ _HANDLERS = {
     "zip": _handle_zip,
     "patch": _handle_patch,
     "systemctl": _handle_systemctl,
+    "service": _handle_service,
+    "mount": _handle_mount,
+    "pkill": _handle_process_kill,
+    "killall": _handle_process_kill,
+    "fuser": _handle_fuser,
+    "hdparm": _handle_hdparm,
     "logrotate": _handle_logrotate,
     "update-alternatives": _handle_update_alternatives,
     "fsck": _handle_fsck,

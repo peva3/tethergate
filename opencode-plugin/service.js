@@ -89,6 +89,27 @@ export class TethergateService {
     }
   }
 
+  async fleetList() {
+    const tokens = await this._json(["fleet", "list", "--json"])
+    return (Array.isArray(tokens) ? tokens : []).map((item) => ({
+      id: String(item.id),
+      label: String(item.label || ""),
+      uses: Number(item.uses || 0),
+      maxUses: Number(item.max_uses || 0),
+      valid: Boolean(item.valid),
+      expiresAt:
+        typeof item.expires_at === "number" ? item.expires_at : null,
+    }))
+  }
+
+  async fleetRevoke(id) {
+    if (typeof id !== "string" || !/^flt_[A-Za-z0-9_-]{4,64}$/.test(id)) {
+      throw new Error(`invalid fleet installer id ${JSON.stringify(id)}`)
+    }
+    await this.run(["fleet", "revoke", id])
+    return { id }
+  }
+
   async snapshot(sessionID) {
     sessionID = TethergateService.validateSession(sessionID)
     const [nodes, access] = await Promise.all([

@@ -100,8 +100,26 @@ export async function runCommand(rpc, service, sessionID, text) {
   }
   if (action === "fleet") {
     const sub = (parts[1] || "").toLowerCase()
+    if (sub === "list") {
+      const data = await rpc.fleetList({})
+      if (data.tokens.length === 0) return "No fleet installers."
+      return data.tokens
+        .map(
+          (token) =>
+            `${token.id}: ${token.label || "(no label)"} — ${
+              token.valid ? "active" : "revoked"
+            }, ${token.uses}/${token.maxUses} uses`,
+        )
+        .join("\n")
+    }
+    if (sub === "revoke") {
+      const id = parts[2]
+      if (!id) return "usage: /tethergate fleet revoke ID"
+      await rpc.fleetRevoke({ sessionID, id })
+      return `Revoked fleet installer ${id}.`
+    }
     if (sub !== "add") {
-      return "usage: /tethergate fleet add [label]"
+      return "usage: /tethergate fleet add [label] | fleet list | fleet revoke ID"
     }
     const data = await rpc.fleetAdd({
       sessionID,
@@ -155,7 +173,11 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
   // A model with a shell tool must not be able to bypass the UI by running
   // the admin CLI or `docker exec` itself.
   await ctx.tool.hook("execute.before", (event) => {
-    if (!/bash|shell|terminal|exec/i.test(String(event.tool || ""))) return
+    // File-edit tools are data, not process launches. Inspect every other
+    // tool so custom/renamed shell tools cannot bypass the guard.
+    if (/^(edit|write|read|patch|apply_patch|multiedit|compress|todowrite|todoread|question|search)$/i.test(String(event.tool || ""))) {
+      return
+    }
     assertNoAdminShell(commandFromInput(event.input))
   })
   await ctx.shell.hook("create.before", (event) => {
@@ -236,6 +258,19 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
         ),
       )
       return service.nodeReactivate(input.node)
+    },
+    fleetList: async () => ({ tokens: await service.fleetList() }),
+    fleetRevoke: async (input) => {
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          [`fleet:${input.id}`, "action:revoke"],
+          `Revoke reusable fleet installer ${input.id}?`,
+        ),
+      )
+      return service.fleetRevoke(input.id)
     },
     fleetAdd: async (input) => {
       await requireApproval(

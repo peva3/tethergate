@@ -51,6 +51,71 @@ small and aligned with remote command access.
 | C27 | ✅ | Fleet add/list/revoke CLI, TUI fleet installer, fleet HTTP enrollment, tests |
 | C28 | ✅ | Final fleet verification, rebuild/redeploy, commit/push |
 
+## Security Review Remediation — 2026-11-30
+
+Three independent reviews (server/security, execution/tripwire, plugin/fleet) found
+P0/P1/P2/P3 issues. This table is the remediation ledger. A checked row has a
+regression test unless noted.
+
+### P0 — critical
+
+| Status | Item |
+|--------|------|
+| ✅ | Deny privilege/context wrappers: `chroot`, `unshare`, `nsenter`, `setpriv`, `capsh`, `bwrap`, `firejail`, `systemd-run`, `su`, `busybox`, `toybox`, `mknod`, `pivot_root`, `dmsetup` |
+| ✅ | Deny scheduler/build/package execution paths (`at`, `crontab`, `make`, compilers, package managers) that can hide commands |
+| ✅ | Shell tripwire parses `;`, `&&`, `||`, `|`, command substitution, `if/then`, assignments, and `eval/exec/command/source` |
+| ✅ | Agent refuses recursive cleanup when the command left a mount over its temporary cwd |
+| ✅ | Bind/rbind/move mounts, including `mount -o bind`, are denied |
+| ✅ | Plugin shell guard inspects every tool, recursive argv/object strings, absolute paths, `python -m tethergate`, and `docker exec` with container IDs |
+
+### P1 — high
+
+| Status | Item |
+|--------|------|
+| ✅ | Revoked/quarantined node names and IDs cannot be re-enrolled; revocation invalidates unused tokens and removes the node from session grants |
+| ✅ | Revocation and quarantine cannot be cleared by token consumption |
+| ✅ | Docker host-mount parser covers `-v`, `--volume=`, `-v/…`, `--mount`, `--pid host`, and host namespace forms |
+| ✅ | Tripwire resolves `find` start paths with `..`/symlinks and rejects `-exec`/`-delete` under protected trees |
+| ✅ | Interpreter code flags and script files are inspected on the node; `-m` module execution is quarantined |
+| ✅ | Git config/alias and ssh/scp local-command injection are tripped |
+| ✅ | Hardlink creation checks the source, so a protected inode cannot be linked into `/tmp` and modified |
+| ✅ | `sed -i` protected-path checks resolve relative/`..` paths; pipes are scanned as command segments |
+| ✅ | `tar -P/--absolute-names` and external program/checkpoint actions are denied |
+| ✅ | TLS handshake runs in the worker with a 10s deadline; a stalled raw connection cannot wedge `/healthz` or agent mTLS |
+| ✅ | Agent shrinks oversized stdout/stderr until the encoded result fits `MAX_LINE_BYTES` and marks `truncated` |
+| ✅ | Fleet/install tokens are redacted from HTTP access logs, including `//` and absolute-form paths |
+| ✅ | Fleet installer compares the stored server host/port before idempotent restart |
+| ✅ | Store rejects reused node names/IDs; revocation removes node IDs from grants |
+
+### P2 — medium
+
+| Status | Item |
+|--------|------|
+| ✅ | Audit append failures fail closed for security actions |
+| ✅ | Control booleans require real JSON booleans; unknown actors are rejected |
+| ✅ | `default-all` cannot silently make `session revoke` a no-op |
+| ✅ | Child commands get RLIMIT_CORE=0, FSIZE=256MiB, NPROC=512, NOFILE=1024 |
+| ✅ | Without `TETHER_MASTER_KEY`, startup requires explicit `TETHER_ALLOW_LOCAL_KEY=1` |
+| ✅ | Tripwire results return `allowed=false`; late results are audited |
+| ✅ | Trusted executable lookup no longer searches `/usr/local` first |
+| ✅ | systemd unit no longer makes `/home` read-only or forces mode 077 on service files |
+| ✅ | Fleet label prompt cancellation does not create a token |
+| ⬜ | Fleet list/revoke UI (CLI exists; TUI only creates) |
+| ⚠️ | Control-socket actor/session id is client-asserted. Same-UID callers can forge it; the real boundary is the OpenCode permission prompt plus the node hard floor. Documented in SECURITY.md. |
+
+### P3 — low / maintainability
+
+| Status | Item |
+|--------|------|
+| ✅ | Removed the duplicate/overwritten `DENY_EXECUTABLES` definition |
+| ✅ | HTTP and agent sockets have explicit read timeouts; IPv6 binds use AF_INET6 |
+| ✅ | `TETHER_SANS` entries are validated as private addresses/names |
+| ✅ | Expired tokens are purged at startup |
+| ✅ | Audit payload fields are truncated to 8 KiB |
+| ✅ | Fleet revocation no longer returns the token hash |
+| ⬜ | Dependency/base-image pinning and remaining MCP framing nits |
+| ⬜ | Live node-a re-test after this remediation batch |
+
 ## UI notes
 
 - The daemon gate is complete and does not depend on the plugin. A missing menu cannot

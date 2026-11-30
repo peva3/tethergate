@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import random
+import resource
 import shlex
 import shutil
 import signal
@@ -30,6 +31,7 @@ from . import PROTOCOL_VERSION, __version__
 from .policy import SAFE_PATH, evaluate
 from .tripwire import detect_tripwire
 from .protocol import (
+    MAX_LINE_BYTES,
     ConnectionClosed,
     LineBuffer,
     ProtocolError,
@@ -40,6 +42,38 @@ from .protocol import (
 LOG = logging.getLogger("tethergate.agent")
 MAX_OUTPUT_BYTES = 1024 * 1024
 EXEC_TIMEOUT_MAX = 300
+MAX_FILE_BYTES = 256 * 1024 * 1024
+MAX_PROCESSES = 512
+MAX_OPEN_FILES = 1024
+
+
+def _apply_resource_limits() -> None:
+    """Bound accidental or malicious resource exhaustion in the child."""
+    for kind, value in (
+        (resource.RLIMIT_CORE, 0),
+        (resource.RLIMIT_FSIZE, MAX_FILE_BYTES),
+        (resource.RLIMIT_NOFILE, MAX_OPEN_FILES),
+    ):
+        try:
+            resource.setrlimit(kind, (value, value))
+        except (OSError, ValueError):
+            pass
+    try:
+        resource.setrlimit(resource.RLIMIT_NPROC, (MAX_PROCESSES, MAX_PROCESSES))
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def _is_mountpoint(path: str) -> bool:
+    try:
+        with open("/proc/self/mountinfo", "r", encoding="utf-8") as handle:
+            for line in handle:
+                fields = line.split()
+                if len(fields) > 4 and fields[4] == path:
+                    return True
+    except OSError:
+        pass
+    return os.path.ismount(path)
 
 
 class ConfigError(RuntimeError):
@@ -184,7 +218,11 @@ class Agent:
             return
         request_id = str(message.get("request_id", ""))
         command = str(message.get("command", ""))
-        timeout = max(1, min(int(message.get("timeout", 30)), EXEC_TIMEOUT_MAX))
+        try:
+            requested_timeout = int(message.get("timeout", 30))
+        except (TypeError, ValueError, OverflowError):
+            requested_timeout = 30
+        timeout = max(1, min(requested_timeout, EXEC_TIMEOUT_MAX))
         if not request_id:
             return
         if self.exec_thread is not None and self.exec_thread.is_alive():
@@ -227,12 +265,33 @@ class Agent:
             }
         result.update({"type": "result", "request_id": request_id})
         try:
-            self._send(result)
+            self._send_result(result)
         except (OSError, ConnectionClosed, ProtocolError) as exc:
             LOG.warning("could not send result for %s: %s", request_id, exc)
         finally:
             if self.current_request == request_id:
                 self.current_request = None
+
+    def _send_result(self, result: dict[str, Any]) -> None:
+        """Send a result, shrinking output if the JSON line is too large."""
+        candidate = dict(result)
+        while (
+            len(
+                json.dumps(
+                    candidate, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+            )
+            + 1
+            > MAX_LINE_BYTES
+        ):
+            stdout = str(candidate.get("stdout", ""))
+            stderr = str(candidate.get("stderr", ""))
+            if not stdout and not stderr:
+                break
+            candidate["stdout"] = stdout[: max(0, len(stdout) // 2)]
+            candidate["stderr"] = stderr[: max(0, len(stderr) // 2)]
+            candidate["truncated"] = True
+        self._send(candidate)
 
     def run(self) -> None:
         backoff = 1.0
@@ -278,7 +337,7 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             "timed_out": False,
             "truncated": False,
         }
-    tripwire = detect_tripwire(command)
+    tripwire = detect_tripwire(command, read_files=True)
     if tripwire:
         return {
             "allowed": True,
@@ -333,6 +392,7 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             env=env,
             start_new_session=True,
             close_fds=True,
+            preexec_fn=_apply_resource_limits,
         )
         out_thread = threading.Thread(
             target=_read_capped,
@@ -394,10 +454,17 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             "truncated": False,
         }
     finally:
-        try:
-            shutil.rmtree(cwd, ignore_errors=True)
-        except OSError:
-            LOG.warning("could not remove temporary command directory %s", cwd)
+        if _is_mountpoint(cwd):
+            LOG.warning(
+                "command left a mount over its working directory %s; "
+                "refusing recursive cleanup",
+                cwd,
+            )
+        else:
+            try:
+                shutil.rmtree(cwd, ignore_errors=True)
+            except OSError:
+                LOG.warning("could not remove temporary command directory %s", cwd)
 
 
 def main(argv: list[str] | None = None) -> int:
