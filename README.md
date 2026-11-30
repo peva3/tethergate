@@ -28,7 +28,11 @@ LLM tool call goes rogue.
 - Local-only administration. MCP tools cannot enroll, revoke, or re-key nodes.
 - Immutable command denylist: no shell, no interpreters, no disk formatting, no raw
   device writes, no protected-system-tree mutations, no trusted-binary bypass.
-- Four MCP tools: list nodes, exec, policy check, audit tail.
+- Docker inventory and safe Compose image updates with a dry-run plan.
+- Encrypted backup planning/creation/restore, uploaded directly to an S3-compatible
+  destination with server-held credentials.
+- MCP tools: list nodes, exec, policy check, audit tail, container list/update,
+  backup plan/create/list/restore.
 - No public bind is possible: wildcard and globally routable addresses are refused at
   startup.
 
@@ -152,6 +156,19 @@ Then ask OpenCode to call `remote_list_nodes`, or run:
 remote_node_exec(node="workstation", command="uname -a")
 ```
 
+### Example task: update containers and back up data
+
+```text
+Look at the Docker containers on node "workstation".
+Run a dry-run update plan, then update only the Compose-managed services.
+Before updating, plan a backup of the important named volumes and upload it to the
+configured encrypted S3 destination. Report sizes, hashes, and any unmanaged containers.
+```
+
+The container path is deliberately not a generic Docker shell; see
+[docs/DOCKER-AND-BACKUPS.md](docs/DOCKER-AND-BACKUPS.md) for the exact safety boundary,
+backup strategy, S3 setup, and restore procedure.
+
 ## MCP tools
 
 | Tool | Purpose |
@@ -160,6 +177,12 @@ remote_node_exec(node="workstation", command="uname -a")
 | `remote_node_exec` | Run an argv command as root on one node, subject to policy |
 | `remote_policy_check` | Check a command without executing it |
 | `remote_audit_tail` | Recent decrypted audit entries plus hash-chain status |
+| `remote_containers_list` | Docker containers, images, state, mounts, Compose metadata |
+| `remote_containers_update` | Dry-run or apply image pulls + Compose recreation for safe projects |
+| `remote_backup_plan` | Named volumes, bind mounts, Compose files, and sizes |
+| `remote_backup_create` | Encrypted archive uploaded to the configured S3 destination |
+| `remote_backup_restore` | Download, verify, decrypt, and stage a restore on the node |
+| `remote_backup_list` | Recorded backup metadata |
 
 Deliberately absent: tools to enroll, revoke, rotate, or change policy. A model
 cannot expand its own access. Those operations are local CLI/socket actions.
@@ -167,8 +190,10 @@ cannot expand its own access. Those operations are local CLI/socket actions.
 ## Safety model in one paragraph
 
 Commands are split with `shlex` and executed **without a shell**. Shells, language
-interpreters, compilers, command wrappers, container runtimes, remote shells, disk
-formatting tools, raw-device writes, and bootloader/firmware tools are denied. The
+interpreters, compilers, command wrappers, remote shells, disk formatting tools,
+raw-device writes, and bootloader/firmware tools are denied. Generic `docker` remains
+denied; the narrow container tools above use fixed argv vectors and protected Compose
+projects. The
 executable must be root-owned and live under system binary/library trees, so copying
 `rm` to `/tmp` and calling it `x` does not work. File-mutating commands cannot touch
 protected trees such as `/etc`, `/boot`, `/usr`, `/home`, `/root`, `/var/lib`, `/dev`,
@@ -247,6 +272,7 @@ Docker or a real node.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [OpenCode setup](docs/OPENCODE.md)
+- [Docker maintenance and encrypted backups](docs/DOCKER-AND-BACKUPS.md)
 - [Command policy](docs/COMMAND-POLICY.md)
 - [Tailscale / network setup](docs/TAILSCALE.md)
 - [Security model and limitations](SECURITY.md)

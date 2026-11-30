@@ -25,6 +25,25 @@
 | 11 | ✅ | Deploy agent to real SSH node, verify systemd + mTLS + policy enforcement + uninstall |
 | 12 | ✅ | Final hardening review, lint/type checks, full test run, push |
 
+## Use-Case Sprint: Docker maintenance + backups
+
+Goal: an OpenCode session can inspect a node's Docker containers, safely update
+Compose-managed services, plan backups, create an encrypted backup, and upload it to
+an operator-configured remote S3-compatible destination.
+
+| # | Status | Description |
+|---|--------|-------------|
+| U1 | ✅ | Assess current workflow. Gap: generic `docker` is denied; no container inventory/update tool; no backup/upload pipeline |
+| U2 | ✅ | Agent-side safe Docker inventory (fixed `docker` calls, Compose labels, mounts, volumes, sizes) |
+| U3 | ✅ | Agent-side Compose update with protected-project validation and no arbitrary Docker flags |
+| U4 | ✅ | Backup plan: named volumes, bind mounts, Compose files, container metadata, size estimates |
+| U5 | ✅ | Backup create: tar.gz + AES-256-CTR + HMAC-SHA256, keys derived from master per backup |
+| U6 | ✅ | Server-side S3-compatible SigV4 presigned PUT/GET; credentials server-only; HTTP only for tests |
+| U7 | ✅ | Agent/server RPCs + MCP tools: container list/update, backup plan/create/list/restore |
+| U8 | ✅ | Tests: 112 pass; container validation, update argv, backup round-trip, restore, S3 botocore vector, upload mock |
+| U9 | ✅ | Real-node: inspected ollama + disposable project, applied Compose update, created encrypted backup, restored and verified `hello.txt`, cleaned up |
+| U10 | ✅ | Docs, TODO, final build/tests, commit/push |
+
 ## Completed Sprints
 
 | Sprint | Status | Deliverable |

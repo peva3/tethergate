@@ -112,6 +112,21 @@ Residual risks: `apt install` executes maintainer scripts as root; allowed servi
 be restarted; allowed read commands can exfiltrate data; a compromised node can ignore
 its agent; TOCTOU races are possible on an already-compromised node.
 
+## Docker operations and backups
+
+Generic `docker` remains denied to `remote_node_exec`. The agent exposes fixed
+operations only (inventory, Compose pull/up, backup, restore). Compose updates are
+restricted to projects whose working directory and config files are inside protected
+trees and are not group/world writable. The model cannot supply Docker flags, mounts,
+privileged options, or arbitrary Compose files.
+
+This is still a high-trust capability: Docker daemon access is root-equivalent, and
+`docker compose pull` executes an image supplied by the registry. The tool does not
+roll back a bad image and does not quiesce databases. Back up before updating and
+validate restores. S3 credentials remain server-side; the node receives only a
+short-lived presigned URL for one object. Backups are encrypted on the node before
+upload, with keys derived from the master key and sent over mTLS only.
+
 ## Docker hardening
 
 The Compose service uses:
