@@ -21,13 +21,16 @@ Add this to a project `opencode.json` or to `~/.config/opencode/opencode.json`:
 }
 ```
 
-The plugin is optional; without it, use the CLI grant commands below. It adds a
-TUI `/tethergate` panel and a server-side `/tethergate` slash command for the web
-and desktop clients. The plugin invokes the same CLI and cannot bypass the daemon.
+The plugin is required for administration. It adds a TUI `/tethergate` panel and a
+server-side `/tethergate` slash command for the web and desktop clients. Every access
+change goes through OpenCode's native permission prompt; the model cannot approve it.
+There is no supported "grant from the terminal" workflow.
 
 Important:
 
 - Use `-i`, not `-it`. A TTY corrupts MCP's JSON stream.
+- The `docker exec` in the MCP config is only the stdio launch path for the local
+  bridge. It is not an authorization step; access changes go through `/tethergate`.
 - The container name must match Compose (`tethergate`).
 - The Docker CLI must be available to the process running OpenCode and must be able to
   reach the Docker daemon that runs the container. If OpenCode runs on a different host,
@@ -47,25 +50,31 @@ node-facing calls unless that session has an explicit grant. Calls without a ses
 are refused. This is a UX authorization gate, not authentication: the session id is a
 correlation value, and the node hard floor remains the security boundary.
 
-```bash
-docker exec tethergate tethergate session grant ses_... --all
-docker exec tethergate tethergate session grant ses_... --node workstation --ttl 3600
-docker exec tethergate tethergate session revoke ses_...
-docker exec tethergate tethergate session list
-docker exec tethergate tethergate access show
-# explicit opt-in only:
-docker exec tethergate tethergate access default all --yes
+Use the OpenCode UI:
+
+```text
+/tethergate                     show this session's access
+/tethergate grant all
+/tethergate grant workstation,backup
+/tethergate revoke
+/tethergate default deny
+/tethergate default all --yes
+/tethergate node add workstation
+/tethergate node list
+/tethergate node revoke workstation
 ```
 
-Get the current id from the TUI `/tethergate` panel when available, or from
-`/sessions`/the session URL. The CLI rejects malformed ids.
+In the TUI, `/tethergate` opens a menu with the same actions. Every grant, node
+enrollment, node revoke, and default change forces a native OpenCode permission
+prompt. The plugin sets the permission effect to **ask** for `tethergate.*` actions even
+if the agent's normal rules would auto-allow them; the model cannot answer the prompt.
+The plugin also rejects model shell calls to the admin CLI or `docker exec`.
 
 The TUI panel and web command are specified in
 [SESSION-GATING.md](SESSION-GATING.md) and implemented in
 [`opencode-plugin/`](../opencode-plugin/README.md). The backend gate is enforced
-without either UI, so a missing menu cannot silently grant access. A footer status
-pill and a browser GUI panel are follow-ups; the TUI menu and `/tethergate` command
-are available now.
+without either UI, so a missing menu cannot silently grant access. A browser GUI panel
+is a follow-up; the TUI menu and `/tethergate` command are available now.
 
 OpenCode may namespace tool names with the server name (for example
 `tethergate_remote_node_exec`). The underlying tools are:
@@ -116,14 +125,17 @@ at 50 entries.
 
 There is intentionally no `remote_node_add`, `remote_node_revoke`, or policy-editing
 tool. A model cannot grant itself access to a new machine or weaken the hard floor.
-Use the local CLI:
+Use the OpenCode UI:
 
-```bash
-docker exec tethergate tethergate node add workstation
-docker exec tethergate tethergate node revoke workstation
-docker exec tethergate tethergate audit tail --limit 20
-docker exec tethergate tethergate audit verify
+```text
+/tethergate node add workstation
+/tethergate node list
+/tethergate node revoke workstation
 ```
+
+Node enrollment and revocation force an OpenCode permission prompt as well. The local
+CLI remains for tests and break-glass recovery, but it is not the documented operator
+path and the plugin blocks model shell attempts to invoke it.
 
 ## Suggested agent workflow
 
@@ -144,7 +156,7 @@ docker exec tethergate tethergate audit verify
 | MCP server not listed | Invalid JSON config or OpenCode not restarted. Run `opencode mcp list` if your version supports it. |
 | Tool call hangs | The node is executing a long command or is unreachable; the server returns a timeout after `timeout + 10s`. |
 | `certificate is not active` | Node was revoked. Enroll under a new name. |
-| `no tethergate grant` | Grant this OpenCode session: `tethergate session grant ses_... --all`. |
+| `no tethergate grant` | Run `/tethergate` and grant this session; the model cannot do it. |
 | Installer fails TLS | Server certificate SAN does not match `TETHER_PUBLIC_HOST`; set it to the address nodes use and restart. |
 
 ## Security expectations for agents

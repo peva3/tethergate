@@ -18,6 +18,16 @@ function fakeRunner() {
     if (args[0] === "node" && args[1] === "list") {
       return JSON.stringify(state.nodes)
     }
+    if (args[0] === "node" && args[1] === "add") {
+      return JSON.stringify({
+        name: args[2],
+        command: `curl https://example/install/${args[2]}`,
+        expires_at: 123,
+      })
+    }
+    if (args[0] === "node" && args[1] === "revoke") {
+      return ""
+    }
     if (args[0] === "access" && args[1] === "show") {
       return JSON.stringify({
         default: state.defaultAccess,
@@ -97,6 +107,23 @@ test("default-all requires explicit confirmation and changes effective access", 
   assert.equal(data.defaultAccess, "all")
   assert.equal(data.grantAll, true)
   assert.equal(data.grantNodes.length, 0)
+})
+
+test("node enrollment returns the installer command and revoke is argv-safe", async () => {
+  const { state, service } = fakeRunner()
+  const created = await service.nodeAdd("node-a")
+  assert.equal(created.name, "node-a")
+  assert.match(created.command, /^curl /)
+  assert.equal(created.expiresAt, 123)
+  assert.ok(
+    state.calls.some(
+      (args) => args.join(" ") === "node add node-a --json",
+    ),
+  )
+  await service.nodeRevoke("node-a")
+  assert.ok(
+    state.calls.some((args) => args.join(" ") === "node revoke node-a"),
+  )
 })
 
 test("invalid session ids and node names are rejected before spawning", async () => {

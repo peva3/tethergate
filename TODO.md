@@ -36,18 +36,37 @@ small and aligned with remote command access.
 | C12 | ✅ | Rename GitHub repo, package, CLI, plugin, agent, paths, env vars, docs to Tethergate |
 | C13 | ✅ | Rename verification: 99 pytest, 4 Node, ruff/compile, Docker 0.3.0, real node-a install/exec/revoke/uninstall |
 | C14 | ✅ | Push v0.3.0 rename commit and confirm GitHub repository metadata |
+| C15 | ✅ | Remove authorization from the docker-exec/CLI workflow; UI is the only supported path |
+| C16 | ✅ | Force OpenCode **Ask** permission for every `tethergate.*` authorization RPC |
+| C17 | ✅ | Block model shell calls to admin CLI / `docker exec` via tool+shell hooks |
+| C18 | ✅ | TUI/slash node enrollment and revocation; docs/README rewritten around `/tethergate` |
+| C19 | ✅ | Run Node/Python tests, lint, Docker build, and verify plugin load |
+| C20 | ✅ | Push the in-OpenCode authorization gate and docs rewrite |
 
 ## UI notes
 
 - The daemon gate is complete and does not depend on the plugin. A missing menu cannot
   grant access; a caller without a grant is denied.
+- Authorization is permission-gated in the plugin: every grant/revoke/node/default RPC
+  calls `ctx.permission.assert`, and a permission hook forces **ask** for
+  `tethergate.*` even when agent rules would auto-allow.
+- Shell guards reject model attempts to invoke the admin CLI or `docker exec`.
 - TUI: `/tethergate` uses `ctx.ui.router.current()`, `ctx.ui.dialog.select/confirm`,
-  and `ctx.keymap.layer`, mirroring DCP's V2 TUI pattern. No footer pill yet.
+  and `ctx.keymap.layer`, mirroring DCP's V2 TUI pattern. It also enrolls/revokes
+  nodes. No footer pill yet.
 - Web/Desktop: the server plugin registers `/tethergate` as a server command, so it
   works without browser GUI plugin loading. Browser GUI panels are still experimental
   upstream (OpenCode 2.4.x); do not depend on them.
-- The plugin service is unit-tested with a fake CLI runner; live dialog rendering is not
-  exercised by this headless harness.
+- The plugin service is unit-tested with a fake CLI runner; setup.js has a fake
+  OpenCode context test covering forced-ask permission, denied approval, command RPC,
+  node enrollment, and shell guards. Live dialog/permission rendering still requires a
+  real terminal.
+- Real plugin load was verified with `opencode run --standalone` in a temporary project:
+  OpenCode logged `loading plugin ... tethergate/opencode-plugin`, loaded `setup.js`,
+  and produced no plugin error. The local model endpoint was unavailable, so no model
+  turn ran; the permission dialog itself still needs a live TUI check.
+- This sprint: **16/16 Node tests**, pytest/ruff/compileall clean, Docker
+  `tethergate:0.3.0` rebuilt, Compose config valid, image runs as uid 10001.
 
 ## Verification — v0.3.0 rename
 
@@ -91,8 +110,10 @@ small and aligned with remote command access.
 
 - **Threat model:** OpenCode models are untrusted tool callers. The MCP server is a local
   privilege boundary; node agents are the authoritative policy enforcement point.
-- **No remote administration:** enrolling/revoking nodes is local-only (Unix socket / CLI).
-  MCP tools cannot create, revoke, or re-key nodes.
+- **No model authorization:** MCP tools cannot grant, revoke, enroll, or re-key nodes.
+  Those actions exist only as permission-gated OpenCode plugin RPCs; every change
+  forces a human **Ask** prompt. The admin CLI remains for tests/break-glass but is
+  blocked for model shell tools.
 - **Transport:** HTTPS with SPKI pinning for bootstrap; mutual TLS for persistent agent
   channels; private-address bind validation; wildcard/public binds are refused.
 - **At rest:** CA private key is encrypted with a master key; audit command/result

@@ -2,9 +2,14 @@
 
 Adds the session-access menu to OpenCode and a server-side `/tethergate` command.
 
-The plugin never talks to a node directly. It calls the local `tethergate` CLI
-(`docker exec -i tethergate tethergate …` by default), which uses the daemon's
-Unix control socket. The daemon remains the enforcement point.
+The plugin never talks to a node directly. Its server part calls the local
+`tethergate` daemon through the control socket and the daemon remains the enforcement
+point. You do not run `docker exec` or the CLI to authorize a session; that path is
+internal and blocked for model shell tools.
+
+Every authorization RPC first calls `ctx.permission.assert`. The plugin registers a
+permission hook that forces **Ask** for `tethergate.*` actions even if the agent's
+normal rules auto-allow them. The model cannot answer the prompt.
 
 ## Install
 
@@ -51,13 +56,19 @@ Run `/tethergate`:
 - **Grant all nodes** — this session may use every currently enrolled node.
 - **Choose nodes…** — toggle a subset; offline nodes are disabled.
 - **Revoke this session** — remove the explicit grant.
+- **Enroll a node…** — create a one-time installer and display the command.
+- **Revoke a node…** — disable a node certificate immediately.
 - **Default for new sessions** — toggle deny/all. Switching to all requires a
-  second confirmation dialog and is audited.
+  confirmation dialog and a permission prompt.
 
-The menu is modeled on the DCP plugin's TUI part: a keymap palette command, the
-current session from `ctx.ui.router.current()`, and native
-`ctx.ui.dialog.select` / `confirm` dialogs. It uses the session RPC so the TUI
-does not need host access to the Docker socket or database.
+Each change triggers a native OpenCode permission prompt. The menu is modeled on the
+DCP plugin's TUI part: a keymap palette command, the current session from
+`ctx.ui.router.current()`, and native `ctx.ui.dialog.select` / `confirm` dialogs.
+
+The plugin also installs `tool.execute.before` and shell guards. A model that tries
+`tethergate session …`, `tethergate access …`, `tethergate node …`, or
+`docker exec … tethergate …` through a shell is blocked with a message pointing at
+`/tethergate`.
 
 ## Web and desktop
 
@@ -71,6 +82,9 @@ through the model, so it works wherever server commands are exposed:
 /tethergate revoke
 /tethergate default deny
 /tethergate default all --yes
+/tethergate node add node-a
+/tethergate node list
+/tethergate node revoke node-a
 ```
 
 The server-side command is the compatibility path. Third-party GUI panels in
@@ -96,10 +110,13 @@ live OpenCode TUI session to exercise interactively.
 
 - Grant/revoke calls are argv vectors, never shell strings. Session ids and node
   names are validated before spawning.
-- The plugin cannot enroll or revoke nodes, change policy, or read the audit
-  database directly.
+- Grant, revoke, node enrollment, node revocation, and default-all all call
+  `ctx.permission.assert`. The `permission.hook("evaluate")` forces **Ask** for
+  `tethergate.*`, so agent auto-allow rules do not silently authorize access.
 - `default all` is refused without explicit `--yes` / a confirmation dialog and
   is audited by the daemon.
+- Model shell attempts to invoke the admin CLI or `docker exec` are rejected by
+  `tool.execute.before` and `shell.hook("create.before")`.
 - The session id is supplied by OpenCode as `_meta["ai.opencode/sessionID"]`.
   It is a correlation value, not an authentication token. The node hard floor is
   still the security boundary; see [../docs/SESSION-GATING.md](../docs/SESSION-GATING.md).

@@ -62,6 +62,46 @@ export default Plugin.define({
       }
     }
 
+    async function enrollNode(sessionID) {
+      const name = await ctx.ui.dialog.prompt({
+        title: "tethergate · enroll node",
+        placeholder: "node name (letters, digits, . _ -)",
+      })
+      if (!name) return
+      const data = await rpc.nodeAdd({ name, sessionID }, where())
+      await ctx.ui.dialog.alert({
+        title: `tethergate · ${data.name}`,
+        message: `Run this on the node as root:\n\n${data.command}`,
+      })
+    }
+
+    async function revokeNode(sessionID) {
+      const result = await rpc.nodeList({}, where())
+      const active = result.nodes.filter((node) => node.status === "active")
+      if (active.length === 0) {
+        toast("No active nodes to revoke", "warning")
+        return
+      }
+      const node = await ctx.ui.dialog.select({
+        title: "tethergate · revoke node",
+        options: active.map((entry) => ({
+          title: entry.name,
+          value: entry.name,
+          description: `${entry.online ? "online" : "offline"} · revoking closes its agent`,
+        })),
+      })
+      if (!node) return
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: `Revoke ${node}?`,
+        message:
+          "The node's certificate will stop working immediately. Re-enrollment requires a new node name.",
+        label: { confirm: "Revoke node", cancel: "Cancel" },
+      })
+      if (!confirmed) return
+      await rpc.nodeRevoke({ node, sessionID }, where())
+      toast(`Revoked node ${node}`)
+    }
+
     async function menu() {
       const sessionID = activeSession()
       if (!sessionID) {
@@ -91,6 +131,20 @@ export default Plugin.define({
             description: "Remove all tethergate access",
           })
         }
+        options.push(
+          {
+            title: "Enroll a node…",
+            value: "node-add",
+            description: "Create a one-time installer command",
+            category: "Nodes",
+          },
+          {
+            title: "Revoke a node…",
+            value: "node-revoke",
+            description: "Disable a node certificate immediately",
+            category: "Nodes",
+          },
+        )
         options.push({
           title: `Default for new sessions: ${data.defaultAccess}`,
           value: "default",
@@ -120,6 +174,14 @@ export default Plugin.define({
           toast("Revoked this session's access")
           return
         }
+        if (choice === "node-add") {
+          await enrollNode(sessionID)
+          return
+        }
+        if (choice === "node-revoke") {
+          await revokeNode(sessionID)
+          return
+        }
         if (choice === "default") {
           const next = data.defaultAccess === "all" ? "deny" : "all"
           if (next === "all") {
@@ -132,7 +194,7 @@ export default Plugin.define({
             if (!confirmed) return
           }
           const result = await rpc.setDefault(
-            { mode: next, confirm: true },
+            { mode: next, confirm: true, sessionID },
             where(),
           )
           toast(`Default access for new sessions: ${result.default}`)

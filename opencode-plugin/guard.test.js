@@ -1,0 +1,46 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+
+import {
+  approvalFor,
+  assertNoAdminShell,
+  commandFromInput,
+} from "./guard.js"
+
+test("blocks direct and docker-exec authorization paths", () => {
+  for (const command of [
+    "tethergate session grant ses_abc --all",
+    "sudo tethergate access default all --yes",
+    "docker exec tethergate tethergate session grant ses_abc --all",
+    "docker exec -i tethergate tethergate node add workstation",
+  ]) {
+    assert.throws(() => assertNoAdminShell(command), /\/tethergate/)
+  }
+})
+
+test("does not block ordinary shell use", () => {
+  for (const command of [
+    "grep -R tethergate README.md",
+    "docker compose ps",
+    "systemctl status tethergate-agent",
+  ]) {
+    assert.doesNotThrow(() => assertNoAdminShell(command))
+  }
+})
+
+test("extracts the command field from shell tool input", () => {
+  assert.equal(commandFromInput({ command: "uname -a" }), "uname -a")
+  assert.equal(commandFromInput({ cmd: "id" }), "id")
+  assert.equal(commandFromInput("pwd"), "pwd")
+})
+
+test("approval resources include the session and requested scope", () => {
+  const approval = approvalFor("ses_test-one", "grant", ["scope:all"], "grant all")
+  assert.equal(approval.action, "tethergate.session.grant")
+  assert.deepEqual(approval.resources, ["ses_test-one", "scope:all"])
+  assert.equal(approval.metadata.plugin, "tethergate")
+  assert.throws(
+    () => approvalFor("ses_test-one", "nonsense", [], ""),
+    /unknown approval/,
+  )
+})

@@ -40,6 +40,16 @@ const sessionInput = {
   additionalProperties: false,
 }
 
+const nodeChangeInput = {
+  type: "object",
+  properties: {
+    sessionID: { type: "string" },
+    node: { type: "string" },
+  },
+  required: ["sessionID", "node"],
+  additionalProperties: false,
+}
+
 export const Tethergate = Rpc.define({
   id: "tethergate",
   methods: {
@@ -71,14 +81,60 @@ export const Tethergate = Rpc.define({
       input: sessionInput,
       output: snapshotSchema,
     },
+    nodeList: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          nodes: { type: "array", items: nodeSchema },
+        },
+        required: ["nodes"],
+        additionalProperties: false,
+      },
+    },
+    nodeAdd: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          name: { type: "string" },
+        },
+        required: ["sessionID", "name"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          command: { type: "string" },
+          expiresAt: { type: ["integer", "null"] },
+        },
+        required: ["name", "command", "expiresAt"],
+        additionalProperties: false,
+      },
+    },
+    nodeRevoke: {
+      input: nodeChangeInput,
+      output: {
+        type: "object",
+        properties: { node: { type: "string" } },
+        required: ["node"],
+        additionalProperties: false,
+      },
+    },
     setDefault: {
       input: {
         type: "object",
         properties: {
+          sessionID: { type: "string" },
           mode: { type: "string", enum: ["deny", "all"] },
           confirm: { type: "boolean" },
         },
-        required: ["mode", "confirm"],
+        required: ["sessionID", "mode", "confirm"],
         additionalProperties: false,
       },
       output: {

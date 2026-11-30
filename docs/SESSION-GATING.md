@@ -1,8 +1,8 @@
 # Per-session access gating
 
-Status: implemented in the daemon, CLI, and `opencode-plugin/`; the TUI dialog
-flow and server-side web command are included. Live interactive TUI validation
-still needs a real terminal session.
+Status: implemented in the daemon and `opencode-plugin/`; the TUI dialog flow,
+server-side web command, forced-ask permission gate, and shell guard are included.
+Live interactive TUI validation still needs a real terminal session.
 
 ## Goal
 
@@ -90,10 +90,12 @@ make web access depend on that in 2.4.x.
 
 For the first version:
 
-- TUI: full menu and status pill.
-- Web/Desktop: slash command plus CLI/HTTP-free RPC. A GUI panel can be added
-  when web GUI plugin loading is stable.
-- Everywhere: `tethergate session ...` CLI as the source of truth.
+- TUI: full `/tethergate` menu with access and node management.
+- Web/Desktop: the same actions through the server-side `/tethergate` command. A GUI
+  panel can be added when web GUI plugin loading is stable.
+- Everywhere: the plugin RPC is the only supported authorization surface. It calls
+  `ctx.permission.assert` and forces an **Ask** prompt for every `tethergate.*` action.
+  There is no supported terminal grant command.
 
 ## Data model
 
@@ -131,24 +133,40 @@ not silently move a grant.
 `remote_policy_check` is not gated: it does not contact a node and reveals only
 the public policy.
 
-Local operator CLI commands (`status`, `node ...`, `session ...`,
-`audit ...`) are not session-gated. The Unix control socket is local-only and
-mode 0600.
+The local Unix control socket (and the break-glass CLI that uses it) is not
+session-gated; it is local-only, mode 0600, and never exposed through MCP. The
+supported operator path is the permission-gated OpenCode plugin.
 
-## CLI
+## Authorization surface
 
-```bash
-tethergate access show
-tethergate access default deny            # explicit, default
-tethergate access default all --yes       # explicit opt-in for all sessions
-tethergate session list
-tethergate session grant ses_... --all
-tethergate session grant ses_... --node node-a --node workstation --ttl 3600
-tethergate session revoke ses_...
+The supported surface is the OpenCode plugin, not the CLI:
+
+```text
+/tethergate                     show this session's access
+/tethergate grant all
+/tethergate grant node-a,workstation
+/tethergate revoke
+/tethergate default deny
+/tethergate default all --yes
+/tethergate node add workstation
+/tethergate node list
+/tethergate node revoke workstation
 ```
 
-`session grant` prints the session, scope, expiry, and the node names. It never
-grants by session title alone; the id is required.
+The server plugin resolves the **real session id** from the command context or the
+active TUI session; the user never types a `ses_...` id. Every grant, revoke, node
+change, and default-policy change calls `ctx.permission.assert` with an action such as
+`tethergate.session.grant`. The plugin registers a `permission.hook("evaluate")` that
+changes any non-deny `tethergate.*` decision to **ask**, so an agent-level "allow all"
+rule cannot silently approve it. An explicit user deny still wins.
+
+The plugin also registers `tool.execute.before` and `shell.hook("create.before")`
+guards. A model that tries to run `tethergate session …`, `tethergate access …`,
+`tethergate node …`, or `docker exec … tethergate …` through a shell gets an error
+telling it to use `/tethergate`.
+
+The local CLI still exists for tests, packaging, and break-glass recovery, but it is
+not documented as an operator path. It is not reachable through MCP tools.
 
 ## TUI
 
@@ -161,10 +179,10 @@ grants by session title alone; the id is required.
   `dialog.select`) and allows selecting multiple nodes.
 - Changing the default requires a confirmation dialog with the exact text
   "Allow every new session to access every node?".
-- A footer status pill shows `remote: off`, `remote: 2 nodes`, or
-  `remote: all`.
-- Grant changes go through the server plugin RPC, which invokes the local
-  `tethergate` control client. The TUI never writes the database directly.
+- The menu also has **Enroll a node…** and **Revoke a node…**.
+- Grant changes go through the server plugin RPC. The RPC handler first calls
+  `ctx.permission.assert`, then invokes the local `tethergate` control client. The TUI
+  never writes the database directly and never runs a shell.
 
 ## Web/Desktop
 
@@ -175,10 +193,13 @@ In 2.4.x, web gets a server-registered slash command:
 /tethergate grant all
 /tethergate grant node-a
 /tethergate revoke
+/tethergate node add node-a
+/tethergate node revoke node-a
 ```
 
-The command executes in the server plugin, not through the model. When web GUI
-plugin support becomes stable, the same RPC methods power a GUI panel.
+The command executes in the server plugin, not through the model, and uses the same
+permission-gated RPC methods as the TUI. When web GUI plugin support becomes stable,
+the same RPC methods power a GUI panel.
 
 ## Why not use OpenCode permissions only?
 
@@ -189,6 +210,29 @@ server plugin hook that denies `tethergate_*` for ungranted sessions. It makes
 the denial immediate and removes the tools from the model's effective list, but
 the MCP server repeats the check so a plugin failure cannot grant access.
 
+## Rogue-model defenses
+
+1. **No authorization tools.** MCP exposes only list, exec, policy-check, and audit.
+   There is no `grant`, `revoke`, `node_add`, or `default` tool for a model to call.
+2. **Human permission gate.** Every authorization RPC calls
+   `ctx.permission.assert`. The plugin's permission hook forces `ask` for
+   `tethergate.*`, so an agent rule that auto-allows other tools does not auto-approve
+   access changes. The prompt is answered by a person in the TUI/web UI.
+3. **Shell guard.** `tool.execute.before` and `shell.hook("create.before")` reject
+   model shell commands that try to invoke the admin CLI or `docker exec` against the
+   container. This closes the obvious copy-paste escape.
+4. **Backend enforcement.** Even if a client calls the RPC directly, it still hits the
+   permission prompt. The daemon still enforces the grant and the node still enforces
+   the hard-floor policy.
+5. **No grant persistence by default.** The authorization calls do not pass `save`, so
+   the permission prompt does not create a durable "always allow" rule.
+
+Residual boundary: a process running as the OpenCode user with unrestricted host shell
+and Docker control is outside the plugin's trust boundary. It could call the daemon or
+edit local state directly. Do not give an untrusted model unrestricted host shell or
+Docker socket access; the shell guard is a backstop, not an OS sandbox. The node
+hard-floor policy still prevents irreversible node damage even then.
+
 ## Failure behavior
 
 - Missing `_meta`: deny with "call did not include an OpenCode session id".
@@ -197,4 +241,6 @@ the MCP server repeats the check so a plugin failure cannot grant access.
   privileged call, so the opt-in is visible.
 - Grant changes audit `session_grant`, `session_revoke`, and
   `session_default_change` with actor `operator:local`.
+- A rejected or cancelled OpenCode permission prompt means the RPC rejects before the
+  daemon changes state; no grant is written.
 - Denials audit `session_denied` with the session id encrypted in the payload.

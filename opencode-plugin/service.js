@@ -32,6 +32,28 @@ export class TethergateService {
     }
   }
 
+  async nodeList() {
+    const nodes = await this._json(["node", "list", "--json"])
+    return Array.isArray(nodes) ? nodes : []
+  }
+
+  async nodeAdd(name) {
+    name = TethergateService.validateNode(name)
+    const data = await this._json(["node", "add", name, "--json"])
+    return {
+      name: String(data.name),
+      command: String(data.command),
+      expiresAt:
+        typeof data.expires_at === "number" ? data.expires_at : null,
+    }
+  }
+
+  async nodeRevoke(name) {
+    name = TethergateService.validateNode(name)
+    await this.run(["node", "revoke", name])
+    return { node: name }
+  }
+
   async snapshot(sessionID) {
     sessionID = TethergateService.validateSession(sessionID)
     const [nodes, access] = await Promise.all([

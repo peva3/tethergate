@@ -47,6 +47,9 @@ def _cmd_node_add(args: argparse.Namespace) -> int:
         socket_path=args.socket,
         timeout=15,
     )
+    if getattr(args, "json", False):
+        print(json.dumps(data, indent=2, default=str))
+        return 0
     print(f"Enrollment token created for {data['name']!r}.")
     print(f"Expires: {_format_time(data.get('expires_at'))}")
     print("Run this on the node:")
@@ -298,6 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     node_add.add_argument(
         "--ttl", type=int, default=900, help="token lifetime in seconds (default 900)"
     )
+    node_add.add_argument("--json", action="store_true")
     node_add.add_argument("--socket")
     node_add.set_defaults(func=_cmd_node_add)
     node_list = node_sub.add_parser("list", help="list nodes")

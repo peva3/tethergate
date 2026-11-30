@@ -174,6 +174,12 @@ def test_cli_json_contract_used_by_opencode_plugin(running_server, tmp_path):
     assert access["session_grants"][0]["session_id"] == session_id
     nodes = json.loads(_cli(server, "node", "list", "--json").stdout)
     assert nodes[0]["name"] == "node-e2e"
+    created = json.loads(
+        _cli(server, "node", "add", "new-node", "--json").stdout
+    )
+    assert created["name"] == "new-node"
+    assert created["token"]
+    assert created["command"].startswith("curl ")
     revoked = _cli(server, "session", "revoke", session_id)
     assert revoked.returncode == 0, revoked.stderr
     assert json.loads(_cli(server, "session", "list", "--json").stdout) == []

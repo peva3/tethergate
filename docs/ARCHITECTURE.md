@@ -6,7 +6,8 @@
 |-----------|------------|----------------|
 | `tethergate serve` | Server host, Docker | HTTPS bootstrap/enrollment, mTLS agent channel, local control socket, state, audit |
 | `tethergate mcp` | Same container, launched by OpenCode via `docker exec` | MCP stdio ↔ Unix-socket bridge |
-| `tethergate` CLI | Same container / operator | Local-only enrollment, revoke, status, audit, policy check |
+| OpenCode plugin | OpenCode server + TUI | `/tethergate` menu/command, forced-ask permissions, shell guard |
+| `tethergate` CLI | Same container / internal | Control-socket client used by the plugin; break-glass/tests only |
 | `tethergate.agent` | Each node, root under systemd | Outbound mTLS client, local hard-floor policy, command execution |
 
 The server is the only component with a network listener. Nodes never listen.
@@ -26,9 +27,12 @@ the host's Tailscale/LAN interface.
 
 ## Enrollment sequence
 
-1. Operator runs `tethergate node add NAME`. The server creates a 32-byte token,
-   stores only SHA-256(token), sets a TTL (default 15 minutes), invalidates older
-   unused tokens for that name, and prints a one-liner containing the token.
+1. Operator runs `/tethergate node add NAME` in OpenCode (TUI menu or slash command)
+   and approves the permission prompt. The plugin calls the local CLI; the server
+   creates a 32-byte token, stores only SHA-256(token), sets a TTL (default 15
+   minutes), invalidates older unused tokens for that name, and returns a one-liner
+   containing the token. The TUI displays the one-liner and the server command posts it
+   into the session.
 2. The node runs the one-liner as root. `curl` connects with `-k` **plus**
    `--pinnedpubkey sha256//…`. Pinning authenticates the exact server public key even
    though the node does not yet trust the private CA.
@@ -48,6 +52,26 @@ the host's Tailscale/LAN interface.
 Token replay, expiry, and duplicate names are rejected. Enrollment is idempotent on
 the node: if config, key, and certificate already exist, re-running the one-liner
 restarts the service before attempting any download (the token is single-use).
+
+## Authorization flow
+
+```text
+TUI /tethergate menu ─┐
+                      ├─> server plugin RPC
+web /tethergate  ─────┘        │
+                               ├─ ctx.permission.assert (forced Ask)
+                               ├─ permission hook: allow/ask -> ask
+                               └─ local CLI -> Unix control socket -> daemon
+```
+
+The MCP tools have no grant/revoke/enroll methods. Every `tethergate.*` permission
+action is forced to **ask**, even if the agent's normal rules allow it. The model
+cannot answer the prompt. `tool.execute.before` and `shell.hook("create.before")`
+reject model shell commands that try to run the admin CLI or `docker exec` against the
+container. The daemon still enforces session grants independently of the plugin.
+
+Residual boundary: a process with unrestricted host shell and Docker control can call
+the daemon directly. The shell guard is a backstop, not an OS sandbox.
 
 ## Agent protocol
 
