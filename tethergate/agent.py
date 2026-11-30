@@ -28,6 +28,7 @@ from typing import Any
 
 from . import PROTOCOL_VERSION, __version__
 from .policy import SAFE_PATH, evaluate
+from .tripwire import detect_tripwire
 from .protocol import (
     ConnectionClosed,
     LineBuffer,
@@ -273,6 +274,20 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             "exit_code": None,
             "stdout": "",
             "stderr": decision.reason,
+            "duration_ms": int((time.monotonic() - started) * 1000),
+            "timed_out": False,
+            "truncated": False,
+        }
+    tripwire = detect_tripwire(command)
+    if tripwire:
+        return {
+            "allowed": True,
+            "tripwire": True,
+            "reason": tripwire,
+            "rule": "tripwire",
+            "exit_code": None,
+            "stdout": "",
+            "stderr": "",
             "duration_ms": int((time.monotonic() - started) * 1000),
             "timed_out": False,
             "truncated": False,

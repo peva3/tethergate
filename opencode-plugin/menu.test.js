@@ -8,6 +8,7 @@ function data(overrides = {}) {
     defaultAccess: "deny",
     grantAll: false,
     grantNodes: [],
+    nodes: [],
     ...overrides,
   }
 }

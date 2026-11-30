@@ -71,6 +71,28 @@ def test_node_auth_and_revoke(store):
     assert store.get_node(node["id"])["status"] == "revoked"
 
 
+def test_quarantine_blocks_auth_until_operator_reactivates(store):
+    info = store.add_enrollment_token("trip-node", 900)
+    node = store.consume_enrollment_token(
+        info["token"],
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "host",
+        "9" * 64,
+        "serial",
+        "0.3.0",
+    )
+    assert store.authenticate_node("9" * 64) is not None
+    quarantined = store.quarantine_node(node["id"], "shell payload")
+    assert quarantined["status"] == "quarantined"
+    assert quarantined["quarantine_reason"] == "shell payload"
+    assert store.authenticate_node("9" * 64) is None
+    assert store.node_count()["quarantined"] == 1
+    reactivated = store.reactivate_node(node["id"])
+    assert reactivated["status"] == "active"
+    assert store.authenticate_node("9" * 64) is not None
+    assert store.reactivate_node(node["id"]) is None
+
+
 def test_audit_payload_is_encrypted_and_chain_detects_tampering(store):
     store.append_audit(
         actor="mcp",

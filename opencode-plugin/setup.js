@@ -116,7 +116,13 @@ export async function runCommand(rpc, service, sessionID, text) {
       await rpc.nodeRevoke({ node, sessionID })
       return `Revoked node ${node}.`
     }
-    return "usage: /tethergate node list | node add NAME | node revoke NAME"
+    if (sub === "reset") {
+      const node = parts[2]
+      if (!node) return "usage: /tethergate node reset NAME"
+      await rpc.nodeReactivate({ node, sessionID })
+      return `Re-enabled node ${node}.`
+    }
+    return "usage: /tethergate node list | node add NAME | node revoke NAME | node reset NAME"
   }
   return "usage: /tethergate [grant all | grant node1,node2 | revoke | default deny | default all --yes | node add NAME | node list | node revoke NAME]"
 }
@@ -205,6 +211,18 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
         ),
       )
       return service.nodeRevoke(input.node)
+    },
+    nodeReactivate: async (input) => {
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          [`node:${input.node}`, "action:reactivate"],
+          `Re-enable quarantined node ${input.node}?`,
+        ),
+      )
+      return service.nodeReactivate(input.node)
     },
     setDefault: async (input) => {
       await requireApproval(

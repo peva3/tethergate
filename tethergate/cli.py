@@ -94,6 +94,16 @@ def _cmd_node_revoke(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_node_reset(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "nodes.reactivate", "node": args.node},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(f"Re-enabled node {data.get('name')} ({data.get('id')}).")
+    return 0
+
+
 def _cmd_session_list(args: argparse.Namespace) -> int:
     grants = control_data({"cmd": "sessions.list"}, socket_path=args.socket, timeout=15)
     if getattr(args, "json", False):
@@ -312,6 +322,12 @@ def build_parser() -> argparse.ArgumentParser:
     node_revoke.add_argument("node")
     node_revoke.add_argument("--socket")
     node_revoke.set_defaults(func=_cmd_node_revoke)
+    node_reset = node_sub.add_parser(
+        "reset", help="re-enable a node quarantined by a tripwire"
+    )
+    node_reset.add_argument("node")
+    node_reset.add_argument("--socket")
+    node_reset.set_defaults(func=_cmd_node_reset)
 
     session = sub.add_parser(
         "session", help="grant or revoke per-OpenCode-session node access"

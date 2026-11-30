@@ -57,6 +57,8 @@ Run `/tethergate`:
 - **Revoke this session** — remove the explicit grant.
 - **Enroll a node…** — create a one-time installer and display the command.
 - **Revoke a node…** — disable a node certificate immediately.
+- **Re-enable a quarantined node…** — appears when a tripwire has isolated a node.
+  Review the audit entry before clearing the quarantine.
 - **Default for new sessions** — toggle deny/all. Switching to all requires a
   confirmation dialog and a permission prompt.
 - **Grant all nodes** — last in the Advanced section; this session may use every
@@ -86,6 +88,7 @@ through the model, so it works wherever server commands are exposed:
 /tethergate node add node-a
 /tethergate node list
 /tethergate node revoke node-a
+/tethergate node reset node-a
 ```
 
 The server-side command is the compatibility path. Third-party GUI panels in

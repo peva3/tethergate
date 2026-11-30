@@ -80,7 +80,28 @@ tools. The only supported surface is the OpenCode plugin:
 shell and Docker control is outside the plugin's trust boundary. It can call the
 daemon or edit local state directly. The shell guard is a backstop, not an OS sandbox.
 Do not give an untrusted model unrestricted host shell or the Docker socket; the node
-hard floor still prevents irreversible node damage if it does.
+hard floor and tripwire still limit irreversible node damage if it does.
+
+### Tripwire quarantine
+
+Shells, interpreters, `git`, Docker, and build tools are allowed so the system remains
+useful. The node agent scans their command text for destructive payloads; the server
+repeats the check. When a payload is detected:
+
+1. the command is not executed,
+2. the node status becomes `quarantined`,
+3. the agent connection closes,
+4. an audit entry records the command and reason, and
+5. the session receives a timeout/unknown-status result (not a policy denial).
+
+The mTLS certificate is rejected while quarantined. An operator must review the audit
+and run `/tethergate node reset NAME`; that action is permission-gated like other node
+operations. The session cannot clear its own quarantine.
+
+The tripwire is pattern-based. It catches common nested shell/interpreter payloads,
+wrapper commands, protected-root `find -exec`, shell redirection to protected paths, and
+Docker host mounts/privileged flags, but an obfuscated or downloaded payload can evade
+it. The immutable hard floor still blocks direct irreversible commands.
 
 ## Address policy
 
@@ -128,9 +149,12 @@ See [docs/COMMAND-POLICY.md](docs/COMMAND-POLICY.md). Summary:
 - immutable hard floor for protected-tree mutation, disk/partition/format/wipe,
   raw-device writes, boot/firmware changes, kernel modules, and destructive filesystem
   repair.
-- execution-bypass deny list for shells, interpreters, wrappers, build tools, remote
-  shells, and container runtimes. Normal package/service/user/firewall/mount/archive
-  administration remains available.
+- shells, interpreters, `git`, `docker`, build tools, and remote shells are allowed.
+  A local tripwire scans them for destructive payloads (nested shell/interpreter code,
+  wrappers, `find -exec`, container host mounts/privileged flags).
+- tripwire action: do not execute, quarantine the node, close the agent connection,
+  write an audit entry, and return a timeout/unknown-status result to the session.
+  The node stays quarantined until an operator re-enables it from `/tethergate`.
 - protected system trees cannot be mutated.
 - executable must be root-owned, non-writable, and under system binary/library trees;
   symlinks resolved. This blocks copy/rename of `rm` into `/tmp`.

@@ -28,6 +28,9 @@ function fakeRunner() {
     if (args[0] === "node" && args[1] === "revoke") {
       return ""
     }
+    if (args[0] === "node" && args[1] === "reset") {
+      return ""
+    }
     if (args[0] === "access" && args[1] === "show") {
       return JSON.stringify({
         default: state.defaultAccess,

@@ -53,6 +53,10 @@ function fakeHarness({ denyPermission = false } = {}) {
       calls.service.push(`nodeRevoke:${node}`)
       return { node }
     },
+    async nodeReactivate(node) {
+      calls.service.push(`nodeReactivate:${node}`)
+      return { node }
+    },
     async setDefault(mode) {
       calls.service.push(`setDefault:${mode}`)
       return { default: mode }
@@ -209,6 +213,16 @@ test("default policy changes also require approval", async () => {
   })
   assert.equal(harness.calls.permissions[0].action, "tethergate.default.set")
   assert.deepEqual(harness.calls.service, ["setDefault:deny"])
+})
+
+test("quarantined node re-enable goes through approval", async () => {
+  const harness = await setup()
+  await harness.handlers.nodeReactivate({
+    sessionID: "ses_test-one",
+    node: "node-a",
+  })
+  assert.equal(harness.calls.permissions[0].action, "tethergate.node.change")
+  assert.deepEqual(harness.calls.service, ["nodeReactivate:node-a"])
 })
 
 test("node add command goes through approval and prints the installer", async () => {

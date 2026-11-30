@@ -45,8 +45,9 @@ to retain state.
 - Mutual TLS on every agent connection; revocation is checked per connection.
 - An OpenCode MCP bridge with four tools: list nodes, execute, policy-check, audit.
 - Root command execution as an argv vector, never through a shell.
-- Immutable command denylist: no shells/interpreters, no disk formatting, no raw-device
-  writes, no protected-system-tree mutations, no copied-binary bypass.
+- Full admin shell/interpreter/git/Docker access, with a local tripwire for destructive
+  payloads: no disk formatting, raw-device writes, boot/firmware changes, or
+  protected-system-tree destruction; no copied-binary bypass.
 - Encrypted-at-rest CA key and audit payloads; enrollment tokens stored as hashes.
 - Administration lives inside OpenCode. The TUI `/tethergate` menu and server-side
   `/tethergate` command are the only supported authorization paths; MCP tools cannot
@@ -225,21 +226,28 @@ stream.
 
 Commands are split with `shlex` and executed **without a shell**. Normal package,
 service, user, firewall, mount, compression, archive, and diagnostic commands remain
-available. The immutable hard floor is deliberately narrow: protected-tree mutation,
-disk/partition/format/wipe operations, raw-device writes, boot/firmware changes, and
-kernel-module operations. Shells, language interpreters, command wrappers, remote
-shells, build tools, and container runtimes are still denied because they can hide
-arbitrary commands from the hard floor. The executable must be root-owned and live
-under system binary directories, so copying `rm` to `/tmp` and naming it `x` does not
-work.
+available. Shells, language interpreters, `git`, `docker`, build tools, and remote
+shells are available too, because real work needs them.
+
+A local **tripwire** watches those commands for destructive payloads: root/protected
+tree deletion, disk/partition/format/wipe operations, raw-device writes, boot/firmware
+changes, kernel-module changes, and container host mounts. When it fires, the command
+is not executed, the node is quarantined, the agent connection is closed, and an audit
+entry is written. The session sees a timeout/unknown-status result rather than a policy
+denial; an operator must re-enable the node from `/tethergate` after reviewing the audit.
+Direct hard-floor commands (`rm -rf /`, `mkfs`, raw `dd`, etc.) are still denied before
+execution. The executable must be root-owned and live under system binary directories,
+so copying `rm` to `/tmp` and naming it `x` still does not work.
 
 Docker is intentionally unavailable through `remote_node_exec`. If you need Docker
 administration, use a command path that does not require the Docker socket, or add a
 future narrow tool with its own review; the core server stays a remote shell.
 
-This is an accident/rogue-agent barrier, **not** a kernel sandbox. The agent runs as
-root by design. See [docs/COMMAND-POLICY.md](docs/COMMAND-POLICY.md) and
-[SECURITY.md](SECURITY.md) for the full list and limits.
+The tripwire is a pattern-based safety valve, **not** a kernel sandbox. It stops the
+common destructive forms and isolates the node, but a sufficiently obfuscated payload
+could evade it. The immutable floor still blocks the most direct irreversible commands.
+The agent runs as root by design. See [docs/COMMAND-POLICY.md](docs/COMMAND-POLICY.md)
+and [SECURITY.md](SECURITY.md) for the full list and limits.
 
 ## Common operations
 
@@ -250,6 +258,7 @@ Use `/tethergate` for all access and node changes:
 /tethergate node list           show enrolled nodes
 /tethergate node add NAME       create a one-time installer
 /tethergate node revoke NAME    revoke a node certificate
+/tethergate node reset NAME     clear a safety-tripwire quarantine
 ```
 
 Revocation closes the live agent connection immediately and makes future mTLS

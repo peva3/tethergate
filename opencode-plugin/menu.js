@@ -31,6 +31,16 @@ export function buildMenuOptions(data) {
       description: "Disable a node certificate immediately",
       category: "Nodes",
     },
+    ...(data.nodes.some((node) => node.status === "quarantined")
+      ? [
+          {
+            title: "Re-enable a quarantined node…",
+            value: "node-reset",
+            description: "Clear a safety-tripwire quarantine",
+            category: "Nodes",
+          },
+        ]
+      : []),
     {
       title: `Default for new sessions: ${data.defaultAccess}`,
       value: "default",

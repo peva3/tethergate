@@ -318,6 +318,20 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
             )
         assert exc.value.code == 403
 
+        # A hidden destructive payload in an otherwise allowed shell command
+        # quarantines the node instead of running.
+        tripwire = server.execute_node(
+            "node-e2e", "bash -c 'rm -rf /'", 10, session_id=session_id
+        )
+        assert tripwire["tripwire"] is True
+        assert tripwire["timed_out"] is True
+        assert server.store.get_node("node-e2e")["status"] == "quarantined"
+        with pytest.raises(StoreError):
+            server.execute_node(
+                "node-e2e", "echo blocked", 10, session_id=session_id
+            )
+        assert server.reactivate_node("node-e2e")["status"] == "active"
+
         # mTLS without a client certificate is rejected during handshake.
         context = ssl.create_default_context(cafile=str(server.ca_path))
         raw = socket.create_connection(("127.0.0.1", server.control_port), timeout=5)

@@ -12,6 +12,7 @@ _AGENT_FILES = (
     "agent.py",
     "policy.py",
     "protocol.py",
+    "tripwire.py",
 )
 
 

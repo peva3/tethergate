@@ -151,6 +151,7 @@ The supported surface is the OpenCode plugin, not the CLI:
 /tethergate node add workstation
 /tethergate node list
 /tethergate node revoke workstation
+/tethergate node reset workstation
 ```
 
 The server plugin resolves the **real session id** from the command context or the
@@ -183,6 +184,9 @@ not documented as an operator path. It is not reachable through MCP tools.
 - Grant changes go through the server plugin RPC. The RPC handler first calls
   `ctx.permission.assert`, then invokes the local `tethergate` control client. The TUI
   never writes the database directly and never runs a shell.
+- **Re-enable a quarantined node…** appears when a command tripwire has isolated a
+  node. It requires a permission prompt and an explicit confirmation after the operator
+  reviews the audit entry.
 
 ## Web/Desktop
 

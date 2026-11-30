@@ -44,6 +44,9 @@ small and aligned with remote command access.
 | C20 | ✅ | Push the in-OpenCode authorization gate and docs rewrite |
 | C21 | ✅ | Retarget policy: immutable worst-of-worst floor; allow normal admin; keep execution-bypass denials |
 | C22 | ✅ | Live-test node-a edge cases, redeploy policy, commit/push |
+| C23 | ✅ | Allow full shell/interpreter/git/Docker access; add payload tripwire and node quarantine |
+| C24 | ✅ | Tripwire live test: bash/python/Docker payloads blocked, node quarantined, reset/reconnect |
+| C25 | ✅ | Final tests, rebuild/redeploy, commit/push tripwire work |
 
 ## UI notes
 
@@ -69,6 +72,26 @@ small and aligned with remote command access.
   turn ran; the permission dialog itself still needs a live TUI check.
 - This sprint: **16/16 Node tests**, pytest/ruff/compileall clean, Docker
   `tethergate:0.3.0` rebuilt, Compose config valid, image runs as uid 10001.
+
+## Full-access tripwire — 2026-11-30
+
+- Shells, interpreters, git, Docker, build tools, remote shells, and wrappers are
+  allowed again. Direct disk/boot/protected-tree commands remain hard-denied.
+- Added `tripwire.py`; server precheck and node agent both scan for payloads hidden in
+  `bash -c`/`bash -lc`, interpreter code, `sudo`/`timeout` wrappers, `find -exec`,
+  Docker host mounts/privileged flags, protected redirects, and pipes into shells.
+- Tripwire does not execute the command; it quarantines the node, closes the agent
+  connection, writes an audit entry, and returns a timeout/unknown result to the
+  session.
+- Added `quarantined` node status, `node reset` CLI, `/tethergate node reset`, TUI
+  **Re-enable a quarantined node…**, and permission-gated `nodeReactivate` RPC.
+- Live node-a: `bash -lc 'echo ok'`, `python3 -c 'print(42)'`, `git status`, and
+  `docker ps` were allowed; `bash -lc 'rm -rf /'`, `shutil.rmtree("/")`,
+  `docker run -v /:/host`, and `sudo rm -rf /etc` tripped.
+- Live server test: `bash -c 'rm -rf /'` returned a timeout/unknown result, node became
+  `quarantined`, `node reset` re-enabled it, and the agent reconnected.
+- Full pytest, ruff, and Node tests pass (20 Node tests). Docker rebuilt/recreated;
+  agent policy and tripwire redeployed.
 
 ## Policy retarget — 2026-11-30
 

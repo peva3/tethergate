@@ -103,6 +103,35 @@ export default Plugin.define({
       toast(`Revoked node ${node}`)
     }
 
+    async function reactivateNode(sessionID) {
+      const result = await rpc.nodeList({}, where())
+      const quarantined = result.nodes.filter(
+        (node) => node.status === "quarantined",
+      )
+      if (quarantined.length === 0) {
+        toast("No quarantined nodes", "warning")
+        return
+      }
+      const node = await ctx.ui.dialog.select({
+        title: "tethergate · re-enable node",
+        options: quarantined.map((entry) => ({
+          title: entry.name,
+          value: entry.name,
+          description: entry.quarantine_reason || "quarantined by tripwire",
+        })),
+      })
+      if (!node) return
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: `Re-enable ${node}?`,
+        message:
+          "Only do this after reviewing the tripwire audit entry. The agent will reconnect and the session grant still applies.",
+        label: { confirm: "Re-enable", cancel: "Cancel" },
+      })
+      if (!confirmed) return
+      await rpc.nodeReactivate({ node, sessionID }, where())
+      toast(`Re-enabled node ${node}`)
+    }
+
     async function menu() {
       const sessionID = activeSession()
       if (!sessionID) {
@@ -144,6 +173,10 @@ export default Plugin.define({
         }
         if (choice === "node-revoke") {
           await revokeNode(sessionID)
+          return
+        }
+        if (choice === "node-reset") {
+          await reactivateNode(sessionID)
           return
         }
         if (choice === "default") {

@@ -300,6 +300,56 @@ DENY_EXECUTABLES = frozenset(
     }
 )
 
+# Tripwire mode: execution engines (shells, interpreters, git, Docker, remote
+# shells, build tools) are allowed. The local tripwire scans for destructive
+# payloads inside them and quarantines the node instead. Only direct disk,
+# boot, firmware, kernel, and protected-tree operations remain hard-denied.
+DENY_EXECUTABLES = frozenset(
+    {
+        "mkfs",
+        "mke2fs",
+        "mkswap",
+        "wipefs",
+        "wipe",
+        "blkdiscard",
+        "fdisk",
+        "sfdisk",
+        "cfdisk",
+        "gdisk",
+        "sgdisk",
+        "parted",
+        "partprobe",
+        "cryptsetup",
+        "mdadm",
+        "btrfs",
+        "lvremove",
+        "vgremove",
+        "pvremove",
+        "lvreduce",
+        "zpool",
+        "zfs",
+        "grub-install",
+        "grub-mkconfig",
+        "update-grub",
+        "update-initramfs",
+        "dracut",
+        "kernel-install",
+        "efibootmgr",
+        "bootctl",
+        "flashrom",
+        "fwupdmgr",
+        "fwupdtool",
+        "kexec",
+        "insmod",
+        "rmmod",
+        "modprobe",
+        "xfs_repair",
+        "resize2fs",
+        "tune2fs",
+        "debugfs",
+    }
+)
+
 _FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:", re.IGNORECASE)
 _BLOCK_DEVICE_REDIRECT = re.compile(
     r">\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|mapper|md|loop|nbd|dm-)",
@@ -922,8 +972,6 @@ def _handle_find(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     for index, value in enumerate(argv[1:], start=1):
-        if value in ("-exec", "-execdir", "-ok", "-okdir"):
-            return _deny("find-exec", f"blocked: find {value}")
         if value == "-delete":
             starts = [
                 item for item in argv[1:index] if not item.startswith("-")
@@ -1110,8 +1158,6 @@ def evaluate(
         return _deny("denied-executable", f"blocked: {executable} is not permitted")
     if executable.startswith("ld-linux") or executable in {"ld.so", "ld64.so"}:
         return _deny("denied-executable", "blocked: dynamic loader invocation")
-    if executable.startswith("qemu-system"):
-        return _deny("denied-executable", "blocked: virtual machine monitor")
     if enforce_exec:
         decision = _check_executable(argv[0])
         if decision is not None:

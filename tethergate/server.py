@@ -55,6 +55,7 @@ from .netutil import (
     validate_public_host,
 )
 from .policy import evaluate
+from .tripwire import detect_tripwire
 from .protocol import (
     ConnectionClosed,
     LineBuffer,
@@ -795,6 +796,7 @@ class TethergateServer:
             "spki_pin": self.pin,
             "nodes_active": counts.get("active", 0),
             "nodes_revoked": counts.get("revoked", 0),
+            "nodes_quarantined": counts.get("quarantined", 0),
             "nodes_online": len(online),
             "session_default_access": self.store.get_default_access(),
             "session_grants": self.store.session_count(),
@@ -847,6 +849,19 @@ class TethergateServer:
         )
         return node
 
+    def reactivate_node(self, identifier: str) -> dict[str, Any]:
+        node = self.store.reactivate_node(identifier)
+        if node is None:
+            raise StoreError(f"node {identifier!r} is not quarantined")
+        self.audit(
+            actor="operator:local",
+            node_id=node["id"],
+            action="node_reactivate",
+            outcome="ok",
+            payload={"name": node["name"]},
+        )
+        return node
+
     def list_nodes(
         self, session_id: str | None = None, *, gated: bool = False
     ) -> list[dict[str, Any]]:
@@ -871,6 +886,8 @@ class TethergateServer:
                     ),
                     "hostname": node.get("hostname") or "",
                     "agent_version": node.get("agent_version") or "",
+                    "quarantine_reason": node.get("quarantine_reason") or "",
+                    "quarantined_at": node.get("quarantined_at"),
                     "enrolled_at": node.get("enrolled_at"),
                     "last_seen": node.get("last_seen"),
                     "connected_at": int(connection.connected_at)
@@ -890,6 +907,42 @@ class TethergateServer:
             ),
         }
 
+    def _tripwire_quarantine(
+        self,
+        node: dict[str, Any],
+        reason: str,
+        actor: str,
+        command: str,
+        session_id: str | None,
+    ) -> dict[str, Any]:
+        self.store.quarantine_node(node["id"], reason)
+        connection = self.online_nodes().get(node["id"])
+        if connection is not None:
+            connection.close()
+        self.audit(
+            actor=actor,
+            node_id=node["id"],
+            action="tripwire",
+            outcome="quarantined",
+            payload={
+                "command": command,
+                "session_id": session_id,
+                "reason": reason,
+            },
+        )
+        return {
+            "allowed": True,
+            "node": node["name"],
+            "exit_code": None,
+            "stdout": "",
+            "stderr": "",
+            "duration_ms": 0,
+            "timed_out": True,
+            "truncated": False,
+            "tripwire": True,
+            "error": "node stopped responding; command status unknown",
+        }
+
     def execute_node(
         self,
         identifier: str,
@@ -901,6 +954,11 @@ class TethergateServer:
         node = self.store.get_node(identifier)
         if node is None:
             raise StoreError(f"node {identifier!r} not found")
+        if node["status"] == "quarantined":
+            raise StoreError(
+                f"node {node['name']} is quarantined by a safety tripwire; "
+                "ask the operator to re-enable it"
+            )
         if node["status"] != "active":
             raise StoreError(f"node {node['name']} is revoked")
         if actor == "mcp":
@@ -921,6 +979,11 @@ class TethergateServer:
         if connection is None:
             raise StoreError(f"node {node['name']} is offline")
         timeout_seconds = max(1, min(int(timeout_seconds), 300))
+        tripwire = detect_tripwire(command, resolve_paths=False)
+        if tripwire:
+            return self._tripwire_quarantine(
+                node, tripwire, actor, command, session_id
+            )
         decision = evaluate(command, resolve_paths=False, enforce_exec=False)
         if not decision.allowed:
             self.audit(
@@ -1002,6 +1065,14 @@ class TethergateServer:
                     ),
                     "timed_out": True,
                 }
+            if result.get("tripwire"):
+                return self._tripwire_quarantine(
+                    node,
+                    str(result.get("reason", "tripwire")),
+                    actor,
+                    command,
+                    session_id,
+                )
             if "__error" in result:
                 self.audit(
                     actor=actor,
@@ -1272,6 +1343,9 @@ class TethergateServer:
         if command == "nodes.revoke":
             identifier = str(message.get("node", ""))
             return {"ok": True, "data": self.revoke_node(identifier)}
+        if command == "nodes.reactivate":
+            identifier = str(message.get("node", ""))
+            return {"ok": True, "data": self.reactivate_node(identifier)}
         if command == "policy.check":
             return {
                 "ok": True,

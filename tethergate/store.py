@@ -117,6 +117,14 @@ class Store:
                 CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status);
                 """
             )
+            columns = {
+                row["name"]
+                for row in self._db.execute("PRAGMA table_info(nodes)").fetchall()
+            }
+            if "quarantine_reason" not in columns:
+                self._db.execute("ALTER TABLE nodes ADD COLUMN quarantine_reason TEXT")
+            if "quarantined_at" not in columns:
+                self._db.execute("ALTER TABLE nodes ADD COLUMN quarantined_at INTEGER")
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
@@ -307,10 +315,42 @@ class Store:
             rows = self._db.execute(
                 "SELECT status, COUNT(*) AS n FROM nodes GROUP BY status"
             ).fetchall()
-        counts = {"active": 0, "revoked": 0}
+        counts = {"active": 0, "revoked": 0, "quarantined": 0}
         for row in rows:
             counts[row["status"]] = int(row["n"])
         return counts
+
+    def quarantine_node(self, identifier: str, reason: str) -> dict[str, Any] | None:
+        node = self.get_node(identifier)
+        if node is None:
+            return None
+        now = int(time.time())
+        with self._lock:
+            self._db.execute(
+                "UPDATE nodes SET status='quarantined', quarantine_reason=?, "
+                "quarantined_at=?, last_seen=? WHERE id=?",
+                (reason[:1000], now, now, node["id"]),
+            )
+        node["status"] = "quarantined"
+        node["quarantine_reason"] = reason[:1000]
+        node["quarantined_at"] = now
+        return node
+
+    def reactivate_node(self, identifier: str) -> dict[str, Any] | None:
+        node = self.get_node(identifier)
+        if node is None or node["status"] != "quarantined":
+            return None
+        now = int(time.time())
+        with self._lock:
+            self._db.execute(
+                "UPDATE nodes SET status='active', quarantine_reason=NULL, "
+                "quarantined_at=NULL, last_seen=? WHERE id=?",
+                (now, node["id"]),
+            )
+        node["status"] = "active"
+        node["quarantine_reason"] = None
+        node["quarantined_at"] = None
+        return node
 
     # ------------------------------------------------------- session gating
 

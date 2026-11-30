@@ -34,7 +34,13 @@ export class TethergateService {
 
   async nodeList() {
     const nodes = await this._json(["node", "list", "--json"])
-    return Array.isArray(nodes) ? nodes : []
+    return (Array.isArray(nodes) ? nodes : []).map((node) => ({
+      id: String(node.id),
+      name: String(node.name),
+      online: Boolean(node.online),
+      status: String(node.status),
+      quarantine_reason: String(node.quarantine_reason || ""),
+    }))
   }
 
   async nodeAdd(name) {
@@ -51,6 +57,12 @@ export class TethergateService {
   async nodeRevoke(name) {
     name = TethergateService.validateNode(name)
     await this.run(["node", "revoke", name])
+    return { node: name }
+  }
+
+  async nodeReactivate(name) {
+    name = TethergateService.validateNode(name)
+    await this.run(["node", "reset", name])
     return { node: name }
   }
 
@@ -83,6 +95,7 @@ export class TethergateService {
         name: String(node.name),
         online: Boolean(node.online),
         status: String(node.status),
+        quarantine_reason: String(node.quarantine_reason || ""),
       })),
     }
   }

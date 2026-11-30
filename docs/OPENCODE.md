@@ -62,13 +62,20 @@ Use the OpenCode UI:
 /tethergate node add workstation
 /tethergate node list
 /tethergate node revoke workstation
+/tethergate node reset workstation
 ```
 
 In the TUI, `/tethergate` opens a menu with the same actions. Every grant, node
-enrollment, node revoke, and default change forces a native OpenCode permission
-prompt. The plugin sets the permission effect to **ask** for `tethergate.*` actions even
+enrollment, node revoke, quarantine reset, and default change forces a native OpenCode
+permission prompt. The plugin sets the permission effect to **ask** for `tethergate.*` actions even
 if the agent's normal rules would auto-allow them; the model cannot answer the prompt.
 The plugin also rejects model shell calls to the admin CLI or `docker exec`.
+
+Shells, interpreters, `git`, `docker`, and build tools are allowed on nodes. A local
+tripwire scans their payloads for destructive operations. If it fires, the command is
+not executed, the node is quarantined, its agent connection is closed, and the session
+receives a timeout/unknown-status result. Review the audit, then use
+`/tethergate node reset NAME` to re-enable it.
 
 The TUI panel and web command are specified in
 [SESSION-GATING.md](SESSION-GATING.md) and implemented in
@@ -131,9 +138,11 @@ Use the OpenCode UI:
 /tethergate node add workstation
 /tethergate node list
 /tethergate node revoke workstation
+/tethergate node reset workstation
 ```
 
-Node enrollment and revocation force an OpenCode permission prompt as well. The local
+Node enrollment, revocation, and quarantine reset force an OpenCode permission prompt
+as well. The local
 CLI remains for tests and break-glass recovery, but it is not the documented operator
 path and the plugin blocks model shell attempts to invoke it.
 

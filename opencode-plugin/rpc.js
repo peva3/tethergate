@@ -7,6 +7,7 @@ const nodeSchema = {
     name: { type: "string" },
     online: { type: "boolean" },
     status: { type: "string" },
+    quarantine_reason: { type: "string" },
   },
   required: ["id", "name", "online", "status"],
   additionalProperties: false,
@@ -118,6 +119,15 @@ export const Tethergate = Rpc.define({
       },
     },
     nodeRevoke: {
+      input: nodeChangeInput,
+      output: {
+        type: "object",
+        properties: { node: { type: "string" } },
+        required: ["node"],
+        additionalProperties: false,
+      },
+    },
+    nodeReactivate: {
       input: nodeChangeInput,
       output: {
         type: "object",
