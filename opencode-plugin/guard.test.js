@@ -13,6 +13,8 @@ test("blocks direct and docker-exec authorization paths", () => {
     "sudo tethergate access default all --yes",
     "docker exec tethergate tethergate session grant ses_abc --all",
     "docker exec -i tethergate tethergate node add workstation",
+    "docker compose exec tethergate tethergate access default all",
+    "podman run --rm tethergate tethergate session grant ses_abc --all",
   ]) {
     assert.throws(() => assertNoAdminShell(command), /\/tethergate/)
   }

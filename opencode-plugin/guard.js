@@ -1,4 +1,4 @@
-const ADMIN_SHELL = /(?:^|[\s;&|()])(?:tethergate\s+(?:session|access|node)\b|docker\s+exec\b[^\n]*\btethergate\b)/i
+const ADMIN_SHELL = /(?:^|[\s;&|()])(?:tethergate\s+(?:session|access|node)\b|(?:docker|podman)\s+(?:compose\s+)?(?:exec|run)\b[^\n]*\btethergate\b)/i
 
 export function commandFromInput(input) {
   if (typeof input === "string") return input
