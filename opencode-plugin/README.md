@@ -53,13 +53,14 @@ The command can also be a direct CLI, for example
 
 Run `/tethergate`:
 
-- **Grant all nodes** — this session may use every currently enrolled node.
 - **Choose nodes…** — toggle a subset; offline nodes are disabled.
 - **Revoke this session** — remove the explicit grant.
 - **Enroll a node…** — create a one-time installer and display the command.
 - **Revoke a node…** — disable a node certificate immediately.
 - **Default for new sessions** — toggle deny/all. Switching to all requires a
   confirmation dialog and a permission prompt.
+- **Grant all nodes** — last in the Advanced section; this session may use every
+  enrolled node.
 
 Each change triggers a native OpenCode permission prompt. The menu is modeled on the
 DCP plugin's TUI part: a keymap palette command, the current session from

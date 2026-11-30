@@ -126,10 +126,11 @@ further input is needed. `/tethergate node list` shows enrolled nodes.
 
 Open `/tethergate` in the TUI and choose:
 
-- **Grant all nodes** — this session may use every enrolled node.
 - **Choose nodes…** — select a subset; offline nodes are disabled.
 - **Revoke this session** — remove this session's access.
 - **Default for new sessions** — leave on `deny`, or explicitly opt in to `all`.
+- **Grant all nodes** — last in the Advanced section; this session may use every
+  enrolled node.
 
 Every grant, revocation, node change, or default-policy change triggers a native
 OpenCode permission prompt with **Ask** forced by the plugin. The model cannot answer
