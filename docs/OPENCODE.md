@@ -134,7 +134,10 @@ at 50 entries.
 ## Operator actions are not tools
 
 There is intentionally no `remote_node_add`, `remote_node_revoke`, or policy-editing
-tool. A model cannot grant itself access to a new machine or weaken the hard floor.
+tool, so a model cannot grant itself access through MCP or weaken the hard floor.
+The UI path is permission-gated. See
+[SESSION-GATING.md](SESSION-GATING.md#the-limits-of-a-same-user-ui-gate) for the
+same-OS-user limitation; run OpenCode as a dedicated user if the model is hostile.
 Use the OpenCode UI:
 
 ```text
@@ -171,7 +174,7 @@ path and the plugin blocks model shell attempts to invoke it.
 | MCP server not listed | Invalid JSON config or OpenCode not restarted. Run `opencode mcp list` if your version supports it. |
 | Tool call hangs | The node is executing a long command or is unreachable; the server returns a timeout after `timeout + 10s`. |
 | `certificate is not active` | Node was revoked. Enroll under a new name. |
-| `no tethergate grant` | Run `/tethergate` and grant this session; the model cannot do it. |
+| `no tethergate grant` | Run `/tethergate` and grant this session; MCP exposes no grant tool. |
 | Installer fails TLS | Server certificate SAN does not match `TETHER_PUBLIC_HOST`; set it to the address nodes use and restart. |
 
 ## Security expectations for agents

@@ -223,9 +223,12 @@ an error, not the full inventory, when the session has no grant. `remote_audit_t
 filters to a subset grant so one session cannot read another node's command history.
 
 Deliberately absent: tools to enroll, revoke, rotate, change policy, grant sessions, or
-change the default. A model cannot expand its own access. Those actions exist only as
-permission-gated OpenCode plugin RPC methods. The plugin forces an **Ask** permission
-prompt for them and blocks shell attempts to invoke the admin CLI or Docker exec.
+change the default. Those actions exist only as permission-gated OpenCode plugin RPC
+methods. The plugin forces an **Ask** permission prompt and blocks shell attempts to
+invoke the admin CLI or Docker exec. This is not a hard boundary against a model that
+already runs arbitrary code as the same OS user; see
+[docs/SESSION-GATING.md](docs/SESSION-GATING.md) for that limitation and the
+recommended separate-user deployment.
 
 ## Using it
 

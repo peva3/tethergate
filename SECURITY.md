@@ -34,6 +34,7 @@ it does not make root safe.
 | Human operator in OpenCode TUI/web | Trusted. Can answer permission prompts. |
 | Local operator / Docker socket | Trusted. Can read the data volume and control socket. |
 | OpenCode model and MCP client | Untrusted tool caller. Has no grant/revoke tool and cannot answer permission prompts. |
+| Model shell with the same OS user as the plugin | Not a security boundary. The plugin shell guard and permission prompts stop casual/accidental bypasses, but a same-user process can write a script, read files, or use Docker. Run OpenCode as a dedicated unprivileged user without Docker access if the model itself is untrusted. |
 | Network peer on LAN/Tailscale | Untrusted until mTLS client cert + active node row. |
 | Enrolled node | Trusted to enforce policy, but assumed compromiseable; revocable. |
 | Docker host / kernel | Trusted. Host root can read keys and bypass everything. |
@@ -73,6 +74,12 @@ tools. The only supported surface is the OpenCode plugin:
 - `tool.execute.before` and `shell.hook("create.before")` reject model shell commands
   that try `tethergate session …`, `tethergate access …`, `tethergate node …`, or
   `docker exec … tethergate …`.
+
+These text guards are defense in depth, not a same-user sandbox. A model that can
+write and execute a script as the OpenCode OS user can bypass the string check and
+call the local control socket. Run OpenCode as a dedicated unprivileged user without
+Docker access when the model itself is in scope as an attacker; the node hard floor
+still prevents irreversible host destruction.
 - The daemon still enforces the session grant and the node still enforces its command
   policy if a caller bypasses the UI.
 

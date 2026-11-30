@@ -137,6 +137,17 @@ The local Unix control socket (and the break-glass CLI that uses it) is not
 session-gated; it is local-only, mode 0600, and never exposed through MCP. The
 supported operator path is the permission-gated OpenCode plugin.
 
+### The limits of a same-user UI gate
+
+**Same-user limitation:** the socket trusts the local OS user. The plugin's
+`execute.before`/`shell.create.before` guard blocks direct admin CLI and Docker
+invocations, and every UI action asks through OpenCode permissions, but it cannot
+distinguish the plugin from a script run by a model that already has the same OS
+user. A model that can write files or run a shell as that user can bypass a text
+guard. For a genuinely untrusted model, run OpenCode as a dedicated unprivileged
+user without Docker socket access, and keep the node hard floor as the last line
+of defense. Do not run OpenCode as root on a host that also runs Tethergate.
+
 ## Authorization surface
 
 The supported surface is the OpenCode plugin, not the CLI:
