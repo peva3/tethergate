@@ -212,8 +212,14 @@ def _restore_credential_backup(cert_path: Path, key_path: Path) -> bool:
     if not _credentials_match(cert_backup, key_backup):
         return False
     try:
-        os.replace(cert_backup, cert_path)
-        os.replace(key_backup, key_path)
+        if (
+            cert_backup.read_bytes() == cert_path.read_bytes()
+            and key_backup.read_bytes() == key_path.read_bytes()
+        ):
+            return False
+        shutil.copy2(cert_backup, cert_path)
+        shutil.copy2(key_backup, key_path)
+        os.chmod(cert_path, 0o644)
         os.chmod(key_path, 0o600)
     except OSError:
         return False
@@ -471,6 +477,20 @@ class Agent:
             buffer = LineBuffer()
             LOG.debug("waiting for hello_ack")
             ack = recv_message(sock, buffer, 20)
+            if ack.get("type") == "error":
+                error = str(ack.get("error", "server rejected the connection"))
+                if "certificate is not active" in error and _restore_credential_backup(
+                    Path(str(self.config["cert_file"])),
+                    Path(str(self.config["key_file"])),
+                ):
+                    LOG.warning(
+                        "server rejected the current certificate; "
+                        "retrying with the stored previous pair"
+                    )
+                    raise ConnectionClosed(
+                        "certificate rejected; retrying with the previous pair"
+                    )
+                raise ProtocolError(f"server rejected the connection: {error}")
             if ack.get("type") != "hello_ack":
                 raise ProtocolError(f"unexpected handshake response: {ack.get('type')}")
             if ack.get("node_id") != self.config["node_id"]:

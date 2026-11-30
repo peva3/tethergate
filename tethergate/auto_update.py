@@ -42,6 +42,7 @@ class AutoUpdateManager:
         self._preflight_target: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lock = threading.RLock()
 
     @property
     def target(self) -> str:
@@ -95,7 +96,19 @@ class AutoUpdateManager:
         self._preflight_cache = result
         return result
 
-    def _save(self, state: dict[str, Any]) -> None:
+    def _save(
+        self, state: dict[str, Any], *, preserve_control: bool = True
+    ) -> None:
+        if preserve_control:
+            current = self.app.store.get_auto_update_state()
+            if isinstance(current, dict) and current.get("target") == state.get(
+                "target"
+            ):
+                for key in ("paused", "paused_reason", "paused_at", "paused_state"):
+                    if key in current:
+                        state[key] = current[key]
+                if current.get("paused"):
+                    state["state"] = "paused"
         state["updated_at"] = int(time.time())
         self.app.store.set_auto_update_state(state)
 
@@ -121,6 +134,7 @@ class AutoUpdateManager:
             "paused": False,
             "paused_reason": "",
             "paused_at": None,
+            "paused_state": None,
             "canary_node_id": None,
             "canary_name": "",
             "canary_wait_until": 0,
@@ -134,14 +148,24 @@ class AutoUpdateManager:
     def _state(self, now: int) -> dict[str, Any]:
         state = self.app.store.get_auto_update_state()
         if not isinstance(state, dict) or state.get("target") != self.target:
-            previous = state.get("target") if isinstance(state, dict) else None
+            previous = state if isinstance(state, dict) else None
+            previous_target = previous.get("target") if previous else None
             state = self._new_state(now)
+            if previous:
+                for key in (
+                    "paused",
+                    "paused_reason",
+                    "paused_at",
+                    "paused_state",
+                ):
+                    if key in previous:
+                        state[key] = previous[key]
             self._save(state)
             self._audit(
                 "scheduled",
                 {
                     "target": self.target,
-                    "previous_target": previous,
+                    "previous_target": previous_target,
                     "eligible_at": state["eligible_at"],
                     "delay_seconds": self.delay_seconds,
                 },
@@ -181,20 +205,21 @@ class AutoUpdateManager:
         }
         self._save(state)
 
+    def _needs_update(self, node: dict[str, Any]) -> bool:
+        return node.get("status") == "active" and (
+            node.get("agent_version") != __version__
+            or (
+                node.get("agent_bundle")
+                and node.get("agent_bundle") != self.app.bundle_sha
+            )
+        )
+
     def _pending(self, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return sorted(
             (
                 node
                 for node in nodes
-                if node.get("status") == "active"
-                and node.get("online")
-                and (
-                    node.get("agent_version") != __version__
-                    or (
-                        node.get("agent_bundle")
-                        and node.get("agent_bundle") != self.app.bundle_sha
-                    )
-                )
+                if node.get("online") and self._needs_update(node)
             ),
             key=lambda node: str(node.get("name", "")),
         )
@@ -202,12 +227,19 @@ class AutoUpdateManager:
     def tick(self, now: int | None = None) -> None:
         if not self.enabled:
             return
+        with self._lock:
+            self._tick(now)
+
+    def _tick(self, now: int | None = None) -> None:
         now = int(time.time()) if now is None else int(now)
         state = self._state(now)
         if state.get("paused"):
             if state.get("state") != "paused":
+                state["paused_state"] = state.get("state")
                 state["state"] = "paused"
                 self._save(state)
+            return
+        if state.get("state") in ("failed", "blocked"):
             return
         if now < int(state.get("eligible_at", 0)):
             if state.get("state") != "waiting":
@@ -244,46 +276,9 @@ class AutoUpdateManager:
 
         nodes = self.app.list_nodes()
         pending = self._pending(nodes)
-        if not pending:
-            if state.get("state") != "complete":
-                state["state"] = "complete"
-                state["last_error"] = ""
-                self._save(state)
-                self._audit("complete", {"target": self.target})
-            return
-
         canary_id = state.get("canary_node_id")
-        if not canary_id:
-            canary = pending[0]
-            state["state"] = "canary"
-            state["canary_node_id"] = canary["id"]
-            state["canary_name"] = canary["name"]
-            state["last_error"] = ""
-            self._save(state)
-            self._audit(
-                "requested",
-                {"target": self.target, "node": canary["name"], "canary": True},
-            )
-            try:
-                result = self.app.update_agent(canary["name"])
-            except Exception as exc:  # noqa: BLE001 - a failed node must stop the rollout
-                result = {"ok": False, "error": str(exc)}
-            if not result.get("ok"):
-                error = str(result.get("error") or "update failed")
-                self._record_attempt(state, canary, "failed", error)
-                self._fail(state, f"canary {canary['name']} failed: {error}")
-                return
-            state["state"] = "canary-wait"
-            state["canary_wait_until"] = now + self.canary_wait_seconds
-            state["next_at"] = 0
-            self._record_attempt(state, canary, "updated")
-            self._audit(
-                "updated",
-                {"target": self.target, "node": canary["name"], "canary": True},
-            )
-            return
 
-        if state.get("state") == "canary-wait":
+        if canary_id and state.get("state") in ("canary", "canary-wait"):
             canary = next(
                 (node for node in nodes if str(node.get("id")) == str(canary_id)),
                 None,
@@ -312,6 +307,51 @@ class AutoUpdateManager:
                 state,
                 f"canary {state.get('canary_name', canary_id)} did not reconnect "
                 f"with version {__version__}",
+            )
+            return
+
+        if not any(self._needs_update(node) for node in nodes):
+            if state.get("state") != "complete":
+                state["state"] = "complete"
+                state["last_error"] = ""
+                self._save(state)
+                self._audit("complete", {"target": self.target})
+            return
+
+        if not pending:
+            if state.get("state") != "waiting":
+                state["state"] = "waiting"
+                self._save(state)
+            return
+
+        if not canary_id:
+            canary = pending[0]
+            state["state"] = "canary"
+            state["canary_node_id"] = canary["id"]
+            state["canary_name"] = canary["name"]
+            state["last_error"] = ""
+            state["canary_wait_until"] = now + self.canary_wait_seconds
+            self._save(state)
+            self._audit(
+                "requested",
+                {"target": self.target, "node": canary["name"], "canary": True},
+            )
+            try:
+                result = self.app.update_agent(canary["name"])
+            except Exception as exc:  # noqa: BLE001 - a failed node must stop the rollout
+                result = {"ok": False, "error": str(exc)}
+            if not result.get("ok"):
+                error = str(result.get("error") or "update failed")
+                self._record_attempt(state, canary, "failed", error)
+                self._fail(state, f"canary {canary['name']} failed: {error}")
+                return
+            state["state"] = "canary-wait"
+            state["canary_wait_until"] = now + self.canary_wait_seconds
+            state["next_at"] = 0
+            self._record_attempt(state, canary, "updated")
+            self._audit(
+                "updated",
+                {"target": self.target, "node": canary["name"], "canary": True},
             )
             return
 
@@ -367,7 +407,11 @@ class AutoUpdateManager:
             "state": (
                 "disabled"
                 if not self.enabled
-                else str(state.get("state") or "waiting")
+                else (
+                    "paused"
+                    if state.get("paused")
+                    else str(state.get("state") or "waiting")
+                )
             ),
             "paused": bool(state.get("paused")),
             "paused_reason": str(state.get("paused_reason") or ""),
@@ -389,46 +433,61 @@ class AutoUpdateManager:
 
     def pause(self, reason: str = "paused by operator") -> dict[str, Any]:
         now = int(time.time())
-        state = self._state(now)
-        state["paused"] = True
-        state["paused_at"] = now
-        state["paused_reason"] = reason[:200]
-        state["state"] = "paused"
-        self._save(state)
-        self._audit("paused", {"target": self.target, "reason": reason[:200]})
+        with self._lock:
+            state = self._state(now)
+            if state.get("state") != "paused":
+                state["paused_state"] = state.get("state")
+            state["paused"] = True
+            state["paused_at"] = now
+            state["paused_reason"] = reason[:200]
+            state["state"] = "paused"
+            self._save(state, preserve_control=False)
+            self._audit("paused", {"target": self.target, "reason": reason[:200]})
         return self.status(now)
 
     def resume(self) -> dict[str, Any]:
         now = int(time.time())
         self._preflight_cache = None
         self._preflight_target = None
-        state = self._state(now)
-        state["paused"] = False
-        state["paused_reason"] = ""
-        state["paused_at"] = None
-        if state.get("state") in ("paused", "failed", "blocked"):
-            state["state"] = "waiting"
-            state["last_error"] = ""
-        self._save(state)
-        self._audit("resumed", {"target": self.target})
+        with self._lock:
+            state = self._state(now)
+            state["paused"] = False
+            state["paused_reason"] = ""
+            state["paused_at"] = None
+            resumed_state = state.get("paused_state")
+            state["paused_state"] = None
+            if state.get("state") == "paused":
+                state["state"] = resumed_state or "waiting"
+            if state.get("state") in ("failed", "blocked"):
+                state["state"] = "waiting"
+                state["last_error"] = ""
+                state["canary_node_id"] = None
+                state["canary_name"] = ""
+                state["canary_wait_until"] = 0
+                state["next_at"] = 0
+                state["attempts"] = {}
+            self._save(state, preserve_control=False)
+            self._audit("resumed", {"target": self.target})
         return self.status(now)
 
     def run_now(self) -> dict[str, Any]:
         now = int(time.time())
         self._preflight_cache = None
         self._preflight_target = None
-        state = self._state(now)
-        state["eligible_at"] = now
-        state["paused"] = False
-        state["paused_reason"] = ""
-        state["paused_at"] = None
-        state["state"] = "waiting"
-        state["last_error"] = ""
-        state["canary_node_id"] = None
-        state["canary_name"] = ""
-        state["canary_wait_until"] = 0
-        state["next_at"] = 0
-        state["attempts"] = {}
-        self._save(state)
-        self._audit("run_now", {"target": self.target})
+        with self._lock:
+            state = self._state(now)
+            state["eligible_at"] = now
+            state["paused"] = False
+            state["paused_reason"] = ""
+            state["paused_at"] = None
+            state["paused_state"] = None
+            state["state"] = "waiting"
+            state["last_error"] = ""
+            state["canary_node_id"] = None
+            state["canary_name"] = ""
+            state["canary_wait_until"] = 0
+            state["next_at"] = 0
+            state["attempts"] = {}
+            self._save(state, preserve_control=False)
+            self._audit("run_now", {"target": self.target})
         return self.status(now)

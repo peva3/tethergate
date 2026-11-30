@@ -130,7 +130,9 @@ control.sock             Unix control socket (0600)
 - Audit payloads: Fernet (AES-CBC + HMAC) with a key derived from the master key using
   HKDF-SHA256 and the info string `tethergate/audit/v1`.
 - Audit chain: each row hashes `prev_hash`, timestamp, actor, node, action, outcome,
-  and encrypted payload. `audit verify` recomputes the chain.
+  and encrypted payload, then stores a master-key HMAC over that entry. Head, count,
+  and retention-anchor state are HMAC-protected too. `audit verify` recomputes both the
+  chain and the keyed checks, so metadata edits and tail truncation are detected.
 - Node metadata (names, fingerprints, hostnames, timestamps) is not secret and is
   stored in plaintext in SQLite.
 - The master key can be supplied via `TETHER_MASTER_KEY` (base64url, 32 bytes) so

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import re
@@ -25,8 +26,8 @@ MAX_MEMBER_BYTES = 1_500_000
 
 def build_agent_bundle() -> bytes:
     package_dir = Path(__file__).resolve().parent
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=9) as archive:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as archive:
         for name in _AGENT_FILES:
             path = package_dir / name
             data = path.read_bytes()
@@ -50,7 +51,12 @@ def build_agent_bundle() -> bytes:
         info.gname = ""
         info.mtime = 0
         archive.addfile(info, io.BytesIO(data))
-    return buffer.getvalue()
+    compressed = io.BytesIO()
+    with gzip.GzipFile(
+        fileobj=compressed, mode="wb", compresslevel=9, mtime=0
+    ) as stream:
+        stream.write(raw.getvalue())
+    return compressed.getvalue()
 
 
 def bundle_sha256(data: bytes) -> str:

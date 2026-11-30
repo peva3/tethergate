@@ -104,6 +104,8 @@ done
 RELEASE="$AGENT_HOME/releases/$AGENT_VERSION"
 rm -rf "$RELEASE"
 mv "$STAGE" "$RELEASE"
+printf '%s\n' "$BUNDLE_SHA" > "$RELEASE/.tethergate-bundle"
+chmod 0644 "$RELEASE/.tethergate-bundle"
 if [ -L "$CURRENT" ]; then
   OLD="$(readlink "$CURRENT")"
   ln -sfn "$OLD" "$AGENT_HOME/previous"

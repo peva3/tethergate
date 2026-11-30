@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import tarfile
+from pathlib import Path
 
 from tethergate.bundle import build_agent_bundle, bundle_sha256
 
@@ -18,6 +19,7 @@ EXPECTED = {
 def test_bundle_is_deterministic_and_contains_only_agent_files():
     first = build_agent_bundle()
     second = build_agent_bundle()
+    assert first[4:8] == b"\x00\x00\x00\x00"
     assert first == second
     assert bundle_sha256(first) == bundle_sha256(second)
     assert len(bundle_sha256(first)) == 64
@@ -38,3 +40,15 @@ def test_bundle_is_deterministic_and_contains_only_agent_files():
         agent = archive.extractfile("tethergate/agent.py").read().decode()
         assert "preexec_fn=" not in agent
         assert "_apply_resource_limits()" in agent
+
+
+def test_fresh_installer_records_the_bundle_marker():
+    installer = (
+        Path(__file__).resolve().parents[1]
+        / "tethergate"
+        / "templates"
+        / "install.sh"
+    ).read_text()
+    marker = '> "$RELEASE/.tethergate-bundle"'
+    assert marker in installer
+    assert installer.index(marker) < installer.index('ln -sfn "$RELEASE" "$CURRENT"')

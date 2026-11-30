@@ -95,8 +95,10 @@ TLS 1.0/1.1 are disabled. Compression and renegotiation are disabled where suppo
   stops. The delay is not a cryptographic control; it is an operational blast-radius
   limit, so keep the bundle pinned to a reviewed server build.
 - Audit retention keeps the newest 1,000 rows. The pruned prefix is represented by an
-  HMAC anchor derived from the master key. `audit verify` detects retained-row edits,
-  anchor edits, and count/head mismatches even after pruning.
+  HMAC anchor derived from the master key. Every retained row also carries a
+  master-key HMAC, and the head/count/anchor state is HMAC-protected, so `audit verify`
+  detects row edits, chain recomputation, tail truncation, anchor edits, and
+  count/head mismatches even after pruning.
 - Backups contain the encrypted CA/TLS material and, for a local-key install, the master
   key. Treat an archive as root-equivalent, keep it mode 0600 and offline, and restore it
   only with the daemon stopped.
@@ -193,15 +195,20 @@ interface could expose it.
   `TETHER_ALLOW_LOCAL_KEY=1`; production requires the environment key.
 - CA and server private keys: PKCS#8 encrypted with the master key.
 - Audit payloads: Fernet (AES-CBC + HMAC) with an HKDF-SHA256-derived per-purpose key.
-- Audit integrity: SHA-256 hash chain over encrypted rows; `audit verify` detects
-  edits that do not recompute the chain.
+- Audit integrity: SHA-256 hash chain over encrypted rows, a master-key HMAC on every
+  row, and a master-key HMAC over the head/count/anchor state. `audit verify` detects
+  metadata edits, chain recomputation, tail truncation, and anchor changes.
 - Tokens: hashes only.
 - Node metadata and certificate fingerprints are plaintext; they are not secrets.
 
-**Limitation:** if an attacker gets both the data volume and the master key, they can
-decrypt the CA key and audit payloads, and can recompute the hash chain. Keep the
-master key outside the data volume (environment/secret manager) and export audit
-records to append-only storage if you need stronger tamper evidence.
+**Limitation:** write access to the data volume alone lets an attacker delete audit
+rows or the whole database; the daemon cannot prove that a completely erased log ever
+existed. Without the master key, however, they cannot forge a row, rewrite metadata,
+or truncate the tail while keeping verification valid. An attacker with both the data
+volume and the master key can decrypt the CA key and audit payloads and forge a new
+valid chain. Keep the master key outside the data volume (environment or secret
+manager) and export audit records to append-only storage if you need stronger tamper
+evidence.
 
 ## Command execution controls
 

@@ -612,6 +612,18 @@ class _AgentHandler(socketserver.BaseRequestHandler):
             agent_version = str(hello.get("agent_version", ""))[:64]
             agent_bundle = str(hello.get("agent_bundle", ""))[:64]
 
+            fresh = app.store.get_node(node["id"])
+            if fresh is None or fresh.get("status") != "active":
+                try:
+                    send_message(
+                        sock,
+                        {"type": "error", "error": "certificate is not active"},
+                    )
+                except OSError:
+                    pass
+                return
+            node = fresh
+
             peer_cert = x509.load_der_x509_certificate(der)
             peer_expiry = int(peer_cert.not_valid_after_utc.timestamp())
             if int(node.get("cert_expires_at") or 0) != peer_expiry:
@@ -995,7 +1007,7 @@ class TethergateServer:
         if self.web_server is not None:
             self.web_server.stop()
             self.web_server = None
-        for connection in list(self._nodes.values()):
+        for connection in self.online_nodes().values():
             connection.close()
         for server, thread in self._started_servers:
             try:

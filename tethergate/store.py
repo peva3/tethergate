@@ -27,7 +27,7 @@ from .crypto import (
     validate_node_name,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 GENESIS_HASH = "GENESIS"
 DEFAULT_ACCESS_KEY = "session_default_access"
 # Kept for reading audit entries written before the Tethergate rename.
@@ -169,7 +169,8 @@ class Store:
                     outcome TEXT NOT NULL,
                     payload TEXT NOT NULL,
                     prev_hash TEXT NOT NULL,
-                    entry_hash TEXT NOT NULL
+                    entry_hash TEXT NOT NULL,
+                    entry_hmac TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS session_grants (
                     session_id TEXT PRIMARY KEY,
@@ -218,9 +219,20 @@ class Store:
                 self._db.execute("ALTER TABLE nodes ADD COLUMN retired_at INTEGER")
             if "agent_bundle" not in columns:
                 self._db.execute("ALTER TABLE nodes ADD COLUMN agent_bundle TEXT")
+            audit_columns = {
+                row["name"]
+                for row in self._db.execute("PRAGMA table_info(audit)").fetchall()
+            }
+            audit_added = "entry_hmac" not in audit_columns
+            if audit_added:
+                self._db.execute(
+                    "ALTER TABLE audit ADD COLUMN entry_hmac TEXT NOT NULL DEFAULT ''"
+                )
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
+            if audit_added and (row is None or int(row["value"]) < SCHEMA_VERSION):
+                self._backfill_audit_hmac()
             if row is None:
                 self._db.execute(
                     "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
@@ -639,20 +651,28 @@ class Store:
             return None
         now = int(time.time())
         with self._lock:
-            changed = self._db.execute(
-                "UPDATE nodes SET status='revoked', last_seen=?, "
-                "pending_cert_fingerprint=NULL, pending_cert_serial=NULL, "
-                "pending_cert_expires_at=NULL WHERE id=? AND status != 'revoked'",
-                (now, node["id"]),
-            ).rowcount
-            if not changed:
-                return None
-            self._db.execute(
-                "UPDATE enrollment_tokens SET expires_at=? "
-                "WHERE name=? AND used_at IS NULL",
-                (now, node["name"]),
-            )
-            self._remove_node_from_grants_locked(node["id"])
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                changed = self._db.execute(
+                    "UPDATE nodes SET status='revoked', last_seen=?, "
+                    "pending_cert_fingerprint=NULL, pending_cert_serial=NULL, "
+                    "pending_cert_expires_at=NULL "
+                    "WHERE id=? AND status != 'revoked'",
+                    (now, node["id"]),
+                ).rowcount
+                if not changed:
+                    self._db.execute("ROLLBACK")
+                    return None
+                self._db.execute(
+                    "UPDATE enrollment_tokens SET expires_at=? "
+                    "WHERE name=? AND used_at IS NULL",
+                    (now, node["name"]),
+                )
+                self._remove_node_from_grants_locked(node["id"])
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
         node["status"] = "revoked"
         return node
 
@@ -662,17 +682,24 @@ class Store:
             return None
         now = int(time.time())
         with self._lock:
-            changed = self._db.execute(
-                "DELETE FROM nodes WHERE id=?", (node["id"],)
-            ).rowcount
-            if not changed:
-                return None
-            self._db.execute(
-                "UPDATE enrollment_tokens SET expires_at=? "
-                "WHERE name=? AND used_at IS NULL",
-                (now, node["name"]),
-            )
-            self._remove_node_from_grants_locked(node["id"])
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                changed = self._db.execute(
+                    "DELETE FROM nodes WHERE id=?", (node["id"],)
+                ).rowcount
+                if not changed:
+                    self._db.execute("ROLLBACK")
+                    return None
+                self._db.execute(
+                    "UPDATE enrollment_tokens SET expires_at=? "
+                    "WHERE name=? AND used_at IS NULL",
+                    (now, node["name"]),
+                )
+                self._remove_node_from_grants_locked(node["id"])
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
         return node
 
     def _remove_node_from_grants_locked(self, node_id: str) -> None:
@@ -710,8 +737,8 @@ class Store:
         new_name = validate_node_name(new_name)
         with self._lock:
             existing = self._db.execute(
-                "SELECT id FROM nodes WHERE name=? AND id!=?",
-                (new_name, node["id"]),
+                "SELECT id FROM nodes WHERE (name=? OR id=?) AND id!=?",
+                (new_name, new_name, node["id"]),
             ).fetchone()
             if existing is not None:
                 raise StoreError(f"node name {new_name!r} is already in use")
@@ -736,19 +763,26 @@ class Store:
         now = int(time.time())
         retired_name = f"{node['name']}.retired-{node['id'][:8]}"
         with self._lock:
-            changed = self._db.execute(
-                "UPDATE nodes SET status='retired', retired_at=?, name=? "
-                "WHERE id=? AND status IN ('revoked','quarantined')",
-                (now, retired_name, node["id"]),
-            ).rowcount
-            if not changed:
-                return None
-            self._db.execute(
-                "UPDATE enrollment_tokens SET expires_at=? "
-                "WHERE name=? AND used_at IS NULL",
-                (now, node["name"]),
-            )
-            self._remove_node_from_grants_locked(node["id"])
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                changed = self._db.execute(
+                    "UPDATE nodes SET status='retired', retired_at=?, name=? "
+                    "WHERE id=? AND status IN ('revoked','quarantined')",
+                    (now, retired_name, node["id"]),
+                ).rowcount
+                if not changed:
+                    self._db.execute("ROLLBACK")
+                    return None
+                self._db.execute(
+                    "UPDATE enrollment_tokens SET expires_at=? "
+                    "WHERE name=? AND used_at IS NULL",
+                    (now, node["name"]),
+                )
+                self._remove_node_from_grants_locked(node["id"])
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
         node["status"] = "retired"
         node["retired_at"] = now
         node["name"] = retired_name
@@ -760,18 +794,24 @@ class Store:
             return None
         now = int(time.time())
         with self._lock:
-            self._db.execute(
-                "UPDATE nodes SET status='quarantined', quarantine_reason=?, "
-                "quarantined_at=?, last_seen=?, pending_cert_fingerprint=NULL, "
-                "pending_cert_serial=NULL, pending_cert_expires_at=NULL "
-                "WHERE id=?",
-                (_clean_text(reason, 1000), now, now, node["id"]),
-            )
-            self._db.execute(
-                "UPDATE enrollment_tokens SET expires_at=? "
-                "WHERE name=? AND used_at IS NULL",
-                (now, node["name"]),
-            )
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                self._db.execute(
+                    "UPDATE nodes SET status='quarantined', quarantine_reason=?, "
+                    "quarantined_at=?, last_seen=?, pending_cert_fingerprint=NULL, "
+                    "pending_cert_serial=NULL, pending_cert_expires_at=NULL "
+                    "WHERE id=?",
+                    (_clean_text(reason, 1000), now, now, node["id"]),
+                )
+                self._db.execute(
+                    "UPDATE enrollment_tokens SET expires_at=? "
+                    "WHERE name=? AND used_at IS NULL",
+                    (now, node["name"]),
+                )
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
         node["status"] = "quarantined"
         node["quarantine_reason"] = _clean_text(reason, 1000)
         node["quarantined_at"] = now
@@ -989,6 +1029,8 @@ class Store:
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                meta = self._audit_meta()
+                self._check_audit_state(meta)
                 last = self._db.execute(
                     "SELECT entry_hash FROM audit ORDER BY id DESC LIMIT 1"
                 ).fetchone()
@@ -998,8 +1040,8 @@ class Store:
                 )
                 cursor = self._db.execute(
                     "INSERT INTO audit"
-                    "(ts,actor,node_id,action,outcome,payload,prev_hash,entry_hash)"
-                    " VALUES(?,?,?,?,?,?,?,?)",
+                    "(ts,actor,node_id,action,outcome,payload,prev_hash,entry_hash,"
+                    "entry_hmac) VALUES(?,?,?,?,?,?,?,?,?)",
                     (
                         now,
                         actor,
@@ -1009,15 +1051,23 @@ class Store:
                         encrypted,
                         prev,
                         entry_hash,
+                        self._audit_entry_hmac(entry_hash),
                     ),
                 )
                 count = self._db.execute(
                     "SELECT COUNT(*) AS n FROM audit"
                 ).fetchone()["n"]
+                meta["audit_head"] = entry_hash
+                meta["audit_count"] = str(count)
+                state_hmac = self._audit_state_hmac(meta)
                 self._db.executemany(
                     "INSERT INTO meta(key,value) VALUES(?,?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (("audit_head", entry_hash), ("audit_count", str(count))),
+                    (
+                        ("audit_head", entry_hash),
+                        ("audit_count", str(count)),
+                        ("audit_state_hmac", state_hmac),
+                    ),
                 )
                 self._db.execute("COMMIT")
             except Exception:
@@ -1039,6 +1089,71 @@ class Store:
             [prev, str(ts), actor, node_id or "", action, outcome, encrypted]
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def _audit_entry_hmac(self, entry_hash: str) -> str:
+        body = f"tethergate/audit-entry/v1|{entry_hash}"
+        return hmac.new(
+            self._anchor_key, body.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
+    def _audit_state_hmac(self, meta: dict[str, str]) -> str:
+        body = "|".join(
+            [
+                "tethergate/audit-state/v1",
+                meta.get("audit_head", ""),
+                meta.get("audit_count", "0"),
+                meta.get("audit_anchor_id", ""),
+                meta.get("audit_anchor_hash", ""),
+                meta.get("audit_pruned_count", "0"),
+                meta.get("audit_anchor_hmac", ""),
+            ]
+        )
+        return hmac.new(
+            self._anchor_key, body.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+
+    def _audit_meta(self) -> dict[str, str]:
+        keys = (
+            "audit_head",
+            "audit_count",
+            "audit_anchor_id",
+            "audit_anchor_hash",
+            "audit_pruned_count",
+            "audit_anchor_hmac",
+            "audit_state_hmac",
+        )
+        placeholders = ",".join("?" for _ in keys)
+        rows = self._db.execute(
+            f"SELECT key,value FROM meta WHERE key IN ({placeholders})", keys
+        ).fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def _check_audit_state(self, meta: dict[str, str]) -> bool:
+        state_hmac = meta.get("audit_state_hmac")
+        if not state_hmac:
+            return False
+        if not hmac.compare_digest(state_hmac, self._audit_state_hmac(meta)):
+            raise StoreError("audit state failed verification")
+        return True
+
+    def _backfill_audit_hmac(self) -> None:
+        meta = self._audit_meta()
+        if meta.get("audit_state_hmac"):
+            return
+        rows = self._db.execute(
+            "SELECT id,entry_hash FROM audit WHERE entry_hmac=''"
+        ).fetchall()
+        if rows:
+            self._db.executemany(
+                "UPDATE audit SET entry_hmac=? WHERE id=?",
+                [(self._audit_entry_hmac(row["entry_hash"]), row["id"]) for row in rows],
+            )
+        if meta.get("audit_head"):
+            self._db.execute(
+                "INSERT INTO meta(key,value) VALUES('audit_state_hmac',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (self._audit_state_hmac(meta),),
+            )
 
     def audit_tail(
         self, limit: int = 20, node_ids: list[str] | None = None
@@ -1093,13 +1208,23 @@ class Store:
     def verify_audit_chain(self) -> dict[str, Any]:
         with self._lock:
             rows = self._db.execute("SELECT * FROM audit ORDER BY id ASC").fetchall()
-            anchors = {
-                row["key"]: row["value"]
-                for row in self._db.execute(
-                    "SELECT key,value FROM meta WHERE key IN "
-                    "('audit_head','audit_count','audit_anchor_hash',"
-                    "'audit_anchor_id','audit_pruned_count','audit_anchor_hmac')"
-                ).fetchall()
+            anchors = self._audit_meta()
+        if anchors.get("audit_state_hmac"):
+            try:
+                self._check_audit_state(anchors)
+            except StoreError:
+                return {
+                    "valid": False,
+                    "entries": len(rows),
+                    "bad_id": None,
+                    "anchored": False,
+                }
+        elif rows or anchors.get("audit_head"):
+            return {
+                "valid": False,
+                "entries": len(rows),
+                "bad_id": None,
+                "anchored": False,
             }
         anchor_hash = anchors.get("audit_anchor_hash")
         if anchor_hash:
@@ -1122,6 +1247,8 @@ class Store:
         else:
             prev = GENESIS_HASH
         for row in rows:
+            if row["entry_hmac"] != self._audit_entry_hmac(row["entry_hash"]):
+                return {"valid": False, "entries": len(rows), "bad_id": row["id"]}
             expected = self._hash_entry(
                 prev,
                 row["ts"],
@@ -1177,6 +1304,8 @@ class Store:
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                meta = self._audit_meta()
+                self._check_audit_state(meta)
                 latest = self._db.execute(
                     "SELECT id FROM audit ORDER BY id DESC LIMIT 1"
                 ).fetchone()
@@ -1211,6 +1340,19 @@ class Store:
                 head = self._db.execute(
                     "SELECT entry_hash FROM audit ORDER BY id DESC LIMIT 1"
                 ).fetchone()
+                new_head = head["entry_hash"] if head else last["entry_hash"]
+                next_meta = dict(meta)
+                next_meta.update(
+                    {
+                        "audit_anchor_hash": last["entry_hash"],
+                        "audit_anchor_id": str(last["id"]),
+                        "audit_pruned_count": str(pruned),
+                        "audit_anchor_hmac": anchor_hmac,
+                        "audit_count": str(remaining),
+                        "audit_head": new_head,
+                    }
+                )
+                state_hmac = self._audit_state_hmac(next_meta)
                 self._db.executemany(
                     "INSERT INTO meta(key,value) VALUES(?,?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1220,7 +1362,8 @@ class Store:
                         ("audit_pruned_count", str(pruned)),
                         ("audit_anchor_hmac", anchor_hmac),
                         ("audit_count", str(remaining)),
-                        ("audit_head", head["entry_hash"] if head else last["entry_hash"]),
+                        ("audit_head", new_head),
+                        ("audit_state_hmac", state_hmac),
                     ),
                 )
                 self._db.execute("COMMIT")

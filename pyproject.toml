@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "peva3" }]
-dependencies = ["cryptography==46.0.3"]
+dependencies = ["cryptography==50.0.2"]
 
 [project.optional-dependencies]
 dev = ["pytest==9.0.2", "ruff==0.15.1"]

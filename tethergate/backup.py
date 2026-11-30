@@ -95,6 +95,36 @@ def inspect_backup(archive_path: Path) -> dict[str, Any]:
     return data
 
 
+def _validate_staged_restore(stage: Path) -> None:
+    state = stage / "state.db"
+    if not state.is_file():
+        raise BackupError("backup does not contain state.db")
+    try:
+        with state.open("rb") as handle:
+            if handle.read(16) != b"SQLite format 3\x00":
+                raise BackupError("state.db is not a SQLite database")
+        db = sqlite3.connect(f"file:{state}?mode=ro", uri=True)
+        try:
+            tables = {
+                row[0]
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+        finally:
+            db.close()
+    except sqlite3.DatabaseError as exc:
+        raise BackupError(f"state.db cannot be read: {exc}") from exc
+    missing = {"nodes", "audit", "meta"} - tables
+    if missing:
+        raise BackupError(
+            f"state.db is missing required tables: {', '.join(sorted(missing))}"
+        )
+    ca_dir = stage / "ca"
+    if not (ca_dir / "ca.crt").is_file() or not (ca_dir / "ca.key").is_file():
+        raise BackupError("backup does not contain a complete CA")
+
+
 def restore_backup(
     archive_path: Path,
     data_dir: Path,
@@ -124,6 +154,7 @@ def restore_backup(
                 archive.extractall(stage, filter="data")
         except (OSError, tarfile.TarError) as exc:
             raise BackupError(f"cannot extract backup: {exc}") from exc
+        _validate_staged_restore(stage)
         data_dir.mkdir(parents=True, exist_ok=True)
         if force:
             for child in list(data_dir.iterdir()):

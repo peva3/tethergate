@@ -84,8 +84,10 @@ curl -k https://$TETHER_BIND:8787/healthz
 docker exec tethergate tethergate node list
 ```
 
-The daemon must be stopped during restore. Verify the CA fingerprint and node list
-before reconnecting agents.
+The daemon must be stopped during restore. The restored archive is validated first:
+it must contain readable SQLite state and a complete CA. An invalid archive is rejected
+before the live data directory is touched, even with `--force`. Verify the CA fingerprint
+and node list before reconnecting agents.
 
 ## 4. Deploy the server
 
@@ -227,12 +229,20 @@ If a node has been offline beyond expiry, its old certificate cannot authenticat
 Re-enroll it through the normal flow (retire the old record first if you need the same
 name).
 
+If you restore a state backup taken before the node's last key rotation, the agent detects
+the server's `certificate is not active` rejection and retries once with its previous
+key/certificate pair. This covers the most recent rotation. A database restored across
+multiple rotations needs re-enrollment.
+
 ## 9. Audit retention
 
 Compose sets `TETHER_AUDIT_RETENTION_DAYS=90`; `0` disables pruning. The retention loop
 keeps the newest 1,000 entries and records an HMAC-protected anchor for the pruned
-prefix in the same transaction. `audit verify` detects retained-row edits, anchor edits,
-and count/head mismatches.
+prefix in the same transaction. Each retained row and the head/count/anchor state are
+also HMAC-protected with the master key. `audit verify` detects row edits, chain
+recomputation, tail truncation, anchor edits, and count/head mismatches. A data-volume
+attacker can erase the whole log, so export audit windows to append-only storage when
+that distinction matters.
 
 ```bash
 docker exec tethergate tethergate audit verify

@@ -1,3 +1,4 @@
+import sqlite3
 import time
 
 import pytest
@@ -371,6 +372,104 @@ def test_audit_retention_preserves_a_verifiable_anchor(store):
     assert len(store.audit_tail(10)) == 2
 
 
+def test_audit_metadata_rewrite_is_detected(store):
+    ids = [
+        store.append_audit(
+            actor="test",
+            node_id=None,
+            action=f"entry-{index}",
+            outcome="ok",
+            payload={},
+        )
+        for index in range(3)
+    ]
+    with store._lock:
+        rows = store._db.execute("SELECT * FROM audit ORDER BY id ASC").fetchall()
+        prev = "GENESIS"
+        for row in rows:
+            action = "forged" if row["id"] == ids[0] else row["action"]
+            digest = Store._hash_entry(
+                prev,
+                row["ts"],
+                row["actor"],
+                row["node_id"],
+                action,
+                row["outcome"],
+                row["payload"],
+            )
+            store._db.execute(
+                "UPDATE audit SET action=?,prev_hash=?,entry_hash=? WHERE id=?",
+                (action, prev, digest, row["id"]),
+            )
+            prev = digest
+        store._db.execute(
+            "UPDATE meta SET value=? WHERE key='audit_head'", (prev,)
+        )
+    result = store.verify_audit_chain()
+    assert result["valid"] is False
+
+
+def test_audit_truncation_after_anchor_is_detected(store):
+    for index in range(4):
+        store.append_audit(
+            actor="test",
+            node_id=None,
+            action=f"entry-{index}",
+            outcome="ok",
+            payload={},
+        )
+    real_time = time.time
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr("tethergate.store.time.time", lambda: real_time() + 100000)
+        assert store.prune_audit(86400, keep=2) == 2
+    finally:
+        monkeypatch.undo()
+    assert store.verify_audit_chain()["valid"] is True
+    with store._lock:
+        rows = store._db.execute(
+            "SELECT id,entry_hash FROM audit ORDER BY id ASC"
+        ).fetchall()
+        store._db.execute("DELETE FROM audit WHERE id=?", (rows[-1]["id"],))
+        store._db.execute(
+            "UPDATE meta SET value=? WHERE key='audit_head'", (rows[0]["entry_hash"],)
+        )
+        store._db.execute("UPDATE meta SET value='1' WHERE key='audit_count'")
+    result = store.verify_audit_chain()
+    assert result["valid"] is False
+
+
+def test_schema_v4_audit_rows_are_upgraded_with_hmacs(tmp_path):
+    master = load_master_key(tmp_path)
+    path = tmp_path / "state.db"
+    first = Store(path, master)
+    first.append_audit(
+        actor="test",
+        node_id=None,
+        action="before-upgrade",
+        outcome="ok",
+        payload={"migrated": True},
+    )
+    first.close()
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE audit DROP COLUMN entry_hmac")
+        db.execute("DELETE FROM meta WHERE key='audit_state_hmac'")
+        db.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
+        db.commit()
+    upgraded = Store(path, master)
+    try:
+        result = upgraded.verify_audit_chain()
+        assert result["valid"] is True
+        assert result["entries"] == 1
+        with upgraded._lock:
+            row = upgraded._db.execute(
+                "SELECT entry_hmac FROM audit ORDER BY id LIMIT 1"
+            ).fetchone()
+        assert row["entry_hmac"]
+    finally:
+        upgraded.close()
+
+
 def test_audit_retention_tamper_is_detected(store):
     for index in range(4):
         store.append_audit(
@@ -393,3 +492,11 @@ def test_audit_retention_tamper_is_detected(store):
             "UPDATE meta SET value='tampered' WHERE key='audit_anchor_hmac'"
         )
     assert store.verify_audit_chain()["valid"] is False
+
+
+def test_rename_rejects_another_node_id(store):
+    first = _node(store, "first-name", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+    second = _node(store, "second-name", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+    with pytest.raises(StoreError, match="already in use"):
+        store.rename_node(first["id"], second["id"])
+    assert store.get_node(first["id"])["name"] == "first-name"
