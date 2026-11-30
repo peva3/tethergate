@@ -175,8 +175,23 @@ DENY_EXECUTABLES = frozenset(
         "crontab",
         "run-parts",
         "start-stop-daemon",
+        "logsave",
         "make",
         "cmake",
+        "ninja",
+        "meson",
+        "bazel",
+        "gradle",
+        "mvn",
+        "npm",
+        "npx",
+        "yarn",
+        "pnpm",
+        "bun",
+        "pip",
+        "pip3",
+        "uv",
+        "uvx",
         "gcc",
         "cc",
         "g++",
@@ -208,7 +223,9 @@ DENY_EXECUTABLES = frozenset(
         "tftp",
         # container / virtualization escapes
         "docker",
+        "docker-compose",
         "podman",
+        "podman-compose",
         "nerdctl",
         "ctr",
         "crictl",
@@ -216,6 +233,8 @@ DENY_EXECUTABLES = frozenset(
         "lxc",
         "lxd",
         "virsh",
+        "runc",
+        "crun",
         # editors with shell escapes
         "vi",
         "vim",
@@ -229,8 +248,6 @@ DENY_EXECUTABLES = frozenset(
         "mkfs",
         "mke2fs",
         "mkswap",
-        "swapon",
-        "swapoff",
         "wipefs",
         "wipe",
         "blkdiscard",
@@ -245,6 +262,10 @@ DENY_EXECUTABLES = frozenset(
         "cryptsetup",
         "mdadm",
         "btrfs",
+        "xfs_repair",
+        "resize2fs",
+        "tune2fs",
+        "debugfs",
         "lvremove",
         "vgremove",
         "pvremove",
@@ -267,27 +288,8 @@ DENY_EXECUTABLES = frozenset(
         "insmod",
         "rmmod",
         "modprobe",
-        "mount",
-        "umount",
-        "sysctl",
-        "reboot",
-        "shutdown",
-        "halt",
-        "poweroff",
-        "init",
-        "telinit",
-        "killall",
-        "killall5",
-        "pkill",
-        "systemd-tmpfiles",
         "dbus-send",
         "busctl",
-        # network/firewall lockout
-        "iptables",
-        "ip6tables",
-        "nft",
-        "ebtables",
-        "arptables",
         # archive extraction is not safe to police by argument
         "unzip",
         "7z",
@@ -295,8 +297,6 @@ DENY_EXECUTABLES = frozenset(
         "7zr",
         "cpio",
         "pax",
-        # service init wrappers
-        "service",
     }
 )
 
@@ -657,13 +657,6 @@ def _handle_tar(
             return _deny("archive-exec", "blocked: tar checkpoint exec action")
         if value in ("-I", "--use-compress-program", "--rsh-command", "--rmt-command"):
             return _deny("archive-exec", "blocked: tar external program option")
-        if value in ("-x", "--extract", "--get") or (
-            value.startswith("-") and not value.startswith("--") and "x" in value[1:]
-        ):
-            return _deny(
-                "archive-extract",
-                "blocked: archive extraction (use the trusted package manager instead)",
-            )
     archive = _option_value(argv, ("-f", "--file"))
     directory = _option_value(argv, ("-C", "--directory"))
     for value in (archive, directory):
@@ -680,13 +673,7 @@ def _handle_systemctl(
         return None
     sub = args[0].lower()
     if sub in {
-        "poweroff",
-        "reboot",
-        "halt",
         "kexec",
-        "suspend",
-        "hibernate",
-        "hybrid-sleep",
         "isolate",
         "rescue",
         "emergency",
@@ -697,7 +684,7 @@ def _handle_systemctl(
         "mask",
     }:
         return _deny("system-state", f"blocked: systemctl {sub}")
-    if sub in {"stop", "disable", "restart"}:
+    if sub in {"stop", "disable", "restart", "kill"}:
         units = " ".join(args[1:]).lower()
         for unit in _CRITICAL_UNITS:
             if unit.lower() in units:
@@ -708,66 +695,12 @@ def _handle_systemctl(
     return None
 
 
-def _handle_package(
-    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
-) -> PolicyDecision | None:
-    name = _basename(argv[0])
-    args = _operands(argv)
-    if not args:
-        return None
-    sub = args[0].lower()
-    if name in {"apt", "apt-get", "yum", "dnf", "zypper"}:
-        if sub in {"remove", "purge", "autoremove", "autopurge", "erase"}:
-            return _deny("package-removal", f"blocked: {name} {sub}")
-        if sub in {"install", "reinstall"}:
-            for package in args[1:]:
-                if package.startswith(("/", "./", "../")) or package.endswith(
-                    (".deb", ".rpm")
-                ):
-                    return _deny(
-                        "local-package", f"blocked: local package install {package}"
-                    )
-    if name == "dpkg":
-        raw_args = argv[1:]
-        if any(flag in raw_args for flag in ("-r", "--remove", "-P", "--purge")):
-            return _deny("package-removal", "blocked: dpkg remove/purge")
-        if any(flag in raw_args for flag in ("-i", "--install")):
-            for package in raw_args:
-                if package.startswith("-"):
-                    continue
-                if package.endswith(".deb") or "/" in package:
-                    return _deny(
-                        "local-package", f"blocked: local package install {package}"
-                    )
-    if name == "snap":
-        if sub == "remove":
-            return _deny("package-removal", "blocked: snap remove")
-        if "--dangerous" in argv[1:]:
-            return _deny("local-package", "blocked: snap --dangerous")
-    if name == "flatpak" and sub in {"uninstall", "remove"}:
-        return _deny("package-removal", f"blocked: flatpak {sub}")
-    if name == "pacman" and any(flag.startswith("-R") for flag in args):
-        return _deny("package-removal", "blocked: pacman -R")
-    if name == "apk" and sub == "del":
-        return _deny("package-removal", "blocked: apk del")
-    return None
-
-
 def _handle_kill(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
     for value in argv[1:]:
         if value in ("0", "1", "-1"):
             return _deny("process-safety", f"blocked: kill target {value}")
-    return None
-
-
-def _handle_sysctl(
-    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
-) -> PolicyDecision | None:
-    for value in argv[1:]:
-        if value in ("-w", "--write") or "=" in value:
-            return _deny("kernel-state", "blocked: sysctl write")
     return None
 
 
@@ -806,16 +739,158 @@ def _handle_curl(
 def _handle_wget(
     argv: list[str], *, resolve_paths: bool, enforce_exec: bool
 ) -> PolicyDecision | None:
+    if "--config" in argv or any(value.startswith("--config=") for value in argv):
+        return _deny("config-injection", "blocked: wget config file")
     targets = [
         _option_value(argv, ("-O", "--output-document")),
         _option_value(argv, ("-P", "--directory-prefix")),
     ]
+    for index, value in enumerate(argv[1:], start=1):
+        setting = None
+        if value in ("-e", "--execute") and index + 1 < len(argv):
+            setting = argv[index + 1]
+        elif value.startswith("--execute="):
+            setting = value.split("=", 1)[1]
+        elif value.startswith("-e") and len(value) > 2:
+            setting = value[2:]
+        if setting and "=" in setting:
+            key, raw = setting.split("=", 1)
+            if key in ("output_document", "directory_prefix"):
+                targets.append(raw)
     return _check_paths(
         [target for target in targets if target],
         resolve_paths=resolve_paths,
         rule="protected-path",
         label="download",
     )
+
+
+def _handle_fallocate(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    return _check_dest(
+        argv,
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        options=("-l", "--length", "-o", "--offset"),
+    )
+
+
+def _handle_compress(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    values = _operands(
+        argv, options_with_values=("-S", "--suffix", "-o", "--output")
+    )
+    output = _option_value(argv, ("-o", "--output"))
+    if output:
+        values.append(output)
+    return _check_paths(
+        values,
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="compression",
+    )
+
+
+def _handle_zip(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    values = _operands(
+        argv,
+        options_with_values=(
+            "-b",
+            "--temp-path",
+            "-x",
+            "--exclude",
+            "-P",
+            "--password",
+            "-nw",
+            "-n",
+            "-TT",
+        ),
+    )
+    if not values:
+        return None
+    decision = _check_paths(
+        [values[0]],
+        resolve_paths=resolve_paths,
+        rule="protected-path",
+        label="zip archive",
+    )
+    if decision is not None:
+        return decision
+    temp_path = _option_value(argv, ("-b", "--temp-path"))
+    if temp_path:
+        return _check_paths(
+            [temp_path],
+            resolve_paths=resolve_paths,
+            rule="protected-path",
+            label="zip temp",
+        )
+    return None
+
+
+def _handle_logrotate(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    values = _operands(
+        argv, options_with_values=("-s", "--state", "-m", "--mail")
+    )
+    if not values:
+        return None
+    config = values[-1]
+    if config.startswith("/") and not (
+        config == "/etc/logrotate.conf" or config.startswith("/etc/logrotate.d/")
+    ):
+        return _deny(
+            "config-injection",
+            f"blocked: logrotate custom config {config}",
+        )
+    return None
+
+
+def _handle_update_alternatives(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    mutating = {
+        "--install",
+        "--set",
+        "--remove",
+        "--remove-all",
+        "--auto",
+        "--all",
+        "--config",
+        "--altdir",
+        "--admindir",
+        "--slave",
+        "--master",
+    }
+    if any(value in mutating for value in argv[1:]):
+        return _deny(
+            "trusted-binary",
+            "blocked: update-alternatives mutation can repoint trusted binaries",
+        )
+    return None
+
+
+def _handle_fsck(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    if any(value in ("-n", "-N", "--no") for value in argv[1:]):
+        return None
+    return _deny(
+        "disk-repair",
+        "blocked: filesystem repair/check without read-only -n",
+    )
+
+
+def _handle_badblocks(
+    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
+) -> PolicyDecision | None:
+    if any(value in ("-w", "--write-mode", "-n", "--non-destructive") for value in argv[1:]):
+        return _deny("disk-write", "blocked: badblocks write mode")
+    return None
 
 
 def _handle_patch(
@@ -827,15 +902,6 @@ def _handle_patch(
         rule="protected-path",
         label="patch",
     )
-
-
-def _handle_ufw(
-    argv: list[str], *, resolve_paths: bool, enforce_exec: bool
-) -> PolicyDecision | None:
-    args = _operands(argv)
-    if not args or args[0].lower() != "status":
-        return _deny("firewall", "blocked: only 'ufw status' is allowed")
-    return None
 
 
 def _handle_dd(
@@ -859,7 +925,17 @@ def _handle_find(
         if value in ("-exec", "-execdir", "-ok", "-okdir"):
             return _deny("find-exec", f"blocked: find {value}")
         if value == "-delete":
-            return _deny("find-delete", "blocked: find -delete")
+            starts = [
+                item for item in argv[1:index] if not item.startswith("-")
+            ]
+            decision = _check_paths(
+                starts,
+                resolve_paths=resolve_paths,
+                rule="protected-path",
+                label="find delete",
+            )
+            if decision is not None:
+                return decision
         if value in ("-fprint", "-fprint0", "-fprintf", "-fls"):
             if index + 1 < len(argv):
                 decision = _check_paths(
@@ -962,20 +1038,26 @@ _HANDLERS = {
     "chgrp": _handle_chmod_like,
     "chattr": _handle_chmod_like,
     "setfacl": _handle_chmod_like,
+    "fallocate": _handle_fallocate,
+    "gzip": _handle_compress,
+    "gunzip": _handle_compress,
+    "bzip2": _handle_compress,
+    "bunzip2": _handle_compress,
+    "xz": _handle_compress,
+    "unxz": _handle_compress,
+    "zstd": _handle_compress,
+    "unzstd": _handle_compress,
+    "lz4": _handle_compress,
+    "unlz4": _handle_compress,
+    "zip": _handle_zip,
     "patch": _handle_patch,
     "systemctl": _handle_systemctl,
-    "apt": _handle_package,
-    "apt-get": _handle_package,
-    "dpkg": _handle_package,
-    "snap": _handle_package,
-    "flatpak": _handle_package,
-    "pacman": _handle_package,
-    "yum": _handle_package,
-    "dnf": _handle_package,
-    "zypper": _handle_package,
-    "apk": _handle_package,
+    "logrotate": _handle_logrotate,
+    "update-alternatives": _handle_update_alternatives,
+    "fsck": _handle_fsck,
+    "e2fsck": _handle_fsck,
+    "badblocks": _handle_badblocks,
     "kill": _handle_kill,
-    "sysctl": _handle_sysctl,
     "passwd": _handle_user,
     "userdel": _handle_user,
     "groupdel": _handle_user,
@@ -983,7 +1065,6 @@ _HANDLERS = {
     "chage": _handle_user,
     "curl": _handle_curl,
     "wget": _handle_wget,
-    "ufw": _handle_ufw,
     "nvme": _handle_nvme,
 }
 
@@ -1029,6 +1110,8 @@ def evaluate(
         return _deny("denied-executable", f"blocked: {executable} is not permitted")
     if executable.startswith("ld-linux") or executable in {"ld.so", "ld64.so"}:
         return _deny("denied-executable", "blocked: dynamic loader invocation")
+    if executable.startswith("qemu-system"):
+        return _deny("denied-executable", "blocked: virtual machine monitor")
     if enforce_exec:
         decision = _check_executable(argv[0])
         if decision is not None:

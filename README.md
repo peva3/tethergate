@@ -223,13 +223,15 @@ stream.
 
 ## Safety model
 
-Commands are split with `shlex` and executed **without a shell**. Shells, language
-interpreters, compilers, command wrappers, remote shells, container runtimes, disk
-formatting tools, raw-device writes, and bootloader/firmware tools are denied. The
-executable must be root-owned and live under system binary directories, so copying
-`rm` to `/tmp` and naming it `x` does not work. File-mutating commands cannot touch
-protected trees such as `/etc`, `/boot`, `/usr`, `/home`, `/root`, `/var/lib`, `/dev`,
-`/proc`, or `/sys`.
+Commands are split with `shlex` and executed **without a shell**. Normal package,
+service, user, firewall, mount, compression, archive, and diagnostic commands remain
+available. The immutable hard floor is deliberately narrow: protected-tree mutation,
+disk/partition/format/wipe operations, raw-device writes, boot/firmware changes, and
+kernel-module operations. Shells, language interpreters, command wrappers, remote
+shells, build tools, and container runtimes are still denied because they can hide
+arbitrary commands from the hard floor. The executable must be root-owned and live
+under system binary directories, so copying `rm` to `/tmp` and naming it `x` does not
+work.
 
 Docker is intentionally unavailable through `remote_node_exec`. If you need Docker
 administration, use a command path that does not require the Docker socket, or add a

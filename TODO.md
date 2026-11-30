@@ -42,6 +42,8 @@ small and aligned with remote command access.
 | C18 | ✅ | TUI/slash node enrollment and revocation; docs/README rewritten around `/tethergate` |
 | C19 | ✅ | Run Node/Python tests, lint, Docker build, and verify plugin load |
 | C20 | ✅ | Push the in-OpenCode authorization gate and docs rewrite |
+| C21 | ✅ | Retarget policy: immutable worst-of-worst floor; allow normal admin; keep execution-bypass denials |
+| C22 | ✅ | Live-test node-a edge cases, redeploy policy, commit/push |
 
 ## UI notes
 
@@ -67,6 +69,23 @@ small and aligned with remote command access.
   turn ran; the permission dialog itself still needs a live TUI check.
 - This sprint: **16/16 Node tests**, pytest/ruff/compileall clean, Docker
   `tethergate:0.3.0` rebuilt, Compose config valid, image runs as uid 10001.
+
+## Policy retarget — 2026-11-30
+
+- Removed over-broad denials of normal administration: service management, package
+  removal/install, tar/zip/compression, fallocate, setcap, fuser, mounts, firewall,
+  sysctl, reboot, userdel -r, and logrotate with system configs.
+- Kept only irreversible disk/boot/protected-tree destruction as the immutable floor.
+- Kept shells/interpreters/wrappers/build tools/remote shells/container runtimes
+  denied because they can hide arbitrary commands from the floor.
+- Fixed bypasses found on node-a: `systemctl kill tethergate-agent`, negative
+  kill targets, old-style `tar xzf`/`xf`, `wget --config`/`-e output_document`,
+  `fallocate` into `/etc`, `setcap` on protected binaries, and
+  `update-alternatives` repointing trusted binaries.
+- Live node policy cases: 52 evaluated; all expected decisions passed after treating
+  `zip` as absent on the node.
+- Full pytest + ruff + Node tests pass; Docker image rebuilt and recreated; agent
+  policy redeployed.
 
 ## Verification — v0.3.0 rename
 

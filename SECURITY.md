@@ -125,13 +125,18 @@ records to append-only storage if you need stronger tamper evidence.
 See [docs/COMMAND-POLICY.md](docs/COMMAND-POLICY.md). Summary:
 
 - argv execution without a shell; stdin closed; minimal environment.
-- hard-floor executable denylist (shells, interpreters, compilers, wrappers, container
-  runtimes, remote shells, disk/boot tools, package removal, firewall, ...).
+- immutable hard floor for protected-tree mutation, disk/partition/format/wipe,
+  raw-device writes, boot/firmware changes, kernel modules, and destructive filesystem
+  repair.
+- execution-bypass deny list for shells, interpreters, wrappers, build tools, remote
+  shells, and container runtimes. Normal package/service/user/firewall/mount/archive
+  administration remains available.
 - protected system trees cannot be mutated.
 - executable must be root-owned, non-writable, and under system binary/library trees;
   symlinks resolved. This blocks copy/rename of `rm` into `/tmp`.
-- argument-aware checks for `dd`, `systemctl`, `apt`/`dpkg`, `kill`, `sysctl`,
-  `find`, `tar`, `curl`/`wget`, `nvme`, account tools.
+- argument-aware checks for `dd`, `systemctl`, `kill`, `find`, `tar`, compression,
+  `fallocate`, `curl`/`wget`, `nvme`, `logrotate`, `fsck`, `update-alternatives`, and
+  account tools.
 - timeout kills the process group; output is capped.
 
 Residual risks: `apt install` executes maintainer scripts as root; allowed services can
