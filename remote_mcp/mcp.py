@@ -172,7 +172,11 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
     method = message.get("method")
     request_id = message.get("id")
-    params = message.get("params") or {}
+    params = message.get("params")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _text_error(request_id, -32602, "params must be an object")
     if method == "initialize":
         return {
             "jsonrpc": "2.0",

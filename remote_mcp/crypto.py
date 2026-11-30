@@ -146,6 +146,14 @@ def load_or_create_ca(
     if cert_path.exists():
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
         try:
+            cert.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
+        except x509.ExtensionNotFound as exc:
+            raise CryptoError(
+                "CA certificate is missing Authority Key Identifier; data from a "
+                "pre-release build cannot satisfy strict X.509 clients. Create a new "
+                "data directory and re-enroll nodes."
+            ) from exc
+        try:
             key = serialization.load_pem_private_key(
                 key_path.read_bytes(), password=_key_password(master_key)
             )
