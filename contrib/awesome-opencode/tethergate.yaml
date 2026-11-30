@@ -1,0 +1,52 @@
+name: Tethergate
+repo: https://github.com/peva3/tethergate
+tagline: Root command access to LAN and Tailscale nodes from OpenCode, with no SSH or inbound ports.
+description: >-
+  Tethergate is an OpenCode V2 MCP server plus a systemd node agent for running
+  approved root commands on LAN or Tailscale nodes. Nodes connect outbound over
+  mutual TLS, so there is no SSH and no inbound port on the node. Deny-by-default
+  per-session grants, an immutable command safety floor, and an encrypted audit
+  chain keep remote access deliberate and reviewable.
+scope:
+  - global
+tags:
+  - mcp
+  - remote-execution
+  - tailscale
+  - security
+  - systemd
+  - self-hosted
+min_version: "2.4.3"
+homepage: https://github.com/peva3/tethergate
+installation: |
+  ## 1. Install the plugin
+
+  ```bash
+  opencode plugin add opencode-tethergate@latest
+  ```
+
+  ## 2. Run the Tethergate server
+
+  Follow the setup checklist in
+  [STARTUP.md](https://github.com/peva3/tethergate/blob/main/STARTUP.md), then
+  add the local MCP bridge to `opencode.json(c)`:
+
+  ```json
+  {
+    "mcp": {
+      "servers": {
+        "tethergate": {
+          "type": "local",
+          "command": ["docker", "exec", "-i", "tethergate", "tethergate", "mcp"]
+        }
+      }
+    }
+  }
+  ```
+
+  ## 3. Enroll a node and grant access
+
+  In OpenCode, run `/tethergate node add worker-1`, execute the printed installer
+  on the node as root, then grant this session access with
+  `/tethergate grant worker-1`. The MCP tools `remote_list_nodes` and
+  `remote_node_exec` become available to the session.
