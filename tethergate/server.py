@@ -38,6 +38,7 @@ from urllib.parse import urlsplit
 from cryptography import x509
 
 from . import PROTOCOL_VERSION, __version__
+from .auto_update import AutoUpdateManager
 from .bundle import build_agent_bundle, bundle_sha256
 from .crypto import (
     CLIENT_RENEWAL_DAYS,
@@ -101,6 +102,9 @@ class ServerConfig:
     web_bind: str = "127.0.0.1"
     web_port: int = 0
     web_token: str | None = None
+    auto_update: bool = True
+    auto_update_delay_seconds: int = 6 * 3600
+    auto_update_stagger_seconds: int = 60
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -162,6 +166,25 @@ class ServerConfig:
             raise ServerError(
                 "TETHER_WEB_TOKEN is required when TETHER_WEB_BIND is not loopback"
             )
+        auto_raw = os.environ.get("TETHER_AUTO_UPDATE", "on").strip().lower()
+        if auto_raw in ("1", "true", "yes", "on"):
+            auto_update = True
+        elif auto_raw in ("0", "false", "no", "off"):
+            auto_update = False
+        else:
+            raise ServerError("TETHER_AUTO_UPDATE must be on or off")
+        try:
+            auto_delay = int(
+                os.environ.get("TETHER_AUTO_UPDATE_DELAY_SECONDS", str(6 * 3600))
+            )
+            auto_stagger = int(
+                os.environ.get("TETHER_AUTO_UPDATE_STAGGER_SECONDS", "60")
+            )
+        except ValueError as exc:
+            raise ServerError(
+                "TETHER_AUTO_UPDATE_DELAY_SECONDS and "
+                "TETHER_AUTO_UPDATE_STAGGER_SECONDS must be integers"
+            ) from exc
         return cls(
             data_dir=data_dir,
             bind=bind,
@@ -178,6 +201,9 @@ class ServerConfig:
             web_bind=web_bind,
             web_port=web_port,
             web_token=web_token,
+            auto_update=auto_update,
+            auto_update_delay_seconds=max(0, min(auto_delay, 30 * 86400)),
+            auto_update_stagger_seconds=max(0, min(auto_stagger, 3600)),
         )
 
 
@@ -570,6 +596,7 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                 raise ProtocolError("protocol version mismatch")
             hostname = str(hello.get("hostname", ""))[:255]
             agent_version = str(hello.get("agent_version", ""))[:64]
+            agent_bundle = str(hello.get("agent_bundle", ""))[:64]
 
             peer_cert = x509.load_der_x509_certificate(der)
             peer_expiry = int(peer_cert.not_valid_after_utc.timestamp())
@@ -628,13 +655,19 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                     ),
                 }
             )
-            app.store.touch_node(node["id"], hostname, agent_version)
+            app.store.touch_node(
+                node["id"], hostname, agent_version, agent_bundle
+            )
             app.audit(
                 actor=f"node:{node['name']}",
                 node_id=node["id"],
                 action="connect",
                 outcome="ok",
-                payload={"hostname": hostname, "agent_version": agent_version},
+                payload={
+                    "hostname": hostname,
+                    "agent_version": agent_version,
+                    "agent_bundle": agent_bundle,
+                },
             )
             LOG.info("node %s connected from %s", node["name"], self.client_address[0])
 
@@ -649,7 +682,9 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                 connection.last_seen = time.time()
                 if kind == "heartbeat":
                     if time.time() - connection.last_db_touch > 60:
-                        app.store.touch_node(node["id"], hostname, agent_version)
+                        app.store.touch_node(
+                            node["id"], hostname, agent_version, agent_bundle
+                        )
                         connection.last_db_touch = time.time()
                     continue
                 if kind == "result":
@@ -791,6 +826,12 @@ class TethergateServer:
         self.ca_bytes = self.ca_path.read_bytes()
         self.ca_sha = hashlib.sha256(self.ca_bytes).hexdigest()
         self.pin = spki_pin(self.server_cert)
+        self.auto_update = AutoUpdateManager(
+            self,
+            enabled=config.auto_update,
+            delay_seconds=config.auto_update_delay_seconds,
+            stagger_seconds=config.auto_update_stagger_seconds,
+        )
 
         self.stopping = threading.Event()
         self._started = threading.Event()
@@ -907,6 +948,7 @@ class TethergateServer:
                 self.web_server.start()
                 self.web_port = self.web_server.port
             self._started.set()
+            self.auto_update.start()
             if self.config.audit_retention_days:
                 self._audit_thread = threading.Thread(
                     target=self._audit_retention_loop,
@@ -929,6 +971,10 @@ class TethergateServer:
 
     def stop(self) -> None:
         self.stopping.set()
+        try:
+            self.auto_update.stop()
+        except Exception:  # noqa: BLE001 - shutdown is best-effort
+            pass
         if self.web_server is not None:
             self.web_server.stop()
             self.web_server = None
@@ -1158,6 +1204,7 @@ class TethergateServer:
             "audit_entries": self.store.audit_count(),
             "audit_retention_days": self.config.audit_retention_days,
             "uptime_seconds": int(time.time() - self.started_at),
+            "auto_update": self.auto_update.status(),
         }
 
     def add_node(self, name: str, ttl_seconds: int = 900) -> dict[str, Any]:
@@ -1558,6 +1605,13 @@ class TethergateServer:
                     "error": error,
                 },
             )
+            if rollback and ok:
+                try:
+                    self.auto_update.pause(
+                        f"manual rollback on {node['name']}"
+                    )
+                except Exception:  # noqa: BLE001 - the rollback already succeeded
+                    LOG.exception("could not pause automatic updates after rollback")
             return {
                 "node": node["name"],
                 "ok": ok,
@@ -2289,6 +2343,23 @@ class TethergateServer:
             return {"ok": True, "data": {"pong": True}}
         if command == "status":
             return {"ok": True, "data": self.status()}
+        if command == "auto_update.status":
+            return {"ok": True, "data": self.auto_update.status()}
+        if command == "auto_update.pause":
+            self._require_control_capability(message)
+            reason = str(message.get("reason", "")).strip()[:200]
+            return {
+                "ok": True,
+                "data": self.auto_update.pause(reason or "paused by operator"),
+            }
+        if command == "auto_update.resume":
+            self._require_control_capability(message)
+            return {"ok": True, "data": self.auto_update.resume()}
+        if command == "auto_update.run":
+            self._require_control_capability(message)
+            if not _as_bool(message.get("confirm", False), "confirm"):
+                raise StoreError("auto_update.run requires confirm: true")
+            return {"ok": True, "data": self.auto_update.run_now()}
         if command == "nodes.list":
             return {
                 "ok": True,

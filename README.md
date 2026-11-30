@@ -12,7 +12,7 @@ The point is simple: an OpenCode session gets authenticated root command executi
 your enrolled devices, subject to a hard safety floor, without managing SSH keys and
 without opening nodes to inbound traffic.
 
-> Status: v0.3.0 MVP, end-to-end tested on a real Ubuntu 26.04 node over Tailscale.
+> Status: v0.4.0 MVP, end-to-end tested on a real Ubuntu 26.04 node over Tailscale.
 > See [TODO.md](TODO.md) and [SECURITY.md](SECURITY.md).
 
 ## Renamed from remote-mcp
@@ -333,6 +333,10 @@ Use `/tethergate` for all access and node changes:
 /tethergate node update NAME       update a node agent to this server version
 /tethergate node rollback NAME     roll back a node agent
 /tethergate node uninstall NAME    remove the agent from a node
+/tethergate auto status            show automatic agent update state
+/tethergate auto pause [REASON]    stop future automatic agent updates
+/tethergate auto resume            resume automatic agent updates
+/tethergate auto run               skip the delay and start the rollout now
 /tethergate fleet add [LABEL]      create a reusable fleet installer
 /tethergate fleet list             list fleet installers
 /tethergate fleet revoke ID        revoke a fleet installer
@@ -407,6 +411,43 @@ to the previous release. Offline nodes can be updated when they reconnect. Nodes
 running a pre-versioned layout must be reinstalled once with the current installer.
 
 Use `/tethergate node update <name>` or the **Update node agents…** menu in OpenCode.
+
+### Automatic agent rollout
+
+The server can push a new agent release automatically. It is conservative by default:
+
+1. **Local preflight** — checks the bundle size and checksum, exact file set, Python syntax,
+   embedded version, and the systemd unit before any node is touched.
+2. **Safety delay** — the rollout becomes eligible six hours after the server starts with a
+   new bundle. This gives you time to notice a bad server release and push an emergency fix.
+3. **Canary** — one node is updated first. The rest are held until it reconnects and reports
+   the new version.
+4. **Stop on failure** — a failed preflight, invalid audit chain, failed canary, or failed
+   node update stops the rollout. The server does not continue through the fleet.
+
+Configure it in `.env`:
+
+```dotenv
+TETHER_AUTO_UPDATE=on
+TETHER_AUTO_UPDATE_DELAY_SECONDS=21600   # six hours; 0 is for testing only
+TETHER_AUTO_UPDATE_STAGGER_SECONDS=60    # pause between non-canary nodes
+```
+
+Set `TETHER_AUTO_UPDATE=off` for a hard lockout. Check or control the rollout from the
+web UI or the slash command:
+
+```text
+/tethergate auto status
+/tethergate auto pause [REASON]
+/tethergate auto resume
+/tethergate auto run
+```
+
+`auto run` skips the remaining delay and starts a fresh canary pass. Pausing persists across
+server restarts. The web Overview shows the state, eligible time, pending nodes, canary,
+preflight result, and the last error. Manual `node update` remains available for a specific
+node or a rollback. A successful manual rollback automatically pauses automatic updates so
+the next scheduled pass cannot immediately reinstall the release you just backed out.
 
 ## Development
 

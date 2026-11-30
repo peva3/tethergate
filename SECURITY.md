@@ -73,6 +73,14 @@ TLS 1.0/1.1 are disabled. Compression and renegotiation are disabled where suppo
   it; a lost renewal response leaves the old certificate active. This rotates the private
   key, so a leaked old key stops working after a successful renewal. Expiry is shown in `node list` and
   `/healthz`, and renewal is audited.
+- Automatic agent updates are server-initiated, never node-pull. Before a rollout the
+  server checks the bundle checksum, exact member set, version, Python syntax, size, and
+  systemd unit. It waits `TETHER_AUTO_UPDATE_DELAY_SECONDS` (six hours by default), then
+  updates one canary node and holds the rest until that node reconnects with the new
+  version. An invalid audit chain, failed preflight, failed canary, or failed node update
+  stops the rollout. `TETHER_AUTO_UPDATE=off` and the persisted operator pause are hard
+  stops. The delay is not a cryptographic control; it is an operational blast-radius
+  limit, so keep the bundle pinned to a reviewed server build.
 - Audit retention keeps the newest 1,000 rows. The pruned prefix is represented by an
   HMAC anchor derived from the master key. `audit verify` detects retained-row edits,
   anchor edits, and count/head mismatches even after pruning.

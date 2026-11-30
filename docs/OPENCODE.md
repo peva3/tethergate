@@ -75,6 +75,10 @@ Use the OpenCode UI:
 /tethergate node update NAME       update a node agent to this server version
 /tethergate node rollback NAME     roll back a node agent
 /tethergate node uninstall NAME    remove the agent from a node
+/tethergate auto status            show automatic agent update state
+/tethergate auto pause [REASON]    stop future automatic agent updates
+/tethergate auto resume            resume automatic agent updates
+/tethergate auto run               skip the delay and start the rollout now
 /tethergate fleet add [LABEL]      create a reusable fleet installer
 /tethergate fleet list             list fleet installers
 /tethergate fleet revoke ID        revoke a fleet installer

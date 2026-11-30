@@ -193,3 +193,9 @@ Agent releases are versioned under `/opt/tethergate-agent/releases` with `curren
 `previous` symlinks. The server pushes the current bundle over mTLS; the agent verifies
 its SHA-256 and version, installs a new release, and restarts. Rollback swaps the symlink
 and restores the release's unit file, so an update does not require re-enrollment.
+
+Automatic rollouts use the same push path. A new bundle target is scheduled after
+`TETHER_AUTO_UPDATE_DELAY_SECONDS`, preflighted locally, then applied to one canary
+node before any other node is touched. The rollout is held until the canary reconnects
+with the new version, and stops on preflight, audit-chain, canary, or update failure.
+The rollout state and operator pause live in the encrypted state database.

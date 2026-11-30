@@ -44,6 +44,66 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_auto_status(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "auto_update.status"}, socket_path=args.socket, timeout=30
+    )
+    if getattr(args, "json", False):
+        _print_json(data)
+        return 0
+    print(f"Enabled: {'yes' if data.get('enabled') else 'no'}")
+    print(f"State: {data.get('state')}")
+    if data.get("paused"):
+        print(f"Paused: {data.get('paused_reason') or 'yes'}")
+    print(f"Target: {data.get('version')} ({str(data.get('sha256', ''))[:12]})")
+    eligible = data.get("eligible_at")
+    if eligible:
+        seconds = int(data.get("eligible_in_seconds") or 0)
+        print(f"Eligible: {_format_time(eligible)} ({seconds}s remaining)")
+    pending = data.get("pending_nodes") or []
+    print(f"Pending nodes: {', '.join(pending) if pending else 'none'}")
+    preflight = data.get("preflight") or {}
+    print(f"Preflight: {'ok' if preflight.get('ok') else 'failed'}")
+    for error in preflight.get("errors") or []:
+        print(f"  - {error}")
+    if data.get("canary_name"):
+        print(f"Canary: {data['canary_name']}")
+    if data.get("last_error"):
+        print(f"Last error: {data['last_error']}")
+    return 0
+
+
+def _cmd_auto_pause(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "auto_update.pause", "reason": args.reason},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(f"Automatic agent updates paused: {data.get('paused_reason') or 'yes'}")
+    return 0
+
+
+def _cmd_auto_resume(args: argparse.Namespace) -> int:
+    data = control_data(
+        {"cmd": "auto_update.resume"}, socket_path=args.socket, timeout=15
+    )
+    print(f"Automatic agent updates are {data.get('state')}.")
+    return 0
+
+
+def _cmd_auto_run(args: argparse.Namespace) -> int:
+    if not args.yes:
+        print("error: pass --yes to start the rollout immediately", file=sys.stderr)
+        return 2
+    data = control_data(
+        {"cmd": "auto_update.run", "confirm": True},
+        socket_path=args.socket,
+        timeout=30,
+    )
+    print(f"Automatic agent update rollout is {data.get('state')}.")
+    return 0
+
+
 def _cmd_node_add(args: argparse.Namespace) -> int:
     data = control_data(
         {"cmd": "nodes.add", "name": args.name, "ttl_seconds": args.ttl},
@@ -407,6 +467,26 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="show daemon status")
     status.add_argument("--socket")
     status.set_defaults(func=_cmd_status)
+
+    auto = sub.add_parser("auto", help="manage automatic agent updates")
+    auto_sub = auto.add_subparsers(dest="auto_command", required=True)
+    auto_status = auto_sub.add_parser("status", help="show rollout state")
+    auto_status.add_argument("--json", action="store_true")
+    auto_status.add_argument("--socket")
+    auto_status.set_defaults(func=_cmd_auto_status)
+    auto_pause = auto_sub.add_parser("pause", help="stop future automatic updates")
+    auto_pause.add_argument("--reason", default="")
+    auto_pause.add_argument("--socket")
+    auto_pause.set_defaults(func=_cmd_auto_pause)
+    auto_resume = auto_sub.add_parser("resume", help="resume automatic updates")
+    auto_resume.add_argument("--socket")
+    auto_resume.set_defaults(func=_cmd_auto_resume)
+    auto_run = auto_sub.add_parser(
+        "run", help="ignore the delay and start the rollout now"
+    )
+    auto_run.add_argument("--yes", action="store_true")
+    auto_run.add_argument("--socket")
+    auto_run.set_defaults(func=_cmd_auto_run)
 
     node = sub.add_parser("node", help="manage enrolled nodes (local only)")
     node_sub = node.add_subparsers(dest="node_command", required=True)

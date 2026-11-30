@@ -109,6 +109,10 @@ export const COMMAND_HELP = `Tethergate commands:
   /tethergate node update NAME       Update a node agent to this server version
   /tethergate node rollback NAME     Roll back a node agent
   /tethergate node uninstall NAME    Remove the agent from a node
+  /tethergate auto status            Show automatic agent update state
+  /tethergate auto pause [REASON]    Stop future automatic agent updates
+  /tethergate auto resume            Resume automatic agent updates
+  /tethergate auto run               Skip the delay and start the rollout now
   /tethergate fleet add [LABEL]      Create a reusable fleet installer
   /tethergate fleet list             List fleet installers
   /tethergate fleet revoke ID        Revoke a fleet installer`
@@ -168,6 +172,29 @@ export async function runCommand(rpc, service, sessionID, text) {
       sessionID,
     })
     return `default access for new sessions: ${result.default}`
+  }
+  if (action === "auto") {
+    const sub = (parts[1] || "").toLowerCase()
+    if (sub === "status") {
+      const data = await rpc.autoStatus({})
+      return data.output || "Automatic agent updates: no status available."
+    }
+    if (sub === "pause") {
+      const data = await rpc.autoPause({
+        sessionID,
+        reason: parts.slice(2).join(" "),
+      })
+      return data.output || "Automatic agent updates paused."
+    }
+    if (sub === "resume") {
+      const data = await rpc.autoResume({ sessionID })
+      return data.output || "Automatic agent updates resumed."
+    }
+    if (sub === "run") {
+      const data = await rpc.autoRun({ sessionID })
+      return data.output || "Automatic agent rollout started."
+    }
+    return COMMAND_HELP
   }
   if (action === "fleet") {
     const sub = (parts[1] || "").toLowerCase()
@@ -449,6 +476,46 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
         ),
       )
       return service.nodeUninstall(input.node)
+    },
+    autoStatus: async () => service.autoStatus(),
+    autoPause: async (input) => {
+      validSession(input.sessionID)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          ["auto-update:pause"],
+          `Pause automatic agent updates${input.reason ? ` (${input.reason})` : ""}?`,
+        ),
+      )
+      return service.autoPause(input.reason || "")
+    },
+    autoResume: async (input) => {
+      validSession(input.sessionID)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          ["auto-update:resume"],
+          "Resume automatic agent updates?",
+        ),
+      )
+      return service.autoResume()
+    },
+    autoRun: async (input) => {
+      validSession(input.sessionID)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          ["auto-update:run"],
+          "Start the automatic agent rollout now, skipping the safety delay?",
+        ),
+      )
+      return service.autoRun()
     },
     fleetList: async () => ({ tokens: await service.fleetList() }),
     fleetRevoke: async (input) => {

@@ -105,6 +105,10 @@ td.payload { max-width: 340px; overflow-wrap: anywhere; font-family: ui-monospac
 .badge.active { color: var(--ok); border-color: #24513a; background: #10251b; }
 .badge.revoked, .badge.retired { color: var(--danger); border-color: #5c2b32; background: #29161a; }
 .badge.quarantined { color: var(--warn); border-color: #5c4a1f; background: #2a2412; }
+.badge.waiting, .badge.paused, .badge.canary, .badge.canary-wait, .badge.rolling { color: var(--warn); border-color: #5c4a1f; background: #2a2412; }
+.badge.complete { color: var(--ok); border-color: #24513a; background: #10251b; }
+.badge.failed, .badge.blocked { color: var(--danger); border-color: #5c2b32; background: #29161a; }
+p.error { color: var(--danger); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; }
 .dot.online { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
 .dot.offline { background: #475569; }

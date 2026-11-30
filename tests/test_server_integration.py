@@ -565,6 +565,64 @@ def test_expiring_node_certificate_is_renewed_over_mtls(
         agent.wait(timeout=10)
 
 
+def test_auto_update_status_and_operator_controls(running_server):
+    server = running_server
+    status = server.handle_control({"cmd": "auto_update.status"})["data"]
+    assert status["enabled"] is True
+    assert status["preflight"]["ok"] is True
+    assert status["pending_nodes"] == []
+
+    paused = server.handle_control(
+        {"cmd": "auto_update.pause", "reason": "test pause"}
+    )["data"]
+    assert paused["paused"] is True
+    assert paused["state"] == "paused"
+
+    resumed = server.handle_control({"cmd": "auto_update.resume"})["data"]
+    assert resumed["paused"] is False
+    assert resumed["state"] == "waiting"
+
+    with pytest.raises(StoreError, match="confirm"):
+        server.handle_control({"cmd": "auto_update.run"})
+    started = server.handle_control(
+        {"cmd": "auto_update.run", "confirm": True}
+    )["data"]
+    assert started["state"] == "waiting"
+    assert started["eligible_in_seconds"] == 0
+
+
+def test_auto_update_cli_contract(running_server):
+    server = running_server
+    status = json.loads(_cli(server, "auto", "status", "--json").stdout)
+    assert status["enabled"] is True
+    assert status["preflight"]["ok"] is True
+
+    paused = _cli(server, "auto", "pause", "--reason", "cli test")
+    assert paused.returncode == 0, paused.stderr
+    assert "paused" in paused.stdout.lower()
+
+    resumed = _cli(server, "auto", "resume")
+    assert resumed.returncode == 0, resumed.stderr
+    assert "waiting" in resumed.stdout.lower()
+
+    refused = _cli(server, "auto", "run")
+    assert refused.returncode == 2
+    assert "--yes" in refused.stderr
+
+
+def test_auto_update_config_from_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("TETHER_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("TETHER_BIND", "127.0.0.1")
+    monkeypatch.setenv("TETHER_PUBLIC_HOST", "127.0.0.1")
+    monkeypatch.setenv("TETHER_AUTO_UPDATE", "off")
+    monkeypatch.setenv("TETHER_AUTO_UPDATE_DELAY_SECONDS", "42")
+    monkeypatch.setenv("TETHER_AUTO_UPDATE_STAGGER_SECONDS", "7")
+    config = ServerConfig.from_env()
+    assert config.auto_update is False
+    assert config.auto_update_delay_seconds == 42
+    assert config.auto_update_stagger_seconds == 7
+
+
 def test_mcp_socket_role_cannot_mutate_access(running_server):
     server = running_server
     with pytest.raises(StoreError, match="admin socket"):

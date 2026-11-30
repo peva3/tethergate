@@ -453,6 +453,22 @@ function commandFixture() {
       calls.push(["nodeUninstall", input])
       return { output: "" }
     },
+    async autoStatus() {
+      calls.push(["autoStatus"])
+      return { output: "automatic updates: waiting" }
+    },
+    async autoPause(input) {
+      calls.push(["autoPause", input])
+      return { output: "automatic updates paused" }
+    },
+    async autoResume(input) {
+      calls.push(["autoResume", input])
+      return { output: "automatic updates waiting" }
+    },
+    async autoRun(input) {
+      calls.push(["autoRun", input])
+      return { output: "automatic updates rolling" }
+    },
     async fleetAdd(input) {
       calls.push(["fleetAdd", input])
       return { command: "curl fleet" }
@@ -516,6 +532,10 @@ test("every slash command returns actionable output", async (t) => {
     "node update node-a": "updated node-a",
     "node rollback node-a": "rolled back node-a",
     "node uninstall node-a": "Uninstalled the agent on node-a.",
+    "auto status": "automatic updates: waiting",
+    "auto pause maintenance": "automatic updates paused",
+    "auto resume": "automatic updates waiting",
+    "auto run": "automatic updates rolling",
     "fleet add tailnet": "curl fleet",
     "fleet list":
       "flt_one: tailnet — active, 2/50 uses\nflt_two: (no label) — revoked, 0/3 uses",

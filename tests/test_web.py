@@ -8,6 +8,7 @@ import urllib.request
 
 import pytest
 
+from tethergate import __version__
 from tethergate.web import WebUiError, WebUiServer
 
 
@@ -62,6 +63,14 @@ def _fake_control(payload):
         "sessions.list": [],
         "audit.tail": [],
         "audit.verify": {"valid": True, "entries": 0},
+        "auto_update.status": {
+            "enabled": True,
+            "state": "waiting",
+            "pending_nodes": ["node-a"],
+        },
+        "auto_update.pause": {"state": "paused", "paused": True},
+        "auto_update.resume": {"state": "waiting", "paused": False},
+        "auto_update.run": {"state": "waiting", "paused": False},
         "nodes.add": {"command": "curl https://example/install/token"},
         "nodes.revoke": {"node": "node-a"},
         "nodes.reactivate": {"node": "node-a"},
@@ -133,6 +142,7 @@ def test_overview_calls_the_expected_control_commands(tmp_path):
     assert result["sessions"] == []
     assert result["audit"] == []
     assert result["chain"] == {"valid": True, "entries": 0}
+    assert result["auto_update"]["state"] == "waiting"
     assert [call["cmd"] for call in calls] == [
         "status",
         "nodes.list",
@@ -141,6 +151,7 @@ def test_overview_calls_the_expected_control_commands(tmp_path):
         "sessions.list",
         "audit.tail",
         "audit.verify",
+        "auto_update.status",
     ]
     assert calls[5]["limit"] == 25
 
@@ -159,7 +170,7 @@ def test_web_http_reads_and_actions(tmp_path):
     try:
         status, _, body = _response(server.port, "/api/config")
         assert status == 200
-        assert _body(body) == {"auth_required": False, "version": "0.3.0"}
+        assert _body(body) == {"auth_required": False, "version": __version__}
 
         status, _, body = _response(server.port, "/api/overview")
         assert status == 200
@@ -248,6 +259,42 @@ def test_web_http_reads_and_actions(tmp_path):
         )
         assert status == 200
         assert calls[-1] == {"cmd": "fleet.delete", "id": "flt_test"}
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "auto_update.pause", "reason": "testing"},
+        )
+        assert status == 200
+        assert calls[-1] == {"cmd": "auto_update.pause", "reason": "testing"}
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "auto_update.resume"},
+        )
+        assert status == 200
+        assert calls[-1] == {"cmd": "auto_update.resume"}
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "auto_update.run"},
+        )
+        assert status == 400
+        assert "confirm" in _body(body)["error"]
+
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            body={"action": "auto_update.run", "confirm": True},
+        )
+        assert status == 200
+        assert calls[-1] == {"cmd": "auto_update.run", "confirm": True}
 
         status, _, body = _response(
             server.port,

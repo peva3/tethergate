@@ -62,6 +62,7 @@ UPDATE_MEMBERS = {
     "tethergate/tripwire.py",
     "tethergate-agent.service",
 }
+BUNDLE_MARKER = ".tethergate-bundle"
 
 
 def _apply_resource_limits() -> None:
@@ -282,6 +283,16 @@ def _release_version(release: Path) -> str:
     return match.group(1) if match else release.name
 
 
+def _current_bundle_sha(home: Path | None = None) -> str:
+    home = home or Path("/opt/tethergate-agent")
+    try:
+        value = (home / "current" / BUNDLE_MARKER).read_text(encoding="ascii")
+    except OSError:
+        return ""
+    value = value.strip()
+    return value if re.fullmatch(r"[0-9a-f]{64}", value) else ""
+
+
 def _extract_update(
     data: bytes,
     version: str,
@@ -355,6 +366,8 @@ def _install_update(
     release = _extract_update(
         data, version, home, release_name=f"{version}-{sha256[:8]}"
     )
+    (release / BUNDLE_MARKER).write_text(sha256 + "\n", encoding="ascii")
+    os.chmod(release / BUNDLE_MARKER, 0o644)
     current = home / "current"
     previous = home / "previous"
     old_target = Path(os.readlink(current))
@@ -451,6 +464,7 @@ class Agent:
                     "node_name": self.config["node_name"],
                     "hostname": socket.gethostname(),
                     "agent_version": __version__,
+                    "agent_bundle": _current_bundle_sha(),
                     "csr_renewal": True,
                 }
             )

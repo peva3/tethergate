@@ -114,6 +114,22 @@ def test_fleet_token_allows_multiple_nodes_until_limit(store):
     assert listed[0]["valid"] is False
 
 
+def test_touch_node_records_the_agent_bundle(store):
+    info = store.add_enrollment_token("node-bundle", 900)
+    node = store.consume_enrollment_token(
+        info["token"],
+        "55555555-5555-4555-8555-555555555555",
+        "host",
+        "b" * 64,
+        "serial",
+        "0.1.0",
+    )
+    store.touch_node(node["id"], "host", "0.2.0", "c" * 64)
+    refreshed = store.get_node(node["id"])
+    assert refreshed["agent_version"] == "0.2.0"
+    assert refreshed["agent_bundle"] == "c" * 64
+
+
 def test_fleet_token_revoke_and_expiry(store, monkeypatch):
     fleet = store.add_fleet_token("short-lived", ttl_seconds=60, max_uses=5)
     assert store.revoke_fleet_token(fleet["id"]) is not None

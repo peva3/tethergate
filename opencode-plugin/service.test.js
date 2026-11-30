@@ -37,6 +37,12 @@ function fakeRunner() {
     if (args[0] === "node" && args[1] === "update") {
       return `node update ${args[2]}`
     }
+    if (args[0] === "auto" && args[1] === "status") {
+      return "Enabled: yes\nState: waiting"
+    }
+    if (args[0] === "auto" && ["pause", "resume", "run"].includes(args[1])) {
+      return `auto ${args[1]}`
+    }
     if (args[0] === "fleet" && args[1] === "add") {
       return JSON.stringify({
         id: "flt_test",
@@ -187,6 +193,19 @@ test("fleet installers can be listed and revoked from the UI", async () => {
       (args) => args.join(" ") === "fleet revoke flt_test",
     ),
   )
+})
+
+test("automatic update controls are argv-safe", async () => {
+  const { state, service } = fakeRunner()
+  assert.match((await service.autoStatus()).output, /State: waiting/)
+  assert.match((await service.autoPause("maintenance")).output, /pause/)
+  assert.match((await service.autoResume()).output, /resume/)
+  assert.match((await service.autoRun()).output, /run/)
+  const calls = state.calls.map((args) => args.join(" "))
+  assert.ok(calls.includes("auto status"))
+  assert.ok(calls.includes("auto pause --reason maintenance"))
+  assert.ok(calls.includes("auto resume"))
+  assert.ok(calls.includes("auto run --yes"))
 })
 
 test("invalid session ids and node names are rejected before spawning", async () => {

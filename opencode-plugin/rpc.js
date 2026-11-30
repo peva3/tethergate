@@ -270,6 +270,64 @@ export const Tethergate = Rpc.define({
         additionalProperties: false,
       },
     },
+    autoStatus: {
+      input: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { output: { type: "string" } },
+        required: ["output"],
+        additionalProperties: false,
+      },
+    },
+    autoPause: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          reason: { type: "string" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { output: { type: "string" } },
+        required: ["output"],
+        additionalProperties: false,
+      },
+    },
+    autoResume: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { output: { type: "string" } },
+        required: ["output"],
+        additionalProperties: false,
+      },
+    },
+    autoRun: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { output: { type: "string" } },
+        required: ["output"],
+        additionalProperties: false,
+      },
+    },
     setDefault: {
       input: {
         type: "object",

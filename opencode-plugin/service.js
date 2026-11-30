@@ -96,6 +96,31 @@ export class TethergateService {
     return { node: name, output }
   }
 
+  async autoStatus() {
+    const output = await this.run(["auto", "status"])
+    return { output: String(output || "").trim() }
+  }
+
+  async autoPause(reason = "") {
+    const output = await this.run([
+      "auto",
+      "pause",
+      "--reason",
+      String(reason || ""),
+    ])
+    return { output: String(output || "").trim() }
+  }
+
+  async autoResume() {
+    const output = await this.run(["auto", "resume"])
+    return { output: String(output || "").trim() }
+  }
+
+  async autoRun() {
+    const output = await this.run(["auto", "run", "--yes"])
+    return { output: String(output || "").trim() }
+  }
+
   async fleetAdd(label = "", ttlSeconds = 3600, maxUses = 50) {
     const args = [
       "fleet",

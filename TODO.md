@@ -220,6 +220,23 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - MCP live calls returned the node list, executed `uname -a`, refused `rm -rf /`
   with the protected-path rule, and the audit chain verified valid.
 
+## Automatic Agent Rollouts — 2026-12-01
+
+- Added `tethergate/auto_update.py`: new server bundles are scheduled after a
+  configurable delay, then rolled out canary-first with a stop-on-failure policy.
+- Local preflight checks bundle size/checksum, exact member set, embedded version,
+  Python syntax, and the systemd unit's `current` release path.
+- Rollout is blocked when the audit chain is invalid; the first update is held until
+  the canary reconnects with the new agent version.
+- Added persisted pause/resume/run-now controls. `TETHER_AUTO_UPDATE=off` is a hard
+  lockout; `TETHER_AUTO_UPDATE_DELAY_SECONDS` defaults to six hours and
+  `TETHER_AUTO_UPDATE_STAGGER_SECONDS` defaults to 60 seconds.
+- Added `/tethergate auto status|pause|resume|run`, the `tethergate auto` CLI, the
+  standalone web Overview panel, and RPC/service wiring.
+- Added `tests/test_auto_update.py` and `tests/test_bundle.py`, plus web and server
+  control tests. Full suite: **251 tests**; Node plugin **58/58**; ruff, compileall,
+  and `git diff --check` clean.
+
 ## UI notes
 
 - The daemon gate is complete and does not depend on the plugin. A missing menu cannot

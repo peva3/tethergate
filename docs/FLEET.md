@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.3.0 \
+  --entrypoint tethergate tethergate:0.4.0 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 curl -k https://$TETHER_BIND:8787/healthz
@@ -146,6 +146,40 @@ and disk paths. It downloads only over pinned HTTPS, verifies the bundle and CA 
 enrolls with a fresh key/CSR, and writes the config as `0600 root:root`.
 
 ## 7. Upgrade agents
+
+### Automatic rollout
+
+The server schedules an automatic agent rollout when its running bundle changes. The
+rollout is gated by all of the following:
+
+- **Bundle preflight:** exact member set, checksum, version, Python syntax, size, and a
+  systemd unit that runs `/opt/tethergate-agent/current`.
+- **Delay:** `TETHER_AUTO_UPDATE_DELAY_SECONDS` (default `21600`, six hours) after the new
+  target is first seen. This is the window for an emergency server fix.
+- **Canary:** one node is updated first; the rest are held until it reconnects and reports
+  the new agent version.
+- **Audit chain:** the rollout is blocked if the local audit chain does not verify.
+- **Stop on failure:** a failed canary or node update stops the rollout instead of
+  continuing.
+
+```dotenv
+TETHER_AUTO_UPDATE=on
+TETHER_AUTO_UPDATE_DELAY_SECONDS=21600
+TETHER_AUTO_UPDATE_STAGGER_SECONDS=60
+```
+
+Use `TETHER_AUTO_UPDATE=off` for a hard lockout. The same state is visible in the web
+Overview and through `/tethergate auto status`. `pause`, `resume`, and `run` are available
+in the web UI and the slash command. Pausing persists across restarts; `run` clears the
+delay and starts a fresh canary pass.
+
+If a bad release already reached a node, use `node update <name> --rollback` for that node.
+A successful manual rollback automatically pauses automatic updates, so the next scheduled
+pass cannot immediately reinstall the release you just backed out. Push the fixed server
+bundle, inspect `auto status`, then `auto resume` (or `auto run`) when ready. The new target
+resets the delay.
+
+The manual commands below remain the escape hatch for one node:
 
 ```bash
 docker exec tethergate tethergate node list

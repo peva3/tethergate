@@ -27,7 +27,7 @@ from .crypto import (
     validate_node_name,
 )
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 GENESIS_HASH = "GENESIS"
 DEFAULT_ACCESS_KEY = "session_default_access"
 # Kept for reading audit entries written before the Tethergate rename.
@@ -91,6 +91,30 @@ class Store:
         with self._lock:
             self._db.close()
 
+    # ----------------------------------------------------------- auto update
+
+    def get_auto_update_state(self) -> dict[str, Any]:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT value FROM meta WHERE key='auto_update_state'"
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def set_auto_update_state(self, state: dict[str, Any]) -> None:
+        encoded = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO meta(key, value) VALUES('auto_update_state', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (encoded,),
+            )
+
     def _init_schema(self) -> None:
         with self._lock:
             self._db.executescript(
@@ -106,6 +130,7 @@ class Store:
                     cert_serial TEXT NOT NULL,
                     hostname TEXT,
                     agent_version TEXT,
+                    agent_bundle TEXT,
                     status TEXT NOT NULL DEFAULT 'active',
                     enrolled_at INTEGER NOT NULL,
                     last_seen INTEGER,
@@ -191,6 +216,8 @@ class Store:
                 )
             if "retired_at" not in columns:
                 self._db.execute("ALTER TABLE nodes ADD COLUMN retired_at INTEGER")
+            if "agent_bundle" not in columns:
+                self._db.execute("ALTER TABLE nodes ADD COLUMN agent_bundle TEXT")
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
@@ -567,13 +594,25 @@ class Store:
             ).fetchone()
         return int(row["n"])
 
-    def touch_node(self, node_id: str, hostname: str, agent_version: str) -> None:
+    def touch_node(
+        self,
+        node_id: str,
+        hostname: str,
+        agent_version: str,
+        agent_bundle: str = "",
+    ) -> None:
         now = int(time.time())
         with self._lock:
             self._db.execute(
-                "UPDATE nodes SET last_seen=?, hostname=?, agent_version=? "
-                "WHERE id=? AND status='active'",
-                (now, _clean_text(hostname, 255), _clean_text(agent_version, 64), node_id),
+                "UPDATE nodes SET last_seen=?, hostname=?, agent_version=?, "
+                "agent_bundle=? WHERE id=? AND status='active'",
+                (
+                    now,
+                    _clean_text(hostname, 255),
+                    _clean_text(agent_version, 64),
+                    _clean_text(agent_bundle, 64),
+                    node_id,
+                ),
             )
 
     def get_node(self, identifier: str) -> dict[str, Any] | None:

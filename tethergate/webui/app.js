@@ -94,8 +94,44 @@ function card(label, value, detail) {
     el("span", { class: "muted", text: detail || "" }));
 }
 
+function renderAutoUpdate() {
+  const data = state.data.auto_update || {};
+  const preflight = data.preflight || {};
+  const box = $("#auto-update-status");
+  const actions = $("#auto-update-actions");
+  clear(box);
+  clear(actions);
+  const stateLabel = data.state || (data.enabled ? "waiting" : "disabled");
+  box.append(
+    el("div", { class: "row tight" },
+      badge(stateLabel),
+      el("span", { class: "muted", text: `target ${data.version || "—"} · ${String(data.sha256 || "").slice(0, 12)}` })),
+    el("p", { class: "muted", text: data.eligible_at
+      ? `Eligible ${time(data.eligible_at)} · ${data.eligible_in_seconds || 0}s remaining`
+      : "No rollout currently scheduled." }),
+    el("p", { class: "muted", text: `Pending: ${(data.pending_nodes || []).join(", ") || "none"}${data.canary_name ? ` · canary: ${data.canary_name}` : ""}` }),
+    el("p", { class: preflight.ok === false ? "error" : "muted", text: preflight.ok === false
+      ? `Preflight failed: ${(preflight.errors || []).join("; ")}`
+      : preflight.ok === true ? "Local preflight passed." : "Automatic updates are disabled." }),
+  );
+  if (data.last_error) box.append(el("p", { class: "error", text: data.last_error }));
+  actions.append(
+    el("button", {
+      class: "small",
+      text: data.paused ? "Resume" : "Pause",
+      "data-action": data.paused ? "auto_update.resume" : "auto_update.pause",
+    }),
+    el("button", {
+      class: "small danger",
+      text: "Run now",
+      "data-action": "auto_update.run",
+    }),
+  );
+}
+
 function renderOverview() {
   const { status, fleet } = state.data;
+  renderAutoUpdate();
   const cards = $("#overview-cards");
   clear(cards);
   cards.append(
@@ -359,6 +395,20 @@ function wire() {
     }
     if (action === "fleet.delete") {
       run(action, { id: button.dataset.id, confirm: true }, `Delete fleet installer ${button.dataset.id}? This cannot be undone.`);
+      return;
+    }
+    if (action === "auto_update.pause") {
+      const reason = window.prompt("Pause automatic agent updates. Reason:", "paused by operator");
+      if (reason === null) return;
+      run(action, { reason });
+      return;
+    }
+    if (action === "auto_update.resume") {
+      run(action, {});
+      return;
+    }
+    if (action === "auto_update.run") {
+      run(action, { confirm: true }, "Start the automatic agent rollout now, skipping the safety delay?");
       return;
     }
     if (action === "session.revoke") {

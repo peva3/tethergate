@@ -16,6 +16,7 @@ from tethergate.agent import (
     MAX_OUTPUT_BYTES,
     Agent,
     _credentials_match,
+    _current_bundle_sha,
     _install_renewed_credentials,
     _install_update,
     _restore_credential_backup,
@@ -115,6 +116,7 @@ def test_agent_update_installs_and_rolls_back(tmp_path):
     assert os.readlink(home / "previous") == str(old)
     current = Path(os.readlink(home / "current"))
     assert (current / "tethergate" / "agent.py").is_file()
+    assert _current_bundle_sha(home) == hashlib.sha256(bundle).hexdigest()
     assert service.is_file()
     assert _rollback_update(home=home) == "0.1.0"
     assert os.readlink(home / "current") == str(old)

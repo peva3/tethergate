@@ -112,6 +112,7 @@ class WebUiServer:
             "sessions": self.control("sessions.list"),
             "audit": self.control("audit.tail", limit=25),
             "chain": self.control("audit.verify"),
+            "auto_update": self.control("auto_update.status"),
         }
 
     def authorized(self, header: str | None) -> bool:
@@ -329,6 +330,17 @@ class _WebHandler(BaseHTTPRequestHandler):
             return self.app.control("access.set", mode=mode, confirm=True)
         if action == "audit.verify":
             return self.app.control("audit.verify")
+        if action == "auto_update.pause":
+            return self.app.control(
+                "auto_update.pause",
+                reason=_text(payload.get("reason"), "reason", required=False),
+            )
+        if action == "auto_update.resume":
+            return self.app.control("auto_update.resume")
+        if action == "auto_update.run":
+            if payload.get("confirm") is not True:
+                raise ValueError("auto_update.run requires confirm: true")
+            return self.app.control("auto_update.run", confirm=True)
         raise ValueError(f"unknown action {action!r}")
 
 
