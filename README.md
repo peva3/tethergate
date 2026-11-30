@@ -205,6 +205,42 @@ Use remote_node_exec on worker-1 to run `uname -a`.
 The web UI supports overview/health, node inventory and lifecycle actions, fleet
 installers, session grants, and audit verification.
 
+## OpenCode slash commands
+
+These work as `/tethergate …` in the TUI and as a server-side slash command in the
+OpenCode web and desktop clients. Access changes and node lifecycle actions trigger
+the Tethergate permission prompt.
+
+| Command | Action |
+| --- | --- |
+| `/tethergate` or `/tethergate help` | Show the command list |
+| `/tethergate status` | Show this session's access and nodes |
+| `/tethergate grant all` | Grant this session every enrolled node |
+| `/tethergate grant NODE[,NODE]` | Grant this session specific nodes |
+| `/tethergate revoke` | Revoke this session's node access |
+| `/tethergate default deny` | New sessions get no node access |
+| `/tethergate default all --yes` | New sessions get every node |
+| `/tethergate node list` | List enrolled nodes |
+| `/tethergate node add NAME` | Create a one-command enrollment token |
+| `/tethergate node revoke NAME` | Revoke a node |
+| `/tethergate node reset NAME` | Clear quarantine and re-enable a node |
+| `/tethergate node rename OLD NEW` | Rename a node |
+| `/tethergate node retire NAME` | Retire a node and free its name |
+| `/tethergate node update NAME` | Update a node agent to this server version |
+| `/tethergate node rollback NAME` | Roll back a node agent |
+| `/tethergate node uninstall NAME` | Remove the agent from a node |
+| `/tethergate auto status` | Show automatic agent update state |
+| `/tethergate auto pause [REASON]` | Stop future automatic agent updates |
+| `/tethergate auto resume` | Resume automatic agent updates |
+| `/tethergate auto run` | Skip the delay and start the rollout now |
+| `/tethergate fleet add [LABEL]` | Create a reusable fleet installer |
+| `/tethergate fleet list` | List fleet installers |
+| `/tethergate fleet revoke ID` | Revoke a fleet installer |
+
+`node add` and `fleet add` print the complete installer one-liner. `default all`
+requires `--yes`; the default is deny. `auto run` skips the configured rollout
+delay, so use it only after reviewing the target version.
+
 ### Web and Desktop GUI
 
 The `/tethergate` slash command works in the OpenCode web and desktop clients today.
@@ -214,15 +250,7 @@ provides the full operator surface outside OpenCode.
 
 ## Node lifecycle
 
-```text
-/tethergate node list
-/tethergate node update worker-1
-/tethergate node rollback worker-1
-/tethergate node rename worker-1 worker-2
-/tethergate node retire worker-1
-/tethergate node uninstall worker-1
-/tethergate node revoke worker-1
-```
+Node lifecycle commands are listed in the slash-command table above.
 
 - **Update/rollback** pushes a checksum-verified, versioned agent release over the
   existing mutual-TLS connection.
