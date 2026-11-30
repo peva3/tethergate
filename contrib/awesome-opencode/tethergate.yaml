@@ -3,7 +3,7 @@ repo: https://github.com/peva3/tethergate
 tagline: Root command access to LAN and Tailscale nodes from OpenCode, with no SSH or inbound ports.
 description: >-
   Tethergate is an OpenCode V2 MCP server plus a systemd node agent for running
-  approved root commands on LAN or Tailscale nodes. Nodes connect outbound over
+  allowed root commands on LAN or Tailscale nodes. Nodes connect outbound over
   mutual TLS, so there is no SSH and no inbound port on the node. Deny-by-default
   per-session grants, an immutable command safety floor, and an encrypted audit
   chain keep remote access deliberate and reviewable.
