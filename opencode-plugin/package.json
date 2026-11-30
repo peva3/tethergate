@@ -1,16 +1,51 @@
 {
   "name": "opencode-tethergate",
   "version": "0.4.0",
-  "private": true,
   "type": "module",
-  "description": "OpenCode TUI menu and server command for tethergate session access",
+  "description": "OpenCode plugin for Tethergate: secure remote node access over mutual TLS",
+  "license": "MIT",
+  "author": "peva3",
+  "homepage": "https://github.com/peva3/tethergate#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/peva3/tethergate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/peva3/tethergate/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "mcp",
+    "remote",
+    "tailscale",
+    "mutual-tls",
+    "tethergate"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "exports": {
     ".": "./index.js",
     "./tui": "./tui.js",
     "./rpc": "./rpc.js"
   },
+  "files": [
+    "index.js",
+    "setup.js",
+    "service.js",
+    "rpc.js",
+    "tui.js",
+    "menu.js",
+    "guard.js",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "test": "node --test"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "@opencode/plugin": "^2.4.3"

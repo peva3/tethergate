@@ -2,9 +2,10 @@
 
 ## Reporting
 
-This is a private project. Report vulnerabilities privately to the repository owner
-(`peva3`) rather than opening a public issue with exploit details. Include the version,
-deployment mode, and a minimal reproduction.
+Report vulnerabilities privately to the maintainer (`peva3`) rather than opening a
+public issue with exploit details. Include the version, deployment mode, and a
+minimal reproduction. Please allow time for a fix and coordinated disclosure before
+publishing details.
 
 ## Goals
 

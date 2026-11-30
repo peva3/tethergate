@@ -13,7 +13,7 @@ Add this to a project `opencode.json` or to `~/.config/opencode/opencode.json`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["the repository/opencode-plugin"],
+  "plugins": ["opencode-tethergate"],
   "mcp": {
     "servers": {
       "tethergate": {

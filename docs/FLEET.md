@@ -181,10 +181,10 @@ resets the delay.
 
 The manual commands below remain the escape hatch for one node:
 
-```bash
-docker exec tethergate tethergate node list
-docker exec tethergate tethergate node update node-a
-docker exec tethergate tethergate node update node-a --rollback
+```text
+/tethergate node list
+/tethergate node update NODE
+/tethergate node rollback NODE
 ```
 
 The server pushes the current bundle over the existing mTLS channel. The agent checks

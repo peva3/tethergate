@@ -25,7 +25,7 @@ For calls made on behalf of a session, OpenCode sends:
   "method": "tools/call",
   "params": {
     "name": "remote_node_exec",
-    "arguments": { "node": "node-a", "command": "uname -a" },
+    "arguments": { "node": "workstation", "command": "uname -a" },
     "_meta": { "ai.opencode/sessionID": "ses_..." }
   }
 }
@@ -155,7 +155,7 @@ The supported surface is the OpenCode plugin, not the CLI:
 ```text
 /tethergate                     show this session's access
 /tethergate grant all
-/tethergate grant node-a,workstation
+/tethergate grant workstation,workstation
 /tethergate revoke
 /tethergate default deny
 /tethergate default all --yes
@@ -207,10 +207,10 @@ In 2.4.x, web gets a server-registered slash command:
 ```text
 /tethergate                     show current grant
 /tethergate grant all
-/tethergate grant node-a
+/tethergate grant workstation
 /tethergate revoke
-/tethergate node add node-a
-/tethergate node revoke node-a
+/tethergate node add workstation
+/tethergate node revoke workstation
 ```
 
 The command executes in the server plugin, not through the model, and uses the same
