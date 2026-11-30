@@ -20,7 +20,7 @@ ENV TETHER_DATA=/data \
     TETHER_MCP_SOCKET=/run/tethergate/mcp.sock
 
 VOLUME ["/data"]
-EXPOSE 8787 8788
+EXPOSE 8787 8788 8789
 STOPSIGNAL SIGTERM
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

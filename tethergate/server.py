@@ -69,6 +69,7 @@ from .protocol import (
     send_message,
 )
 from .store import Store, StoreError
+from .web import WebUiError, WebUiServer
 
 LOG = logging.getLogger("tethergate.server")
 MAX_ENROLL_BODY = 32 * 1024
@@ -96,6 +97,9 @@ class ServerConfig:
     sans: tuple[str, ...]
     control_capability: str | None = None
     audit_retention_days: int = 0
+    web_bind: str = "127.0.0.1"
+    web_port: int = 0
+    web_token: str | None = None
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -141,6 +145,22 @@ class ServerConfig:
             retention = int(os.environ.get("TETHER_AUDIT_RETENTION_DAYS", "0"))
         except ValueError as exc:
             raise ServerError("TETHER_AUDIT_RETENTION_DAYS must be an integer") from exc
+        try:
+            web_port = validate_port(
+                int(os.environ.get("TETHER_WEB_PORT", "0")), allow_zero=True
+            )
+            web_bind = validate_bind(
+                os.environ.get("TETHER_WEB_BIND", "127.0.0.1")
+            )
+        except (AddressPolicyError, ValueError) as exc:
+            raise ServerError(str(exc)) from exc
+        web_token = os.environ.get("TETHER_WEB_TOKEN", "").strip() or None
+        if web_port and web_port in (http_port, control_port):
+            raise ServerError("web UI port must differ from HTTPS and control ports")
+        if web_port and web_bind not in ("127.0.0.1", "::1") and not web_token:
+            raise ServerError(
+                "TETHER_WEB_TOKEN is required when TETHER_WEB_BIND is not loopback"
+            )
         return cls(
             data_dir=data_dir,
             bind=bind,
@@ -154,6 +174,9 @@ class ServerConfig:
                 os.environ.get("TETHER_CONTROL_CAPABILITY", "").strip() or None
             ),
             audit_retention_days=max(0, min(retention, 3650)),
+            web_bind=web_bind,
+            web_port=web_port,
+            web_token=web_token,
         )
 
 
@@ -774,11 +797,13 @@ class TethergateServer:
         self.control_server: _ThreadingTCPServer | None = None
         self.unix_server: _ThreadingUnixServer | None = None
         self.mcp_server: _ThreadingUnixServer | None = None
+        self.web_server: WebUiServer | None = None
         self._threads: list[threading.Thread] = []
         self._started_servers: list[tuple[Any, threading.Thread]] = []
         self._audit_thread: threading.Thread | None = None
         self.http_port = config.http_port
         self.control_port = config.control_port
+        self.web_port = config.web_port
 
     # --------------------------------------------------------------- startup
 
@@ -861,6 +886,19 @@ class TethergateServer:
                 thread.start()
                 self._threads.append(thread)
                 self._started_servers.append((server, thread))
+            if self.config.web_port:
+                try:
+                    self.web_server = WebUiServer(
+                        self.config.web_bind,
+                        self.config.web_port,
+                        self.config.web_token,
+                        self.config.socket_path,
+                        self.config.control_capability,
+                    )
+                except (WebUiError, OSError) as exc:
+                    raise ServerError(f"cannot start web UI: {exc}") from exc
+                self.web_server.start()
+                self.web_port = self.web_server.port
             self._started.set()
             if self.config.audit_retention_days:
                 self._audit_thread = threading.Thread(
@@ -870,11 +908,12 @@ class TethergateServer:
                 )
                 self._audit_thread.start()
             LOG.info(
-                "tethergate %s listening on %s (https=%s control=%s) socket=%s",
+                "tethergate %s listening on %s (https=%s control=%s web=%s) socket=%s",
                 __version__,
                 self.config.bind,
                 self.http_port,
                 self.control_port,
+                self.web_port or "off",
                 self.config.socket_path,
             )
         except Exception:
@@ -883,6 +922,9 @@ class TethergateServer:
 
     def stop(self) -> None:
         self.stopping.set()
+        if self.web_server is not None:
+            self.web_server.stop()
+            self.web_server = None
         for connection in list(self._nodes.values()):
             connection.close()
         for server, thread in self._started_servers:

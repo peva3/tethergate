@@ -394,3 +394,16 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Fixed the `/tethergate fleet revoke` schema failure by removing the unsupported
   `pattern` keyword from the plugin RPC schema; id validation remains in the
   service and command layers.
+
+## Standalone Web UI — 2026-12-01
+
+- Added `tethergate/web.py`, a stdlib-only HTTP UI backed by the existing admin
+  Unix socket. The browser never receives `TETHER_CONTROL_CAPABILITY`.
+- Disabled by default. `TETHER_WEB_PORT=0` keeps it off; `TETHER_WEB_BIND`
+  defaults to `127.0.0.1`; `TETHER_WEB_TOKEN` is required for non-loopback binds.
+- Serves Overview, Nodes, Fleet installers, Session grants, and Audit views from
+  `tethergate/webui/` with strict same-origin headers and no external assets.
+- Added `tests/test_web.py` covering bind/token validation, bearer auth, control
+  mapping, static serving, action whitelisting, and destructive-action confirmation.
+- Packaging, Compose, `.env.example`, and the Dockerfile now include the web UI
+  port and assets. Full suite: **231 tests** pass.

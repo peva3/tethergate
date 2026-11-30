@@ -219,11 +219,27 @@ remote_node_exec(node="workstation", command="uname -a")
 
 The `opencode-plugin/` directory is the administration surface: a TUI
 `/tethergate` panel plus a server-side `/tethergate` command for the web and desktop
-clients. The TUI menu and command are the only supported way to change access.
+clients. The TUI menu and command are the normal way to change access.
 
-The server-side command runs in the plugin, not through the model. A browser GUI panel
-is waiting on stable upstream web GUI plugin support; the slash command works in the
-web UI today. See [opencode-plugin/README.md](opencode-plugin/README.md).
+The server-side command runs in the plugin, not through the model. See
+[opencode-plugin/README.md](opencode-plugin/README.md).
+
+### Standalone web UI
+
+Tethergate also ships a small admin UI for headless or remote hosts that do not have
+the desktop app. It is disabled by default and talks to the daemon's admin Unix socket
+server-side; the browser never receives the control capability.
+
+```sh
+# In .env
+TETHER_WEB_BIND=127.0.0.1   # or a LAN/Tailscale address
+TETHER_WEB_PORT=8789        # 0 disables
+TETHER_WEB_TOKEN=<long-random-token>  # required when binding off loopback
+```
+
+Open `http://<host>:8789/` and paste the token. Overview, nodes, fleet installers,
+session grants, and audit are available. A non-loopback bind is refused without a
+token. Prefer a Tailscale address or an SSH tunnel; do not expose it publicly.
 
 ## MCP tools
 

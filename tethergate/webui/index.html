@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Tethergate</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/favicon.svg" alt="" width="26" height="26">
+      <span>Tethergate</span>
+      <span id="version" class="muted"></span>
+    </div>
+    <nav id="tabs" aria-label="Sections">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="nodes">Nodes</button>
+      <button data-tab="sessions">Sessions</button>
+      <button data-tab="audit">Audit</button>
+    </nav>
+    <button id="lock" class="ghost" hidden>Lock</button>
+  </header>
+
+  <main>
+    <div id="alert" class="alert" hidden></div>
+
+    <section id="overview" class="panel">
+      <div id="overview-cards" class="cards"></div>
+      <div class="split">
+        <div class="box">
+          <h2>Fleet installer</h2>
+          <p class="muted">A reusable one-liner for enrolling new nodes.</p>
+          <form id="fleet-form" class="row">
+            <input name="label" placeholder="Label (optional)" autocomplete="off">
+            <input name="max_uses" type="number" min="1" max="1000" value="50" aria-label="Max uses">
+            <button type="submit">Create</button>
+          </form>
+          <pre id="command-output" class="command" hidden></pre>
+          <div id="fleet-list" class="list"></div>
+        </div>
+        <div class="box">
+          <h2>Daemon</h2>
+          <dl id="daemon-info" class="facts"></dl>
+        </div>
+      </div>
+    </section>
+
+    <section id="nodes" class="panel" hidden>
+      <div class="section-head">
+        <div>
+          <h1>Nodes</h1>
+          <p class="muted">Enrolled machines. Revoked and retired records stay for audit history.</p>
+        </div>
+        <form id="node-form" class="row">
+          <input name="name" placeholder="New node name" autocomplete="off" required>
+          <button type="submit">Enroll node</button>
+        </form>
+      </div>
+      <div id="nodes-list" class="table-wrap"></div>
+    </section>
+
+    <section id="sessions" class="panel" hidden>
+      <div class="section-head">
+        <div>
+          <h1>Sessions</h1>
+          <p class="muted">Per-OpenCode-session access. Default is deny unless changed.</p>
+        </div>
+      </div>
+      <div class="box">
+        <h2>Default for new sessions</h2>
+        <form id="default-form" class="row">
+          <select name="mode" aria-label="Default access">
+            <option value="deny">Deny</option>
+            <option value="all">All nodes</option>
+          </select>
+          <button type="submit">Apply</button>
+        </form>
+      </div>
+      <div class="box">
+        <h2>Grant access</h2>
+        <form id="grant-form" class="row wrap">
+          <input name="session_id" placeholder="ses_…" autocomplete="off" required>
+          <input name="nodes" placeholder="node1,node2" autocomplete="off">
+          <label class="check"><input name="all_nodes" type="checkbox"> All nodes</label>
+          <input name="ttl_seconds" type="number" min="0" value="0" aria-label="TTL seconds">
+          <button type="submit">Grant</button>
+        </form>
+      </div>
+      <div id="sessions-list" class="table-wrap"></div>
+    </section>
+
+    <section id="audit" class="panel" hidden>
+      <div class="section-head">
+        <div>
+          <h1>Audit</h1>
+          <p class="muted">Encrypted command audit, newest first. Chain verification is local.</p>
+        </div>
+        <button id="verify-chain">Verify chain</button>
+      </div>
+      <div id="chain" class="box"></div>
+      <div id="audit-list" class="table-wrap"></div>
+    </section>
+  </main>
+
+  <div id="login" class="overlay" hidden>
+    <form id="login-form" class="login-card">
+      <img src="/favicon.svg" alt="" width="38" height="38">
+      <h1>Unlock Tethergate</h1>
+      <p class="muted">This UI is protected by the web token configured on the server.</p>
+      <input name="token" type="password" placeholder="Web token" autocomplete="current-password" required autofocus>
+      <button type="submit">Unlock</button>
+    </form>
+  </div>
+</body>
+</html>

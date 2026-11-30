@@ -1,0 +1,386 @@
+const state = {
+  token: sessionStorage.getItem("tethergate-token") || "",
+  authRequired: false,
+  data: null,
+  tab: "overview",
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value == null ? "" : String(value);
+    else if (key === "html") node.innerHTML = value;
+    else if (key.startsWith("data-")) node.setAttribute(key, value);
+    else if (key in node) node[key] = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child == null) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function clear(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function message(text, isError = false) {
+  const box = $("#alert");
+  box.textContent = text;
+  box.classList.toggle("error", isError);
+  box.hidden = !text;
+  if (text) {
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    window.clearTimeout(message.timer);
+    message.timer = window.setTimeout(() => { box.hidden = true; }, 7000);
+  }
+}
+
+function time(value) {
+  if (!value) return "—";
+  return new Date(value * 1000).toLocaleString();
+}
+
+function days(value) {
+  if (value == null) return "—";
+  return `${value}d`;
+}
+
+function badge(status) {
+  return el("span", { class: `badge ${status || "unknown"}`, text: status || "unknown" });
+}
+
+async function api(path, options = {}) {
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const response = await fetch(path, { ...options, headers });
+  const text = await response.text();
+  let body = {};
+  try { body = text ? JSON.parse(text) : {}; } catch { body = { error: text }; }
+  if (response.status === 401) {
+    showLogin();
+    throw new Error("Authentication required");
+  }
+  if (!response.ok) throw new Error(body.error || response.statusText);
+  return body;
+}
+
+function showLogin() {
+  $("#login").hidden = false;
+  $("#lock").hidden = true;
+  $("#login-form input[name=token]").focus();
+}
+
+function hideLogin() {
+  $("#login").hidden = true;
+  $("#lock").hidden = !state.authRequired;
+}
+
+async function refresh() {
+  const data = await api("/api/overview");
+  state.data = data;
+  render();
+}
+
+function card(label, value, detail) {
+  return el("div", { class: "card" },
+    el("span", { class: "label", text: label }),
+    el("strong", { text: value }),
+    el("span", { class: "muted", text: detail || "" }));
+}
+
+function renderOverview() {
+  const { status, fleet } = state.data;
+  const cards = $("#overview-cards");
+  clear(cards);
+  cards.append(
+    card("Nodes online", `${status.nodes_online}/${status.nodes_active}`,
+      `${status.nodes_revoked} revoked · ${status.nodes_quarantined} quarantined · ${status.nodes_retired} retired`),
+    card("Session grants", String(status.session_grants), `default: ${status.session_default_access}`),
+    card("Audit entries", String(status.audit_entries), `${status.audit_retention_days} day retention`),
+    card("Daemon", status.version, `${Math.floor((status.uptime_seconds || 0) / 60)}m uptime`),
+  );
+
+  const info = $("#daemon-info");
+  clear(info);
+  const facts = [
+    ["Bind", `${status.bind}:${status.https_port}`],
+    ["Public host", status.public_host],
+    ["Control", status.control_port],
+    ["Socket", status.socket],
+    ["CA fingerprint", status.ca_fingerprint ? status.ca_fingerprint.slice(0, 24) + "…" : "—"],
+  ];
+  for (const [label, value] of facts) {
+    info.append(el("dt", { text: label }), el("dd", { text: value }));
+  }
+
+  const list = $("#fleet-list");
+  clear(list);
+  if (!fleet.length) {
+    list.append(el("p", { class: "muted", text: "No fleet installers yet." }));
+  }
+  for (const token of fleet) {
+    const row = el("div", { class: "list-row" },
+      el("div", {},
+        el("strong", { text: token.label || "(no label)" }),
+        el("div", { class: "mono muted", text: token.id })),
+      el("div", { class: "row tight" },
+        el("span", { class: token.valid ? "badge active" : "badge revoked", text: token.valid ? "active" : "revoked" }),
+        el("span", { class: "muted", text: `${token.uses}/${token.max_uses} uses` }),
+        token.valid ? el("button", {
+          class: "danger small",
+          text: "Revoke",
+          "data-action": "fleet.revoke",
+          "data-id": token.id,
+        }) : null));
+    list.append(row);
+  }
+}
+
+function nodeActions(node) {
+  if (node.status === "retired") return [];
+  if (node.status === "revoked" || node.status === "quarantined") {
+    return [el("button", { class: "small", text: "Reset", "data-action": "node.reset", "data-node": node.name })];
+  }
+  return [
+    el("button", { class: "small", text: "Rename", "data-action": "node.rename", "data-node": node.name }),
+    el("button", { class: "small", text: "Revoke", "data-action": "node.revoke", "data-node": node.name }),
+    el("button", { class: "small", text: "Retire", "data-action": "node.retire", "data-node": node.name }),
+    el("button", { class: "small", text: "Update", "data-action": "node.update", "data-node": node.name }),
+    el("button", { class: "small", text: "Rollback", "data-action": "node.rollback", "data-node": node.name }),
+    el("button", { class: "small danger", text: "Uninstall", "data-action": "node.uninstall", "data-node": node.name }),
+  ];
+}
+
+function renderNodes() {
+  const wrap = $("#nodes-list");
+  clear(wrap);
+  const nodes = state.data.nodes || [];
+  const table = el("table", {},
+    el("thead", {}, el("tr", {},
+      ...["Node", "Status", "Connection", "Cert", "Version", "Actions"].map((name) => el("th", { text: name })))),
+    el("tbody", {}));
+  for (const node of nodes) {
+    table.tBodies[0].append(el("tr", {},
+      el("td", {}, el("strong", { text: node.name }), el("div", { class: "muted mono", text: node.hostname || "" })),
+      el("td", {}, badge(node.status)),
+      el("td", {}, el("span", { class: node.online ? "dot online" : "dot offline" }), node.online ? "online" : "offline"),
+      el("td", { text: days(node.cert_days_left) }),
+      el("td", { text: node.agent_version || "—" }),
+      el("td", { class: "actions" }, ...nodeActions(node))));
+  }
+  if (!nodes.length) wrap.append(el("p", { class: "muted", text: "No nodes enrolled yet." }));
+  else wrap.append(table);
+}
+
+function renderSessions() {
+  const sessions = state.data.sessions || [];
+  $("#default-form select[name=mode]").value = state.data.access.default;
+  const wrap = $("#sessions-list");
+  clear(wrap);
+  const table = el("table", {},
+    el("thead", {}, el("tr", {},
+      ...["Session", "Access", "Nodes", "Expires", "Actions"].map((name) => el("th", { text: name })))),
+    el("tbody", {}));
+  for (const grant of sessions) {
+    const names = grant.node_names || grant.nodes || grant.node_ids || [];
+    table.tBodies[0].append(el("tr", {},
+      el("td", { class: "mono", text: grant.session_id }),
+      el("td", { text: grant.all_nodes ? "all nodes" : "selected" }),
+      el("td", { text: grant.all_nodes ? "*" : names.join(", ") }),
+      el("td", { text: grant.expires_at ? time(grant.expires_at) : "never" }),
+      el("td", { class: "actions" }, el("button", {
+        class: "small danger",
+        text: "Revoke",
+        "data-action": "session.revoke",
+        "data-session": grant.session_id,
+      }))));
+  }
+  if (!sessions.length) wrap.append(el("p", { class: "muted", text: "No session grants." }));
+  else wrap.append(table);
+}
+
+function renderAudit() {
+  const chain = state.data.chain || {};
+  const box = $("#chain");
+  clear(box);
+  box.append(
+    el("h2", { text: chain.valid ? "Chain valid" : "Chain problem" }),
+    el("p", { class: "muted", text: `${chain.entries ?? "?"} entries${chain.bad_id ? ` · bad entry ${chain.bad_id}` : ""}` }),
+    el("pre", { class: "command", text: JSON.stringify(chain, null, 2) }));
+
+  const wrap = $("#audit-list");
+  clear(wrap);
+  const rows = state.data.audit || [];
+  const table = el("table", {},
+    el("thead", {}, el("tr", {},
+      ...["Time", "Actor", "Action", "Outcome", "Node", "Payload"].map((name) => el("th", { text: name })))),
+    el("tbody", {}));
+  for (const entry of rows) {
+    table.tBodies[0].append(el("tr", {},
+      el("td", { text: time(entry.ts) }),
+      el("td", { text: entry.actor || "—" }),
+      el("td", { class: "mono", text: entry.action || "—" }),
+      el("td", { text: entry.outcome || "—" }),
+      el("td", { class: "mono", text: entry.node_id || "—" }),
+      el("td", { class: "payload", text: JSON.stringify(entry.payload || {}) })));
+  }
+  if (!rows.length) wrap.append(el("p", { class: "muted", text: "No audit entries." }));
+  else wrap.append(table);
+}
+
+function render() {
+  if (!state.data) return;
+  $$(".panel").forEach((panel) => { panel.hidden = panel.id !== state.tab; });
+  $$("#tabs button").forEach((button) => button.classList.toggle("active", button.dataset.tab === state.tab));
+  if (state.tab === "overview") renderOverview();
+  if (state.tab === "nodes") renderNodes();
+  if (state.tab === "sessions") renderSessions();
+  if (state.tab === "audit") renderAudit();
+}
+
+function showCommand(command) {
+  const box = $("#command-output");
+  box.textContent = command;
+  box.hidden = false;
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+async function run(action, payload, confirmation) {
+  if (confirmation && !window.confirm(confirmation)) return;
+  try {
+    const result = await api("/api/action", {
+      method: "POST",
+      body: JSON.stringify({ action, ...payload }),
+    });
+    if (result.data && result.data.command) showCommand(result.data.command);
+    message("Done");
+    await refresh();
+  } catch (error) {
+    message(error.message, true);
+  }
+}
+
+function wire() {
+  $("#tabs").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-tab]");
+    if (!button) return;
+    state.tab = button.dataset.tab;
+    render();
+  });
+
+  $("#fleet-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    run("fleet.add", {
+      label: form.label.value.trim(),
+      max_uses: Number(form.max_uses.value) || 50,
+      ttl_seconds: 3600,
+    });
+    form.reset();
+    form.max_uses.value = 50;
+  });
+
+  $("#node-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    run("node.add", { name: form.name.value.trim() });
+    form.reset();
+  });
+
+  $("#grant-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    run("session.grant", {
+      session_id: form.session_id.value.trim(),
+      nodes: form.nodes.value.split(",").map((name) => name.trim()).filter(Boolean),
+      all_nodes: form.all_nodes.checked,
+      ttl_seconds: Number(form.ttl_seconds.value) || 0,
+    });
+    form.reset();
+  });
+
+  $("#default-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const mode = event.currentTarget.mode.value;
+    run("default.set", { mode, confirm: true },
+      mode === "all" ? "Allow every new session to access every node?" : "");
+  });
+
+  $("#verify-chain").addEventListener("click", () => run("audit.verify", {}));
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-action]");
+    if (!button || button.closest("form")) return;
+    const action = button.dataset.action;
+    const node = button.dataset.node;
+    if (action === "node.rename") {
+      const name = window.prompt(`Rename ${node} to:`, node);
+      if (name && name.trim()) run(action, { node, name: name.trim() });
+      return;
+    }
+    if (action === "node.retire") {
+      run(action, { node }, `Retire ${node}? This is irreversible and frees its name.`);
+      return;
+    }
+    if (action === "node.uninstall") {
+      run(action, { node, confirm: true }, `Remove the agent from ${node}? The server record remains.`);
+      return;
+    }
+    if (action === "fleet.revoke") {
+      run(action, { id: button.dataset.id }, `Revoke fleet installer ${button.dataset.id}?`);
+      return;
+    }
+    if (action === "session.revoke") {
+      run(action, { session_id: button.dataset.session }, "Revoke this session's access?");
+      return;
+    }
+    run(action, { node });
+  });
+
+  $("#login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    state.token = event.currentTarget.token.value.trim();
+    sessionStorage.setItem("tethergate-token", state.token);
+    try {
+      await refresh();
+      hideLogin();
+    } catch (error) {
+      state.token = "";
+      sessionStorage.removeItem("tethergate-token");
+      message(error.message, true);
+    }
+  });
+
+  $("#lock").addEventListener("click", () => {
+    state.token = "";
+    sessionStorage.removeItem("tethergate-token");
+    state.data = null;
+    showLogin();
+  });
+}
+
+async function init() {
+  wire();
+  try {
+    const config = await fetch("/api/config").then((response) => response.json());
+    state.authRequired = Boolean(config.auth_required);
+    $("#version").textContent = config.version ? `v${config.version}` : "";
+    if (state.authRequired && !state.token) {
+      showLogin();
+      return;
+    }
+    hideLogin();
+    await refresh();
+  } catch (error) {
+    message(error.message, true);
+    showLogin();
+  }
+}
+
+document.addEventListener("DOMContentLoaded", init);

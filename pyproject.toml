@@ -22,7 +22,7 @@ tethergate = "tethergate.cli:main"
 include = ["tethergate*"]
 
 [tool.setuptools.package-data]
-tethergate = ["templates/*"]
+tethergate = ["templates/*", "webui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
