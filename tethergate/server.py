@@ -1699,6 +1699,7 @@ class TethergateServer:
                     ),
                     "hostname": node.get("hostname") or "",
                     "agent_version": node.get("agent_version") or "",
+                    "agent_bundle": node.get("agent_bundle") or "",
                     "quarantine_reason": node.get("quarantine_reason") or "",
                     "quarantined_at": node.get("quarantined_at"),
                     "enrolled_at": node.get("enrolled_at"),

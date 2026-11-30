@@ -591,6 +591,15 @@ def test_auto_update_status_and_operator_controls(running_server):
     assert started["eligible_in_seconds"] == 0
 
 
+def test_list_nodes_reports_the_agent_bundle(running_server, tmp_path):
+    server = running_server
+    _enroll(server, tmp_path, name="bundle-visible")
+    node = server.store.get_node("bundle-visible")
+    server.store.touch_node(node["id"], "host", "0.4.0", "c" * 64)
+    listed = server.list_nodes()
+    assert listed[0]["agent_bundle"] == "c" * 64
+
+
 def test_auto_update_cli_contract(running_server):
     server = running_server
     status = json.loads(_cli(server, "auto", "status", "--json").stdout)

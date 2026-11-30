@@ -449,6 +449,10 @@ preflight result, and the last error. Manual `node update` remains available for
 node or a rollback. A successful manual rollback automatically pauses automatic updates so
 the next scheduled pass cannot immediately reinstall the release you just backed out.
 
+A version bump is still the normal release trigger. Agents updated by 0.4.0 or newer also
+report a bundle marker, which lets a later rollout detect a same-version rebuild. Nodes
+updated by an older updater report no marker until their next versioned update.
+
 ## Development
 
 ```bash

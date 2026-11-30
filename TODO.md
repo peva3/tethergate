@@ -236,6 +236,14 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Added `tests/test_auto_update.py` and `tests/test_bundle.py`, plus web and server
   control tests. Full suite: **251 tests**; Node plugin **58/58**; ruff, compileall,
   and `git diff --check` clean.
+- Deployed 0.4.0 to the live container. `/healthz` reports six active nodes online;
+  the web Overview reports `auto_update.state=waiting`, preflight `ok`, target
+  `0.4.0:2340cc5a5b7bab86`, and six pending nodes with a six-hour eligible delay.
+- Agents now report `agent_bundle` from a marker written by the update installer, so
+  a same-version code change still triggers a rollout. Existing agents without the
+  marker are updated when their version changes, then report the marker thereafter.
+- A successful manual rollback pauses automatic updates automatically, preventing
+  the next scheduled pass from reinstalling the release that was just backed out.
 
 ## UI notes
 
