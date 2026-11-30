@@ -278,8 +278,10 @@ Docker or a real node.
 
 - [Architecture](docs/ARCHITECTURE.md)
 - [OpenCode setup](docs/OPENCODE.md)
+- [Session gating](docs/SESSION-GATING.md)
 - [Command policy](docs/COMMAND-POLICY.md)
 - [Tailscale / network setup](docs/TAILSCALE.md)
+- [Mesh relay scoping](docs/MESH-RELAY.md)
 - [Security model and limitations](SECURITY.md)
 
 ## License
