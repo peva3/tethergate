@@ -542,3 +542,14 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Hardened `.gitignore` for `.env.*`, `.npmrc`, `.pypirc`, SSH keys, archives,
   logs, coverage, and editor state while keeping `.env.example` tracked.
 - Final verification and public visibility are recorded in the release commit.
+
+### Public release verification
+
+- Repository made public at <https://github.com/peva3/tethergate> after a full
+  history rewrite removed internal node names and private addresses; a backup
+  bundle was retained outside the repository.
+- Published GitHub release <https://github.com/peva3/tethergate/releases/tag/v0.4.0>.
+- Python: **238** non-integration tests plus **16** server-integration tests passed;
+  Node plugin: **58/58**; ruff, compileall, and `git diff --check` clean.
+- GitHub description, topics, issues, discussions, private vulnerability reporting,
+  secret scanning, and push protection are enabled.
