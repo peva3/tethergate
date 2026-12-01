@@ -701,3 +701,7 @@ verification step before the release is tagged.
 - Final verification after fixes: **312 Python tests** (core + integration),
   **60 Node tests**, `ruff`, `compileall`, shell/JS syntax, and
   `git diff --check` clean.
+- Docker was rebuilt as `tethergate:0.5.0` and force-recreated. `/healthz` reports
+  version 0.5.0, 6 active / 6 online, and `frozen: false`; the live DB migrated to
+  **schema 7** with `audit.session_id` and `entry_hmac`, 0 empty row HMACs, and
+  `audit verify` reporting a valid 499-entry chain.
