@@ -132,8 +132,29 @@ function renderAutoUpdate() {
   );
 }
 
+function renderFreeze() {
+  const freeze = state.data.freeze || { frozen: false };
+  const actions = $("#freeze-actions");
+  const status = $("#freeze-status");
+  clear(actions);
+  clear(status);
+  actions.append(el("button", {
+    class: freeze.frozen ? "" : "danger",
+    text: freeze.frozen ? "Reopen execution" : "Freeze execution",
+    "data-action": "freeze.set",
+    "data-frozen": freeze.frozen ? "false" : "true",
+  }));
+  status.append(el("p", {
+    class: freeze.frozen ? "error" : "muted",
+    text: freeze.frozen
+      ? `Frozen: ${freeze.reason || "no reason recorded"}`
+      : "Remote execution is open.",
+  }));
+}
+
 function renderOverview() {
   const { status, fleet } = state.data;
+  renderFreeze();
   renderAutoUpdate();
   const cards = $("#overview-cards");
   clear(cards);
@@ -209,6 +230,7 @@ function nodeActions(node) {
     ];
   }
   return [
+    el("button", { class: "small", text: "Labels", "data-action": "node.labels", "data-node": node.name }),
     el("button", { class: "small", text: "Rename", "data-action": "node.rename", "data-node": node.name }),
     el("button", { class: "small danger", text: "Revoke", "data-action": "node.revoke", "data-node": node.name }),
     el("button", { class: "small", text: "Update", "data-action": "node.update", "data-node": node.name }),
@@ -224,16 +246,23 @@ function renderNodes() {
   const nodes = state.data.nodes || [];
   const table = el("table", {},
     el("thead", {}, el("tr", {},
-      ...["Node", "Status", "Connection", "IP", "Cert", "Version", "Actions"].map((name) => el("th", { text: name })))),
+      ...["Node", "Labels", "Status", "Connection", "IP", "Cert", "Version", "Inventory", "Actions"].map((name) => el("th", { text: name })))),
     el("tbody", {}));
   for (const node of nodes) {
+    const labels = Object.entries(node.labels || {}).map(([key, value]) => `${key}=${value}`).join(", ");
+    const facts = node.facts || {};
+    const inventory = facts.os
+      ? `${facts.os} · ${facts.kernel || "?"} · ${facts.disk_free_bytes ? Math.round(facts.disk_free_bytes / 1073741824) + "G free" : "?"}`
+      : "—";
     table.tBodies[0].append(el("tr", {},
       el("td", {}, el("strong", { text: node.name }), el("div", { class: "muted mono", text: node.hostname || "" })),
+      el("td", { class: "muted", text: labels || "—" }),
       el("td", {}, badge(node.status)),
       el("td", {}, el("span", { class: node.online ? "dot online" : "dot offline" }), node.online ? "online" : "offline"),
       el("td", { class: "mono", text: node.connected_ip || "—" }),
       el("td", { text: days(node.cert_days_left) }),
       el("td", { text: node.agent_version || "—" }),
+      el("td", { class: "muted", text: inventory }),
       el("td", { class: "actions" }, ...nodeActions(node))));
   }
   if (!nodes.length) wrap.append(el("p", { class: "muted", text: "No nodes enrolled yet." }));
@@ -434,6 +463,60 @@ function wire() {
     form.reset();
   });
 
+  $("#bulk-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const labels = {};
+    for (const item of form.labels.value.split(",").map((value) => value.trim()).filter(Boolean)) {
+      const index = item.indexOf("=");
+      if (index < 1) {
+        message("Labels must use key=value pairs.", true);
+        return;
+      }
+      labels[item.slice(0, index).trim()] = item.slice(index + 1).trim();
+    }
+    if (!Object.keys(labels).length) {
+      message("Enter at least one label selector.", true);
+      return;
+    }
+    run("bulk.exec", { labels, command: form.command.value.trim(), timeout_seconds: 30 });
+  });
+
+  $("#file-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const output = $("#file-output");
+    output.hidden = false;
+    output.textContent = "Working…";
+    try {
+      if (form.mode.value === "file.get") {
+        const result = await api("/api/action", {
+          method: "POST",
+          body: JSON.stringify({ action: "file.get", node: form.node.value.trim(), path: form.path.value.trim() }),
+        });
+        output.textContent = JSON.stringify(result.data, null, 2);
+        return;
+      }
+      const raw = atob(form.content.value.trim());
+      const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0));
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+      const result = await api("/api/action", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "file.put",
+          node: form.node.value.trim(),
+          path: form.path.value.trim(),
+          content_base64: form.content.value.trim(),
+          sha256,
+        }),
+      });
+      output.textContent = JSON.stringify(result.data, null, 2);
+    } catch (error) {
+      output.textContent = error.message;
+    }
+  });
+
   $("#grant-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -446,13 +529,23 @@ function wire() {
     const nodes = form.all_nodes.checked
       ? []
       : [...form.nodes.selectedOptions].map((option) => option.value);
-    if (!form.all_nodes.checked && !nodes.length) {
-      message("Select at least one node, or choose All nodes.", true);
+    const labels = {};
+    for (const item of form.labels.value.split(",").map((value) => value.trim()).filter(Boolean)) {
+      const index = item.indexOf("=");
+      if (index < 1) {
+        message("Labels must use key=value pairs.", true);
+        return;
+      }
+      labels[item.slice(0, index).trim()] = item.slice(index + 1).trim();
+    }
+    if (!form.all_nodes.checked && !nodes.length && !Object.keys(labels).length) {
+      message("Select at least one node, enter a label selector, or choose All nodes.", true);
       return;
     }
     run("session.grant", {
       session_id: sessionId,
       nodes,
+      labels,
       all_nodes: form.all_nodes.checked,
       ttl_seconds: Number(form.ttl_seconds.value) || 0,
     });
@@ -479,11 +572,62 @@ function wire() {
 
   $("#verify-chain").addEventListener("click", () => run("audit.verify", {}));
 
+  $("#audit-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const query = new URLSearchParams();
+    for (const key of ["node", "action", "outcome", "actor"]) {
+      if (form[key].value.trim()) query.set(key, form[key].value.trim());
+    }
+    try {
+      const data = await api(`/api/audit/search?${query}`);
+      state.data.audit = data.entries || [];
+      renderAudit();
+    } catch (error) {
+      message(error.message, true);
+    }
+  });
+
+  for (const button of $$("button[data-export]")) {
+    button.addEventListener("click", async () => {
+      const format = button.dataset.export;
+      try {
+        const result = await api("/api/action", {
+          method: "POST",
+          body: JSON.stringify({ action: "audit.export", format, limit: 1000 }),
+        });
+        const blob = new Blob([result.data.body], { type: format === "csv" ? "text/csv" : "application/json" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `tethergate-audit.${format}`;
+        link.click();
+        URL.revokeObjectURL(link.href);
+      } catch (error) {
+        message(error.message, true);
+      }
+    });
+  }
+
   document.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-action]");
     if (!button || button.closest("form")) return;
     const action = button.dataset.action;
     const node = button.dataset.node;
+    if (action === "node.labels") {
+      const text = window.prompt(`Labels for ${node} as key=value pairs, comma separated:`, "");
+      if (text === null) return;
+      const labels = {};
+      for (const item of text.split(",").map((value) => value.trim()).filter(Boolean)) {
+        const index = item.indexOf("=");
+        if (index < 1) {
+          message("Labels must use key=value pairs.", true);
+          return;
+        }
+        labels[item.slice(0, index).trim()] = item.slice(index + 1).trim();
+      }
+      run(action, { node, labels });
+      return;
+    }
     if (action === "node.rename") {
       const name = window.prompt(`Rename ${node} to:`, node);
       if (name && name.trim()) run(action, { node, name: name.trim() });
@@ -517,6 +661,14 @@ function wire() {
       const reason = window.prompt("Pause automatic agent updates. Reason:", "paused by operator");
       if (reason === null) return;
       run(action, { reason });
+      return;
+    }
+    if (action === "freeze.set") {
+      const frozen = button.dataset.frozen === "true";
+      const reason = frozen ? window.prompt("Freeze all remote execution. Reason:", "operator freeze") : "";
+      if (frozen && reason === null) return;
+      run(action, { frozen, reason: reason || "" },
+        frozen ? "Freeze all remote execution now?" : "");
       return;
     }
     if (action === "auto_update.resume") {

@@ -9,6 +9,10 @@ const nodeSchema = {
     status: { type: "string" },
     quarantine_reason: { type: "string" },
     connected_ip: { type: "string" },
+    labels: {
+      type: "object",
+      additionalProperties: { type: "string" },
+    },
     cert_days_left: { type: ["integer", "null"] },
   },
   required: ["id", "name", "online", "status"],
@@ -103,6 +107,51 @@ const methods = {
           nodes: { type: "array", items: nodeSchema },
         },
         required: ["nodes"],
+        additionalProperties: false,
+      },
+    },
+    nodeLabels: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          node: { type: "string" },
+          labels: {
+            type: "object",
+            additionalProperties: { type: "string" },
+          },
+        },
+        required: ["sessionID", "node", "labels"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          node: { type: "string" },
+          output: { type: "string" },
+        },
+        required: ["node", "output"],
+        additionalProperties: false,
+      },
+    },
+    freeze: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          state: { type: "string", enum: ["on", "off", "status"] },
+          reason: { type: "string" },
+        },
+        required: ["sessionID", "state"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          state: { type: "string" },
+          output: { type: "string" },
+        },
+        required: ["state", "output"],
         additionalProperties: false,
       },
     },

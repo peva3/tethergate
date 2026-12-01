@@ -221,6 +221,87 @@ def _cmd_node_uninstall(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_node_labels(args: argparse.Namespace) -> int:
+    labels: dict[str, str] = {}
+    for item in args.labels:
+        if "=" not in item:
+            print("labels must use key=value", file=sys.stderr)
+            return 2
+        key, value = item.split("=", 1)
+        labels[key] = value
+    data = control_data(
+        {"cmd": "nodes.labels", "node": args.node, "labels": labels},
+        socket_path=args.socket,
+        timeout=15,
+    )
+    print(json.dumps(data.get("labels", {}), indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_freeze(args: argparse.Namespace) -> int:
+    if args.state == "status":
+        data = control_data({"cmd": "freeze.get"}, socket_path=args.socket, timeout=15)
+    else:
+        data = control_data(
+            {
+                "cmd": "freeze.set",
+                "frozen": args.state == "on",
+                "reason": args.reason or "",
+            },
+            socket_path=args.socket,
+            timeout=15,
+        )
+    _print_json(data)
+    return 0
+
+
+def _cmd_audit_search(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "cmd": "audit.search",
+        "limit": args.limit,
+        "offset": args.offset,
+    }
+    for key in ("node", "session_id", "actor", "action", "outcome"):
+        value = getattr(args, key, None)
+        if value:
+            payload[key] = value
+    for key in ("since", "until"):
+        value = getattr(args, key, None)
+        if value is not None:
+            payload[key] = value
+    data = control_data(payload, socket_path=args.socket, timeout=30)
+    if args.json:
+        _print_json(data)
+        return 0
+    for entry in data.get("entries", []):
+        print(
+            f"{_format_time(entry.get('ts'))} id={entry.get('id')} "
+            f"actor={entry.get('actor')} action={entry.get('action')} "
+            f"outcome={entry.get('outcome')} node={entry.get('node_id') or '-'}"
+        )
+        print(json.dumps(entry.get("payload", {}), indent=2, default=str))
+    return 0
+
+
+def _cmd_audit_export(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "cmd": "audit.export",
+        "format": args.format,
+        "limit": args.limit,
+    }
+    for key in ("node", "session_id", "actor", "action", "outcome"):
+        value = getattr(args, key, None)
+        if value:
+            payload[key] = value
+    for key in ("since", "until"):
+        value = getattr(args, key, None)
+        if value is not None:
+            payload[key] = value
+    data = control_data(payload, socket_path=args.socket, timeout=60)
+    sys.stdout.write(data.get("body", ""))
+    return 0
+
+
 def _cmd_session_list(args: argparse.Namespace) -> int:
     grants = control_data({"cmd": "sessions.list"}, socket_path=args.socket, timeout=15)
     if getattr(args, "json", False):
@@ -544,6 +625,17 @@ def build_parser() -> argparse.ArgumentParser:
     node_uninstall.add_argument("node")
     node_uninstall.add_argument("--socket")
     node_uninstall.set_defaults(func=_cmd_node_uninstall)
+    node_labels = node_sub.add_parser("labels", help="set labels on a node")
+    node_labels.add_argument("node")
+    node_labels.add_argument("labels", nargs="+", metavar="key=value")
+    node_labels.add_argument("--socket")
+    node_labels.set_defaults(func=_cmd_node_labels)
+
+    freeze = sub.add_parser("freeze", help="stop or allow all remote execution")
+    freeze.add_argument("state", choices=("on", "off", "status"))
+    freeze.add_argument("--reason")
+    freeze.add_argument("--socket")
+    freeze.set_defaults(func=_cmd_freeze)
 
     session = sub.add_parser(
         "session", help="grant or revoke per-OpenCode-session node access"
@@ -610,6 +702,23 @@ def build_parser() -> argparse.ArgumentParser:
     audit_tail.add_argument("--limit", type=int, default=20)
     audit_tail.add_argument("--socket")
     audit_tail.set_defaults(func=_cmd_audit_tail)
+    for name, func in (("search", _cmd_audit_search), ("export", _cmd_audit_export)):
+        audit_parser = audit_sub.add_parser(name, help=f"{name} audit entries")
+        audit_parser.add_argument("--node")
+        audit_parser.add_argument("--session-id", dest="session_id")
+        audit_parser.add_argument("--actor")
+        audit_parser.add_argument("--action")
+        audit_parser.add_argument("--outcome")
+        audit_parser.add_argument("--since", type=int)
+        audit_parser.add_argument("--until", type=int)
+        audit_parser.add_argument("--limit", type=int, default=100)
+        if name == "search":
+            audit_parser.add_argument("--offset", type=int, default=0)
+            audit_parser.add_argument("--json", action="store_true")
+        else:
+            audit_parser.add_argument("--format", choices=("json", "csv"), default="json")
+        audit_parser.add_argument("--socket")
+        audit_parser.set_defaults(func=func)
     audit_verify = audit_sub.add_parser("verify", help="verify the hash chain")
     audit_verify.add_argument("--socket")
     audit_verify.set_defaults(func=_cmd_audit_verify)

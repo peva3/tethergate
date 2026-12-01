@@ -179,3 +179,40 @@ def test_renewed_credentials_reject_a_mismatched_key(tmp_path):
 
     assert cert_path.read_text() == old_cert
     assert key_path.read_bytes() == old_key
+
+
+def test_file_transfer_round_trip_and_denials(tmp_path):
+    import base64
+
+    from tethergate.agent import _read_file, _safe_transfer_path, _write_file
+
+    target = tmp_path / "sample.txt"
+    data = b"hello tethergate"
+    result = _write_file(
+        str(target),
+        base64.b64encode(data).decode(),
+        hashlib.sha256(data).hexdigest(),
+        0o600,
+    )
+    assert result["size"] == len(data)
+    assert oct(target.stat().st_mode & 0o777) == "0o600"
+    read = _read_file(str(target))
+    assert base64.b64decode(read["content"]) == data
+    assert read["sha256"] == hashlib.sha256(data).hexdigest()
+    with pytest.raises(ValueError, match="checksum"):
+        _write_file(str(target), base64.b64encode(b"x").decode(), "0" * 64, 0o600)
+    with pytest.raises(ValueError, match="absolute"):
+        _safe_transfer_path("relative/path")
+    with pytest.raises(ValueError, match="allowlist"):
+        _safe_transfer_path("/dev/sda")
+
+
+def test_facts_are_bounded_and_useful():
+    from tethergate.agent import _facts
+
+    facts = _facts()
+    assert facts["cpu_count"] >= 1
+    assert facts["arch"]
+    assert facts["os"]
+    assert facts["kernel"]
+    assert all(isinstance(key, str) for key in facts)

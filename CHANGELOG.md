@@ -4,6 +4,30 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-01
+
+### Added
+
+- Prometheus metrics at `/metrics` and a metrics summary in `status`.
+- Audit search by node, session, actor, action, outcome, and time range, plus
+  JSON/CSV export and an optional asynchronous HTTP audit sink.
+- Idempotency keys for `remote_node_exec`; a repeated key returns the original
+  result instead of executing again.
+- Node labels, label-selected session grants, and `remote_bulk_exec` for up to
+  20 nodes.
+- Audited `remote_get_file` and `remote_put_file` with allowlisted roots, a 4 MiB
+  cap, SHA-256 verification, and atomic writes.
+- A persisted global freeze that blocks exec, bulk exec, and file transfer.
+- MCP tool annotations and node inventory facts (OS, kernel, architecture, CPU,
+  memory, disk, uptime).
+- `/tethergate freeze` and `/tethergate node labels`, plus CLI `freeze`,
+  `node labels`, `audit search`, and `audit export`.
+
+### Changed
+
+- Database schema advances to v6 for labels, facts, audit session filters, and
+  idempotency records. Existing databases migrate automatically.
+
 ## [0.4.2] - 2026-12-01
 
 ### Changed

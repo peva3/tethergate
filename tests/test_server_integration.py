@@ -362,7 +362,25 @@ def test_full_enrollment_exec_policy_and_revocation(running_server, tmp_path):
         )
         responses = [json.loads(line) for line in bridge.stdout.splitlines() if line]
         assert responses[0]["result"]["serverInfo"]["name"] == "tethergate"
-        assert len(responses[1]["result"]["tools"]) == 4
+        tools = responses[1]["result"]["tools"]
+        assert len(tools) == 8
+        assert {tool["name"] for tool in tools} == {
+            "remote_list_nodes",
+            "remote_node_exec",
+            "remote_bulk_exec",
+            "remote_get_file",
+            "remote_put_file",
+            "remote_policy_check",
+            "remote_audit_tail",
+            "remote_audit_search",
+        }
+        for tool in tools:
+            annotations = tool["annotations"]
+            assert annotations["title"]
+            assert isinstance(annotations["readOnlyHint"], bool)
+            assert isinstance(annotations["destructiveHint"], bool)
+            assert isinstance(annotations["idempotentHint"], bool)
+            assert isinstance(annotations["openWorldHint"], bool)
         assert "via-mcp" in responses[2]["result"]["content"][0]["text"]
         assert responses[3]["result"]["isError"] is True
         assert "session" in responses[3]["result"]["content"][0]["text"]

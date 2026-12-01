@@ -27,7 +27,7 @@ from .crypto import (
     validate_node_name,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 GENESIS_HASH = "GENESIS"
 DEFAULT_ACCESS_KEY = "session_default_access"
 # Kept for reading audit entries written before the Tethergate rename.
@@ -47,6 +47,48 @@ def _clean_text(value: str, limit: int) -> str:
     return cleaned[:limit]
 
 
+
+
+FACT_KEYS = (
+    "os",
+    "kernel",
+    "arch",
+    "uptime_seconds",
+    "cpu_count",
+    "memory_total_bytes",
+    "disk_total_bytes",
+    "disk_free_bytes",
+)
+
+
+def _clean_facts(facts: dict[str, Any]) -> dict[str, Any]:
+    clean: dict[str, Any] = {}
+    for key in FACT_KEYS:
+        if key not in facts:
+            continue
+        value = facts[key]
+        if key in ("uptime_seconds", "cpu_count", "memory_total_bytes",
+                   "disk_total_bytes", "disk_free_bytes"):
+            try:
+                clean[key] = max(0, int(value))
+            except (TypeError, ValueError):
+                continue
+        else:
+            text = _clean_text(value, 120)
+            if text:
+                clean[key] = text
+    return clean
+
+
+def _decode_node(row: sqlite3.Row) -> dict[str, Any]:
+    node = dict(row)
+    for key in ("labels", "facts"):
+        try:
+            value = json.loads(node.get(key) or "{}")
+        except (TypeError, json.JSONDecodeError):
+            value = {}
+        node[key] = value if isinstance(value, dict) else {}
+    return node
 
 
 MAX_AUDIT_FIELD = 8192
@@ -140,7 +182,9 @@ class Store:
                     pending_cert_fingerprint TEXT,
                     pending_cert_serial TEXT,
                     pending_cert_expires_at INTEGER,
-                    retired_at INTEGER
+                    retired_at INTEGER,
+                    labels TEXT NOT NULL DEFAULT '{}',
+                    facts TEXT NOT NULL DEFAULT '{}'
                 );
                 CREATE TABLE IF NOT EXISTS enrollment_tokens (
                     token_hash TEXT PRIMARY KEY,
@@ -165,6 +209,7 @@ class Store:
                     ts INTEGER NOT NULL,
                     actor TEXT NOT NULL,
                     node_id TEXT,
+                    session_id TEXT,
                     action TEXT NOT NULL,
                     outcome TEXT NOT NULL,
                     payload TEXT NOT NULL,
@@ -181,8 +226,20 @@ class Store:
                     updated_at INTEGER NOT NULL,
                     expires_at INTEGER
                 );
+                CREATE TABLE IF NOT EXISTS idempotency (
+                    request_id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    node_id TEXT NOT NULL,
+                    command_hash TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    result TEXT,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
+                CREATE INDEX IF NOT EXISTS idx_audit_node ON audit(node_id);
                 CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status);
+                CREATE INDEX IF NOT EXISTS idx_idempotency_expiry ON idempotency(expires_at);
                 """
             )
             columns = {
@@ -219,6 +276,14 @@ class Store:
                 self._db.execute("ALTER TABLE nodes ADD COLUMN retired_at INTEGER")
             if "agent_bundle" not in columns:
                 self._db.execute("ALTER TABLE nodes ADD COLUMN agent_bundle TEXT")
+            if "labels" not in columns:
+                self._db.execute(
+                    "ALTER TABLE nodes ADD COLUMN labels TEXT NOT NULL DEFAULT '{}'"
+                )
+            if "facts" not in columns:
+                self._db.execute(
+                    "ALTER TABLE nodes ADD COLUMN facts TEXT NOT NULL DEFAULT '{}'"
+                )
             audit_columns = {
                 row["name"]
                 for row in self._db.execute("PRAGMA table_info(audit)").fetchall()
@@ -227,6 +292,11 @@ class Store:
             if audit_added:
                 self._db.execute(
                     "ALTER TABLE audit ADD COLUMN entry_hmac TEXT NOT NULL DEFAULT ''"
+                )
+            if "session_id" not in audit_columns:
+                self._db.execute("ALTER TABLE audit ADD COLUMN session_id TEXT")
+                self._db.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_audit_session ON audit(session_id)"
                 )
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
@@ -612,20 +682,58 @@ class Store:
         hostname: str,
         agent_version: str,
         agent_bundle: str = "",
+        facts: dict[str, Any] | None = None,
     ) -> None:
         now = int(time.time())
+        facts_json = json.dumps(_clean_facts(facts), sort_keys=True) if facts else None
+        with self._lock:
+            if facts_json is None:
+                self._db.execute(
+                    "UPDATE nodes SET last_seen=?, hostname=?, agent_version=?, "
+                    "agent_bundle=? WHERE id=? AND status='active'",
+                    (
+                        now,
+                        _clean_text(hostname, 255),
+                        _clean_text(agent_version, 64),
+                        _clean_text(agent_bundle, 64),
+                        node_id,
+                    ),
+                )
+            else:
+                self._db.execute(
+                    "UPDATE nodes SET last_seen=?, hostname=?, agent_version=?, "
+                    "agent_bundle=?, facts=? WHERE id=? AND status='active'",
+                    (
+                        now,
+                        _clean_text(hostname, 255),
+                        _clean_text(agent_version, 64),
+                        _clean_text(agent_bundle, 64),
+                        facts_json,
+                        node_id,
+                    ),
+                )
+
+    def set_node_labels(
+        self, identifier: str, labels: dict[str, str]
+    ) -> dict[str, Any] | None:
+        node = self.get_node(identifier)
+        if node is None:
+            return None
+        clean: dict[str, str] = {}
+        for key, value in labels.items():
+            key = str(key).strip().lower()
+            value = str(value).strip()
+            if not key or len(key) > 40 or not key.replace("-", "").replace("_", "").isalnum():
+                raise StoreError("label keys must be 1-40 alphanumeric, '-' or '_'")
+            if len(value) > 80 or any(not ch.isprintable() for ch in value):
+                raise StoreError("label values must be printable and at most 80 chars")
+            clean[key] = value
+        encoded = json.dumps(clean, sort_keys=True)
         with self._lock:
             self._db.execute(
-                "UPDATE nodes SET last_seen=?, hostname=?, agent_version=?, "
-                "agent_bundle=? WHERE id=? AND status='active'",
-                (
-                    now,
-                    _clean_text(hostname, 255),
-                    _clean_text(agent_version, 64),
-                    _clean_text(agent_bundle, 64),
-                    node_id,
-                ),
+                "UPDATE nodes SET labels=? WHERE id=?", (encoded, node["id"])
             )
+        return self.get_node(node["id"])
 
     def get_node(self, identifier: str) -> dict[str, Any] | None:
         with self._lock:
@@ -636,14 +744,27 @@ class Store:
                 row = self._db.execute(
                     "SELECT * FROM nodes WHERE id=?", (identifier,)
                 ).fetchone()
-        return dict(row) if row else None
+        return _decode_node(row) if row else None
 
     def list_nodes(self) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._db.execute(
                 "SELECT * FROM nodes ORDER BY name COLLATE NOCASE"
             ).fetchall()
-        return [dict(row) for row in rows]
+        return [_decode_node(row) for row in rows]
+
+    def select_nodes(self, labels: dict[str, str]) -> list[dict[str, Any]]:
+        wanted = {str(k).lower(): str(v) for k, v in labels.items() if str(k)}
+        if not wanted:
+            raise StoreError("at least one label selector is required")
+        result: list[dict[str, Any]] = []
+        for node in self.list_nodes():
+            if node["status"] != "active":
+                continue
+            values = node.get("labels") or {}
+            if all(values.get(key) == value for key, value in wanted.items()):
+                result.append(node)
+        return result
 
     def revoke_node(self, identifier: str) -> dict[str, Any] | None:
         node = self.get_node(identifier)
@@ -872,14 +993,18 @@ class Store:
         *,
         all_nodes: bool = False,
         node_ids: list[str] | None = None,
+        labels: dict[str, str] | None = None,
         ttl_seconds: int = 0,
         label: str | None = None,
     ) -> dict[str, Any]:
         session_id = self._validate_session_id(session_id)
-        if all_nodes and node_ids:
+        if all_nodes and (node_ids or labels):
             raise StoreError("choose either all nodes or a node subset, not both")
+        if labels:
+            matches = self.select_nodes(labels)
+            node_ids = list(node_ids or []) + [node["name"] for node in matches]
         if not all_nodes and not node_ids:
-            raise StoreError("grant requires --all or at least one --node")
+            raise StoreError("grant requires --all, --label, or at least one --node")
         ttl_seconds = int(ttl_seconds)
         if ttl_seconds < 0:
             raise StoreError("ttl must be zero or positive")
@@ -1010,6 +1135,87 @@ class Store:
             ).fetchone()
         return int(row["n"])
 
+    # -------------------------------------------------------------- controls
+
+    def get_freeze(self) -> dict[str, Any]:
+        with self._lock:
+            row = self._db.execute(
+                "SELECT value FROM meta WHERE key='global_freeze'"
+            ).fetchone()
+        if row is None:
+            return {"frozen": False}
+        try:
+            value = json.loads(row["value"])
+        except (TypeError, json.JSONDecodeError):
+            return {"frozen": True, "reason": "freeze state is unreadable"}
+        return value if isinstance(value, dict) else {"frozen": True}
+
+    def set_freeze(self, frozen: bool, reason: str = "", actor: str = "") -> dict[str, Any]:
+        state = {
+            "frozen": bool(frozen),
+            "reason": _clean_text(reason, 300),
+            "actor": _clean_text(actor, 120),
+            "at": int(time.time()),
+        }
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO meta(key,value) VALUES('global_freeze',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps(state, sort_keys=True),),
+            )
+        return state
+
+    def begin_idempotent(
+        self,
+        request_id: str,
+        *,
+        session_id: str,
+        node_id: str,
+        command_hash: str,
+        ttl_seconds: int = 3600,
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        expires_at = now + max(60, min(int(ttl_seconds), 7 * 86400))
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM idempotency WHERE request_id=?", (request_id,)
+            ).fetchone()
+            if row is not None:
+                if (
+                    row["session_id"] != session_id
+                    or row["node_id"] != node_id
+                    or row["command_hash"] != command_hash
+                ):
+                    raise StoreError("idempotency key was already used for another request")
+                if row["state"] == "done" and row["result"]:
+                    return {
+                        "state": "replay",
+                        "result": json.loads(decrypt_text(self._fernet, row["result"])),
+                    }
+                raise StoreError("request is already in progress")
+            self._db.execute(
+                "INSERT INTO idempotency(request_id,session_id,node_id,command_hash,"
+                "state,result,created_at,expires_at) VALUES(?,?,?,?,?,NULL,?,?)",
+                (request_id, session_id, node_id, command_hash, "running", now, expires_at),
+            )
+            self._db.execute("DELETE FROM idempotency WHERE expires_at<=?", (now,))
+        return {"state": "new"}
+
+    def finish_idempotent(self, request_id: str, result: dict[str, Any]) -> None:
+        encoded = encrypt_text(self._fernet, json.dumps(result, sort_keys=True))
+        with self._lock:
+            self._db.execute(
+                "UPDATE idempotency SET state='done', result=? WHERE request_id=?",
+                (encoded, request_id),
+            )
+
+    def abandon_idempotent(self, request_id: str) -> None:
+        with self._lock:
+            self._db.execute(
+                "DELETE FROM idempotency WHERE request_id=? AND state='running'",
+                (request_id,),
+            )
+
     # ----------------------------------------------------------------- audit
 
     def append_audit(
@@ -1038,14 +1244,16 @@ class Store:
                 entry_hash = self._hash_entry(
                     prev, now, actor, node_id, action, outcome, encrypted
                 )
+                session_id = payload.get("session_id")
                 cursor = self._db.execute(
                     "INSERT INTO audit"
-                    "(ts,actor,node_id,action,outcome,payload,prev_hash,entry_hash,"
-                    "entry_hmac) VALUES(?,?,?,?,?,?,?,?,?)",
+                    "(ts,actor,node_id,session_id,action,outcome,payload,prev_hash,"
+                    "entry_hash,entry_hmac) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (
                         now,
                         actor,
                         node_id,
+                        str(session_id)[:160] if session_id else None,
                         action,
                         outcome,
                         encrypted,
@@ -1158,52 +1366,92 @@ class Store:
     def audit_tail(
         self, limit: int = 20, node_ids: list[str] | None = None
     ) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 200))
-        if node_ids is not None and not node_ids:
-            return []
+        return self.search_audit(limit=limit, node_ids=node_ids)
+
+    def search_audit(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        node_ids: list[str] | None = None,
+        node_id: str | None = None,
+        session_id: str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        outcome: str | None = None,
+        since: int | None = None,
+        until: int | None = None,
+        newest_first: bool = True,
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 5000))
+        offset = max(0, int(offset))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if node_ids is not None:
+            if not node_ids:
+                return []
+            clauses.append(f"node_id IN ({','.join('?' for _ in node_ids)})")
+            params.extend(node_ids)
+        if node_id:
+            clauses.append("node_id=?")
+            params.append(node_id)
+        if session_id:
+            clauses.append("session_id=?")
+            params.append(session_id)
+        if actor:
+            clauses.append("actor=?")
+            params.append(actor)
+        if action:
+            clauses.append("action=?")
+            params.append(action)
+        if outcome:
+            clauses.append("outcome=?")
+            params.append(outcome)
+        if since is not None:
+            clauses.append("ts>=?")
+            params.append(int(since))
+        if until is not None:
+            clauses.append("ts<=?")
+            params.append(int(until))
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        order = "DESC" if newest_first else "ASC"
         with self._lock:
-            if node_ids is None:
-                rows = self._db.execute(
-                    "SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,)
-                ).fetchall()
-            else:
-                placeholders = ",".join("?" for _ in node_ids)
-                rows = self._db.execute(
-                    f"SELECT * FROM audit WHERE node_id IN ({placeholders}) "
-                    "ORDER BY id DESC LIMIT ?",
-                    (*node_ids, limit),
-                ).fetchall()
-        entries: list[dict[str, Any]] = []
-        for row in reversed(rows):
+            rows = self._db.execute(
+                f"SELECT * FROM audit {where}ORDER BY id {order} LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+        if newest_first:
+            rows = list(reversed(rows))
+        return [self._decode_audit_row(row) for row in rows]
+
+    def _decode_audit_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            payload = json.loads(decrypt_text(self._fernet, row["payload"]))
+        except CryptoError:
             try:
-                payload = json.loads(decrypt_text(self._fernet, row["payload"]))
-            except CryptoError:
-                try:
-                    payload = json.loads(
-                        decrypt_text(self._legacy_fernet, row["payload"])
-                    )
-                except (CryptoError, json.JSONDecodeError):
-                    payload = {
-                        "error": "payload unavailable (wrong master key or corruption)"
-                    }
-            except json.JSONDecodeError:
+                payload = json.loads(
+                    decrypt_text(self._legacy_fernet, row["payload"])
+                )
+            except (CryptoError, json.JSONDecodeError):
                 payload = {
                     "error": "payload unavailable (wrong master key or corruption)"
                 }
-            entries.append(
-                {
-                    "id": row["id"],
-                    "ts": row["ts"],
-                    "actor": row["actor"],
-                    "node_id": row["node_id"],
-                    "action": row["action"],
-                    "outcome": row["outcome"],
-                    "payload": payload,
-                    "prev_hash": row["prev_hash"],
-                    "entry_hash": row["entry_hash"],
-                }
-            )
-        return entries
+        except json.JSONDecodeError:
+            payload = {
+                "error": "payload unavailable (wrong master key or corruption)"
+            }
+        return {
+            "id": row["id"],
+            "ts": row["ts"],
+            "actor": row["actor"],
+            "node_id": row["node_id"],
+            "session_id": row["session_id"],
+            "action": row["action"],
+            "outcome": row["outcome"],
+            "payload": payload,
+            "prev_hash": row["prev_hash"],
+            "entry_hash": row["entry_hash"],
+        }
 
     def verify_audit_chain(self) -> dict[str, Any]:
         with self._lock:

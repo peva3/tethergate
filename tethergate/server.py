@@ -12,10 +12,12 @@ Three listeners, all bound to one explicitly configured private address:
 
 from __future__ import annotations
 
+import base64
+import csv
 import hashlib
 import hmac
 import http.server
-import base64
+import io
 import json
 import logging
 import os
@@ -38,6 +40,7 @@ from urllib.parse import urlsplit
 from cryptography import x509
 
 from . import PROTOCOL_VERSION, __version__
+from .audit_sink import AuditSink
 from .auto_update import AutoUpdateManager
 from .bundle import build_agent_bundle, bundle_sha256
 from .crypto import (
@@ -61,6 +64,7 @@ from .netutil import (
     validate_port,
     validate_public_host,
 )
+from .metrics import Metrics
 from .policy import evaluate
 from .tripwire import detect_tripwire
 from .protocol import (
@@ -108,6 +112,8 @@ class ServerConfig:
     opencode_url: str = "http://127.0.0.1:4096"
     opencode_username: str = "opencode"
     opencode_password: str | None = None
+    audit_sink_url: str | None = None
+    audit_sink_token: str | None = None
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -169,6 +175,9 @@ class ServerConfig:
             raise ServerError(
                 "TETHER_WEB_TOKEN is required when the web UI is enabled"
             )
+        audit_sink_url = os.environ.get("TETHER_AUDIT_SINK_URL", "").strip() or None
+        if audit_sink_url and not audit_sink_url.startswith(("http://", "https://")):
+            raise ServerError("TETHER_AUDIT_SINK_URL must be an http(s) URL")
         auto_raw = os.environ.get("TETHER_AUTO_UPDATE", "on").strip().lower()
         if auto_raw in ("1", "true", "yes", "on"):
             auto_update = True
@@ -217,6 +226,12 @@ class ServerConfig:
             ),
             opencode_password=(
                 os.environ.get("TETHER_OPENCODE_PASSWORD", "").strip() or None
+            ),
+            audit_sink_url=(
+                os.environ.get("TETHER_AUDIT_SINK_URL", "").strip() or None
+            ),
+            audit_sink_token=(
+                os.environ.get("TETHER_AUDIT_SINK_TOKEN", "").strip() or None
             ),
         )
 
@@ -488,6 +503,13 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
         if path in ("/healthz", "/health"):
             self._json(200, self.app.health())
             return
+        if path == "/metrics":
+            self._send(
+                200,
+                self.app.metrics.render().encode("utf-8"),
+                "text/plain; version=0.0.4; charset=utf-8",
+            )
+            return
         parts = [part for part in path.split("/") if part]
         if len(parts) == 2 and parts[0] == "install":
             script = self.app.installer_script(parts[1])
@@ -611,6 +633,8 @@ class _AgentHandler(socketserver.BaseRequestHandler):
             hostname = str(hello.get("hostname", ""))[:255]
             agent_version = str(hello.get("agent_version", ""))[:64]
             agent_bundle = str(hello.get("agent_bundle", ""))[:64]
+            hello_facts = hello.get("facts")
+            facts = hello_facts if isinstance(hello_facts, dict) else None
 
             fresh = app.store.get_node(node["id"])
             if fresh is None or fresh.get("status") != "active":
@@ -649,6 +673,10 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                     app.store.record_cert_renewal(
                         node["id"], new_fingerprint, new_serial, new_expiry
                     )
+                    app.metrics.inc(
+                        "tethergate_cert_renewals_total",
+                        labels={"node": node["name"]},
+                    )
                     app.audit(
                         actor=f"node:{node['name']}",
                         node_id=node["id"],
@@ -682,7 +710,7 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                 }
             )
             app.store.touch_node(
-                node["id"], hostname, agent_version, agent_bundle
+                node["id"], hostname, agent_version, agent_bundle, facts=facts
             )
             app.audit(
                 actor=f"node:{node['name']}",
@@ -707,9 +735,14 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                 kind = message.get("type")
                 connection.last_seen = time.time()
                 if kind == "heartbeat":
+                    beat_facts = message.get("facts")
                     if time.time() - connection.last_db_touch > 60:
                         app.store.touch_node(
-                            node["id"], hostname, agent_version, agent_bundle
+                            node["id"],
+                            hostname,
+                            agent_version,
+                            agent_bundle,
+                            facts=beat_facts if isinstance(beat_facts, dict) else None,
                         )
                         connection.last_db_touch = time.time()
                     continue
@@ -859,6 +892,12 @@ class TethergateServer:
             stagger_seconds=config.auto_update_stagger_seconds,
         )
 
+        self.metrics = Metrics()
+        self.audit_sink = (
+            AuditSink(config.audit_sink_url, config.audit_sink_token)
+            if config.audit_sink_url
+            else None
+        )
         self.stopping = threading.Event()
         self._started = threading.Event()
         self._nodes: dict[str, NodeConnection] = {}
@@ -978,6 +1017,8 @@ class TethergateServer:
                 self.web_port = self.web_server.port
             self._started.set()
             self.auto_update.start()
+            if self.audit_sink is not None:
+                self.audit_sink.start()
             if self.config.audit_retention_days:
                 self._audit_thread = threading.Thread(
                     target=self._audit_retention_loop,
@@ -1004,6 +1045,8 @@ class TethergateServer:
             self.auto_update.stop()
         except Exception:  # noqa: BLE001 - shutdown is best-effort
             pass
+        if self.audit_sink is not None:
+            self.audit_sink.stop()
         if self.web_server is not None:
             self.web_server.stop()
             self.web_server = None
@@ -1089,6 +1132,9 @@ class TethergateServer:
         with self._nodes_lock:
             previous = self._nodes.get(node_id)
             self._nodes[node_id] = connection
+        self.metrics.inc(
+            "tethergate_connections_total", labels={"event": "connected"}
+        )
         if previous is not None and previous is not connection:
             LOG.info("replacing stale connection for node %s", connection.node["name"])
             previous.close()
@@ -1102,6 +1148,9 @@ class TethergateServer:
                 was_current = True
         if was_current:
             self._fail_pending_for_node(node_id, "node disconnected")
+            self.metrics.inc(
+                "tethergate_connections_total", labels={"event": "disconnected"}
+            )
         connection.close()
 
     def _fail_pending_for_node(self, node_id: str, reason: str) -> None:
@@ -1142,13 +1191,26 @@ class TethergateServer:
         payload: dict[str, Any],
     ) -> bool:
         try:
-            self.store.append_audit(
+            entry_id = self.store.append_audit(
                 actor=actor,
                 node_id=node_id,
                 action=action,
                 outcome=outcome,
                 payload=payload,
             )
+            if self.audit_sink is not None:
+                self.audit_sink.enqueue(
+                    {
+                        "id": entry_id,
+                        "ts": int(time.time()),
+                        "actor": actor,
+                        "node_id": node_id,
+                        "action": action,
+                        "outcome": outcome,
+                        "payload": payload,
+                        "version": __version__,
+                    }
+                )
             return True
         except Exception as exc:
             LOG.exception("failed to append audit entry")
@@ -1156,6 +1218,14 @@ class TethergateServer:
 
     def health(self) -> dict[str, Any]:
         counts = self.store.node_count()
+        self.metrics.gauge("tethergate_nodes_active", counts.get("active", 0))
+        self.metrics.gauge("tethergate_nodes_online", len(self.online_nodes()))
+        self.metrics.gauge(
+            "tethergate_certs_expiring_30d", self.store.count_expiring_certs(30)
+        )
+        self.metrics.gauge(
+            "tethergate_frozen", 1 if self.store.get_freeze().get("frozen") else 0
+        )
         return {
             "ok": True,
             "service": "tethergate",
@@ -1165,6 +1235,7 @@ class TethergateServer:
             "nodes_online": len(self.online_nodes()),
             "certs_expiring_30d": self.store.count_expiring_certs(30),
             "audit_retention_days": self.config.audit_retention_days,
+            "frozen": bool(self.store.get_freeze().get("frozen")),
             "uptime_seconds": int(time.time() - self.started_at),
         }
 
@@ -1232,8 +1303,15 @@ class TethergateServer:
             "session_grants": self.store.session_count(),
             "audit_entries": self.store.audit_count(),
             "audit_retention_days": self.config.audit_retention_days,
+            "frozen": bool(self.store.get_freeze().get("frozen")),
             "uptime_seconds": int(time.time() - self.started_at),
             "auto_update": self.auto_update.status(),
+            "audit_sink": (
+                self.audit_sink.status()
+                if self.audit_sink is not None
+                else {"enabled": False}
+            ),
+            "metrics": self.metrics.snapshot(),
         }
 
     def add_node(self, name: str, ttl_seconds: int = 900) -> dict[str, Any]:
@@ -1634,6 +1712,14 @@ class TethergateServer:
                     "error": error,
                 },
             )
+            self.metrics.inc(
+                "tethergate_agent_updates_total",
+                labels={
+                    "node": node["name"],
+                    "outcome": "ok" if ok else "error",
+                    "rollback": str(bool(rollback)).lower(),
+                },
+            )
             if rollback and ok:
                 try:
                     self.auto_update.pause(
@@ -1729,6 +1815,8 @@ class TethergateServer:
                     "hostname": node.get("hostname") or "",
                     "agent_version": node.get("agent_version") or "",
                     "agent_bundle": node.get("agent_bundle") or "",
+                    "labels": node.get("labels") or {},
+                    "facts": node.get("facts") or {},
                     "quarantine_reason": node.get("quarantine_reason") or "",
                     "quarantined_at": node.get("quarantined_at"),
                     "enrolled_at": node.get("enrolled_at"),
@@ -1761,6 +1849,274 @@ class TethergateServer:
                 }
             )
         return result
+
+    def set_node_labels(
+        self, identifier: str, labels: dict[str, str]
+    ) -> dict[str, Any]:
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="node_labels",
+            outcome="requested",
+            payload={"node": identifier, "labels": labels},
+        )
+        node = self.store.set_node_labels(identifier, labels)
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        self.audit(
+            actor="operator:local",
+            node_id=node["id"],
+            action="node_labels",
+            outcome="ok",
+            payload={"node": node["name"], "labels": node["labels"]},
+        )
+        return node
+
+    def set_freeze_control(self, frozen: bool, reason: str = "") -> dict[str, Any]:
+        state = self.store.set_freeze(frozen, reason, actor="operator:local")
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action="freeze" if frozen else "unfreeze",
+            outcome="ok",
+            payload={"reason": state.get("reason", "")},
+        )
+        self.metrics.inc(
+            "tethergate_freeze_changes_total",
+            labels={"state": "frozen" if frozen else "open"},
+        )
+        return state
+
+    def _action_node(
+        self, identifier: str, actor: str, session_id: str | None
+    ) -> dict[str, Any]:
+        grant = None
+        if actor == "mcp":
+            grant = self._require_session_grant(session_id, "remote access")
+        node = self.store.get_node(identifier)
+        if actor == "mcp" and grant is not None:
+            if not grant["all_nodes"] and (
+                node is None or node["id"] not in grant["node_ids"]
+            ):
+                raise StoreError(
+                    f"this OpenCode session is not granted access to node {identifier!r}"
+                )
+        if node is None:
+            raise StoreError(f"node {identifier!r} not found")
+        if node["status"] == "quarantined":
+            raise StoreError(f"node {node['name']} is quarantined")
+        if node["status"] != "active":
+            raise StoreError(f"node {node['name']} is revoked")
+        freeze = self.store.get_freeze()
+        if freeze.get("frozen"):
+            raise StoreError(
+                freeze.get("reason") or "remote execution is frozen by the operator"
+            )
+        if self._connection_for(node) is None:
+            raise StoreError(f"node {node['name']} is offline")
+        return node
+
+    def execute_bulk(
+        self,
+        *,
+        nodes: list[str] | None = None,
+        labels: dict[str, str] | None = None,
+        command: str,
+        timeout_seconds: int = 30,
+        actor: str = "mcp",
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        if labels:
+            selected = self.store.select_nodes(labels)
+            identifiers = [node["name"] for node in selected]
+        else:
+            identifiers = list(nodes or [])
+        if not identifiers:
+            raise StoreError("bulk exec requires at least one node or a label selector")
+        if len(identifiers) > 20:
+            raise StoreError("bulk exec is limited to 20 nodes")
+        results: list[dict[str, Any]] = []
+        for identifier in identifiers:
+            try:
+                result = self.execute_node(
+                    identifier,
+                    command,
+                    timeout_seconds,
+                    actor=actor,
+                    session_id=session_id,
+                )
+            except StoreError as exc:
+                result = {"allowed": False, "node": identifier, "error": str(exc)}
+            results.append(result)
+        self.metrics.inc(
+            "tethergate_bulk_total", labels={"nodes": str(len(identifiers))}
+        )
+        return {"command": command, "count": len(results), "results": results}
+
+    def _file_request(
+        self,
+        node: dict[str, Any],
+        message: dict[str, Any],
+        *,
+        action: str,
+        actor: str,
+        session_id: str | None,
+        timeout_seconds: int = 60,
+    ) -> dict[str, Any]:
+        connection = self._connection_for(node)
+        if connection is None:
+            raise StoreError(f"node {node['name']} is offline")
+        if not connection.exec_lock.acquire(blocking=False):
+            raise StoreError(f"node {node['name']} is busy")
+        request_id = str(uuid.uuid4())
+        result_queue: queue.Queue = queue.Queue(maxsize=1)
+        with self._pending_lock:
+            self._pending[request_id] = {
+                "queue": result_queue,
+                "node_id": node["id"],
+                "created_at": time.time(),
+            }
+        try:
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action=action,
+                outcome="started",
+                payload={"session_id": session_id, "path": message.get("path")},
+            )
+            connection.send({**message, "request_id": request_id})
+            try:
+                result = result_queue.get(timeout=timeout_seconds)
+            except queue.Empty:
+                raise StoreError("timed out waiting for the node file result")
+            outcome = "ok" if result.get("ok") else "denied"
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action=action,
+                outcome=outcome,
+                payload={
+                    "session_id": session_id,
+                    "path": message.get("path"),
+                    "mode": message.get("mode"),
+                    "sha256": result.get("sha256"),
+                    "size": result.get("size"),
+                    "error": result.get("error"),
+                },
+            )
+            self.metrics.inc(
+                "tethergate_file_total", labels={"action": action, "outcome": outcome}
+            )
+            return {**result, "node": node["name"]}
+        finally:
+            with self._pending_lock:
+                self._pending.pop(request_id, None)
+            connection.exec_lock.release()
+
+    def get_file(
+        self,
+        identifier: str,
+        path: str,
+        *,
+        actor: str = "mcp",
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        node = self._action_node(identifier, actor, session_id)
+        return self._file_request(
+            node,
+            {"type": "file_get", "path": path},
+            action="file_get",
+            actor=actor,
+            session_id=session_id,
+        )
+
+    def put_file(
+        self,
+        identifier: str,
+        path: str,
+        content_b64: str,
+        sha256: str,
+        mode: int = 0o600,
+        *,
+        actor: str = "mcp",
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        node = self._action_node(identifier, actor, session_id)
+        return self._file_request(
+            node,
+            {
+                "type": "file_put",
+                "path": path,
+                "content": content_b64,
+                "sha256": sha256,
+                "mode": int(mode),
+            },
+            action="file_put",
+            actor=actor,
+            session_id=session_id,
+        )
+
+    def search_audit_control(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        node: str | None = None,
+        node_ids: list[str] | None = None,
+        session_id: str | None = None,
+        actor: str | None = None,
+        action: str | None = None,
+        outcome: str | None = None,
+        since: int | None = None,
+        until: int | None = None,
+    ) -> dict[str, Any]:
+        node_id = None
+        if node:
+            found = self.store.get_node(node)
+            node_id = found["id"] if found else node
+            if node_ids is not None and node_id not in node_ids:
+                return {"entries": [], "count": 0, "offset": offset}
+        entries = self.store.search_audit(
+            limit=limit,
+            offset=offset,
+            node_ids=node_ids,
+            node_id=node_id,
+            session_id=session_id,
+            actor=actor,
+            action=action,
+            outcome=outcome,
+            since=since,
+            until=until,
+        )
+        return {"entries": entries, "count": len(entries), "offset": offset}
+
+    def export_audit_control(self, fmt: str = "json", **filters: Any) -> str:
+        data = self.search_audit_control(limit=int(filters.pop("limit", 1000)), **filters)
+        entries = data["entries"]
+        if fmt == "json":
+            return json.dumps(entries, indent=2, sort_keys=True, default=str)
+        if fmt == "csv":
+            output = io.StringIO()
+            writer = csv.DictWriter(
+                output,
+                fieldnames=[
+                    "id",
+                    "ts",
+                    "actor",
+                    "node_id",
+                    "session_id",
+                    "action",
+                    "outcome",
+                    "payload",
+                ],
+            )
+            writer.writeheader()
+            for entry in entries:
+                row = {key: entry.get(key) for key in writer.fieldnames}
+                row["payload"] = json.dumps(entry.get("payload"), sort_keys=True)
+                writer.writerow(row)
+            return output.getvalue()
+        raise ValueError("format must be json or csv")
 
     def policy_check(self, command: str) -> dict[str, Any]:
         decision = evaluate(command, resolve_paths=False, enforce_exec=False)
@@ -1845,6 +2201,28 @@ class TethergateServer:
             )
         if node["status"] != "active":
             raise StoreError(f"node {node['name']} is revoked")
+        freeze = self.store.get_freeze()
+        if freeze.get("frozen"):
+            reason = freeze.get("reason") or "remote execution is frozen by the operator"
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action="exec",
+                outcome="denied",
+                payload={
+                    "command": command,
+                    "session_id": session_id,
+                    "reason": reason,
+                    "rule": "global-freeze",
+                },
+            )
+            self.metrics.inc("tethergate_denials_total", labels={"reason": "freeze"})
+            return {
+                "allowed": False,
+                "node": node["name"],
+                "reason": reason,
+                "rule": "global-freeze",
+            }
         connection = self._connection_for(node)
         if connection is None:
             raise StoreError(f"node {node['name']} is offline")
@@ -1866,6 +2244,8 @@ class TethergateServer:
                     "rule": "tripwire",
                 },
             )
+            self.metrics.inc("tethergate_tripwire_total", labels={"source": "server"})
+            self.metrics.inc("tethergate_denials_total", labels={"reason": "tripwire"})
             return {
                 "allowed": False,
                 "node": node["name"],
@@ -1886,6 +2266,7 @@ class TethergateServer:
                     "rule": decision.rule,
                 },
             )
+            self.metrics.inc("tethergate_denials_total", labels={"reason": decision.rule})
             return {
                 "allowed": False,
                 "node": node["name"],
@@ -2000,6 +2381,18 @@ class TethergateServer:
                     "truncated": result.get("truncated", False),
                 },
             )
+            self.metrics.inc(
+                "tethergate_exec_total",
+                labels={"node": node["name"], "outcome": outcome},
+            )
+            try:
+                self.metrics.observe(
+                    "tethergate_exec_duration_seconds",
+                    max(0.0, float(result.get("duration_ms") or 0) / 1000.0),
+                    labels={"node": node["name"]},
+                )
+            except (TypeError, ValueError):
+                pass
             return {**result, "node": node["name"]}
         except Exception as exc:
             with self._pending_lock:
@@ -2242,6 +2635,7 @@ class TethergateServer:
         *,
         all_nodes: bool = False,
         nodes: list[str] | None = None,
+        labels: dict[str, str] | None = None,
         ttl_seconds: int = 0,
         label: str | None = None,
     ) -> dict[str, Any]:
@@ -2254,6 +2648,7 @@ class TethergateServer:
                 "session_id": session_id,
                 "all_nodes": all_nodes,
                 "nodes": list(nodes or []),
+                "labels": dict(labels or {}),
                 "ttl_seconds": ttl_seconds,
             },
         )
@@ -2261,6 +2656,7 @@ class TethergateServer:
             session_id,
             all_nodes=all_nodes,
             node_ids=nodes,
+            labels=labels,
             ttl_seconds=ttl_seconds,
             label=label,
         )
@@ -2360,7 +2756,11 @@ class TethergateServer:
                 "nodes.list",
                 "policy.check",
                 "exec",
+                "bulk.exec",
+                "file.get",
+                "file.put",
                 "audit.tail",
+                "audit.search",
                 "audit.verify",
             }
             if command not in allowed:
@@ -2375,6 +2775,8 @@ class TethergateServer:
             return {"ok": True, "data": {"pong": True}}
         if command == "status":
             return {"ok": True, "data": self.status()}
+        if command == "metrics.get":
+            return {"ok": True, "data": self.metrics.render()}
         if command == "auto_update.status":
             return {"ok": True, "data": self.auto_update.status()}
         if command == "auto_update.pause":
@@ -2419,6 +2821,29 @@ class TethergateServer:
                 "ok": True,
                 "data": self.rename_node(
                     str(message.get("node", "")), str(message.get("name", ""))
+                ),
+            }
+        if command == "nodes.labels":
+            self._require_control_capability(message)
+            labels = message.get("labels") or {}
+            if not isinstance(labels, dict):
+                raise ValueError("labels must be an object")
+            return {
+                "ok": True,
+                "data": self.set_node_labels(
+                    str(message.get("node", "")),
+                    {str(key): str(value) for key, value in labels.items()},
+                ),
+            }
+        if command == "freeze.get":
+            return {"ok": True, "data": self.store.get_freeze()}
+        if command == "freeze.set":
+            self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.set_freeze_control(
+                    _as_bool(message.get("frozen", False), "frozen"),
+                    str(message.get("reason", "")),
                 ),
             }
         if command == "nodes.retire":
@@ -2491,14 +2916,155 @@ class TethergateServer:
             session_id = message.get("session_id")
             if session_id is not None:
                 session_id = str(session_id)
-            result = self.execute_node(
-                str(message.get("node", "")),
-                str(message.get("command", "")),
-                int(message.get("timeout_seconds", 30)),
-                actor=actor,
-                session_id=session_id,
-            )
+            node_name = str(message.get("node", ""))
+            command = str(message.get("command", ""))
+            idem_key = str(message.get("request_id", "")).strip()
+            if idem_key:
+                node_obj = self.store.get_node(node_name)
+                node_id = node_obj["id"] if node_obj else node_name
+                command_hash = hashlib.sha256(
+                    json.dumps(
+                        {"node": node_name, "command": command},
+                        sort_keys=True,
+                    ).encode("utf-8")
+                ).hexdigest()
+                reservation = self.store.begin_idempotent(
+                    idem_key,
+                    session_id=session_id or "",
+                    node_id=node_id,
+                    command_hash=command_hash,
+                )
+                if reservation["state"] == "replay":
+                    self.metrics.inc("tethergate_idempotent_replays_total")
+                    return {
+                        "ok": True,
+                        "data": {**reservation["result"], "replayed": True},
+                        "actor": actor,
+                    }
+            try:
+                result = self.execute_node(
+                    node_name,
+                    command,
+                    int(message.get("timeout_seconds", 30)),
+                    actor=actor,
+                    session_id=session_id,
+                )
+            except BaseException:
+                if idem_key:
+                    self.store.abandon_idempotent(idem_key)
+                raise
+            if idem_key:
+                self.store.finish_idempotent(idem_key, result)
             return {"ok": True, "data": result, "actor": actor}
+        if command == "bulk.exec":
+            actor = str(message.get("actor", "mcp"))
+            if actor not in ("mcp", "cli"):
+                raise ValueError("actor must be mcp or cli")
+            if actor == "cli":
+                self._require_control_capability(message)
+            session_id = message.get("session_id")
+            if session_id is not None:
+                session_id = str(session_id)
+            nodes = message.get("nodes") or []
+            labels = message.get("labels") or None
+            if not isinstance(nodes, list):
+                raise ValueError("nodes must be a list")
+            if labels is not None and not isinstance(labels, dict):
+                raise ValueError("labels must be an object")
+            return {
+                "ok": True,
+                "data": self.execute_bulk(
+                    nodes=[str(node) for node in nodes],
+                    labels={str(k): str(v) for k, v in labels.items()}
+                    if labels
+                    else None,
+                    command=str(message.get("command", "")),
+                    timeout_seconds=int(message.get("timeout_seconds", 30)),
+                    actor=actor,
+                    session_id=session_id,
+                ),
+                "actor": actor,
+            }
+        if command == "file.get":
+            actor = str(message.get("actor", "mcp"))
+            if actor == "cli":
+                self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.get_file(
+                    str(message.get("node", "")),
+                    str(message.get("path", "")),
+                    actor=actor,
+                    session_id=message.get("session_id"),
+                ),
+            }
+        if command == "file.put":
+            actor = str(message.get("actor", "mcp"))
+            if actor == "cli":
+                self._require_control_capability(message)
+            return {
+                "ok": True,
+                "data": self.put_file(
+                    str(message.get("node", "")),
+                    str(message.get("path", "")),
+                    str(message.get("content", "")),
+                    str(message.get("sha256", "")),
+                    int(message.get("mode", 0o600)),
+                    actor=actor,
+                    session_id=message.get("session_id"),
+                ),
+            }
+        if command == "audit.search":
+            session_id = message.get("session_id")
+            allowed_node_ids = None
+            if role == "mcp":
+                grant = self._require_session_grant(
+                    str(session_id) if session_id else None, "audit search"
+                )
+                if not grant["all_nodes"]:
+                    allowed_node_ids = list(grant["node_ids"])
+            return {
+                "ok": True,
+                "data": self.search_audit_control(
+                    limit=int(message.get("limit", 100)),
+                    offset=int(message.get("offset", 0)),
+                    node=message.get("node"),
+                    node_ids=allowed_node_ids,
+                    session_id=str(session_id) if session_id else None,
+                    actor=message.get("actor"),
+                    action=message.get("action"),
+                    outcome=message.get("outcome"),
+                    since=int(message["since"]) if message.get("since") else None,
+                    until=int(message["until"]) if message.get("until") else None,
+                ),
+            }
+        if command == "audit.export":
+            self._require_control_capability(message)
+            filters = {
+                key: message.get(key)
+                for key in (
+                    "node",
+                    "session_id",
+                    "actor",
+                    "action",
+                    "outcome",
+                    "since",
+                    "until",
+                    "offset",
+                )
+                if message.get(key) is not None
+            }
+            if message.get("limit"):
+                filters["limit"] = int(message["limit"])
+            return {
+                "ok": True,
+                "data": {
+                    "format": str(message.get("format", "json")),
+                    "body": self.export_audit_control(
+                        str(message.get("format", "json")), **filters
+                    ),
+                },
+            }
         if command == "audit.tail":
             session_id = message.get("session_id")
             return {
@@ -2518,12 +3084,18 @@ class TethergateServer:
             nodes = message.get("nodes") or []
             if not isinstance(nodes, list):
                 raise ValueError("nodes must be a list")
+            labels = message.get("labels") or None
+            if labels is not None and not isinstance(labels, dict):
+                raise ValueError("labels must be an object")
             return {
                 "ok": True,
                 "data": self.grant_session_control(
                     str(message.get("session_id", "")),
                     all_nodes=_as_bool(message.get("all_nodes", False), "all_nodes"),
                     nodes=[str(node) for node in nodes],
+                    labels={str(k): str(v) for k, v in labels.items()}
+                    if labels
+                    else None,
                     ttl_seconds=int(message.get("ttl_seconds", 0)),
                     label=message.get("label"),
                 ),

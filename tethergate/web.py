@@ -20,14 +20,14 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import __version__
 from .client import ControlError, control_data
 from .netutil import AddressPolicyError, validate_bind, validate_port
 
 LOG = logging.getLogger("tethergate.web")
-MAX_BODY = 64 * 1024
+MAX_BODY = 1024 * 1024
 ASSET_DIR = Path(__file__).with_name("webui")
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -125,6 +125,7 @@ class WebUiServer:
             "audit": self.control("audit.tail", limit=25),
             "chain": self.control("audit.verify"),
             "auto_update": self.control("auto_update.status"),
+            "freeze": self.control("freeze.get"),
         }
 
     def opencode_sessions(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -276,6 +277,36 @@ class _WebHandler(BaseHTTPRequestHandler):
                 LOG.warning("web overview failed: %s", exc)
                 self._json(HTTPStatus.BAD_GATEWAY, {"error": "control request failed"})
             return
+        if path == "/api/audit/search":
+            if not self._authorized():
+                return
+            query = parse_qs(urlsplit(self.path).query)
+            fields: dict[str, Any] = {}
+            for key in ("node", "actor", "action", "outcome"):
+                if query.get(key):
+                    fields[key] = query[key][0]
+            for key in ("since", "until", "limit", "offset"):
+                if query.get(key):
+                    try:
+                        fields[key] = int(query[key][0])
+                    except ValueError:
+                        self._json(HTTPStatus.BAD_REQUEST, {"error": f"{key} must be an integer"})
+                        return
+            try:
+                self._json(HTTPStatus.OK, self.app.control("audit.search", **fields))
+            except ControlError as exc:
+                self._json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            return
+        if path == "/api/metrics":
+            if not self._authorized():
+                return
+            try:
+                text = self.app.control("metrics.get")
+            except ControlError as exc:
+                self._json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+                return
+            self._send(HTTPStatus.OK, str(text).encode(), "text/plain; charset=utf-8")
+            return
         if path == "/api/opencode/sessions":
             if not self._authorized():
                 return
@@ -370,13 +401,17 @@ class _WebHandler(BaseHTTPRequestHandler):
             return self.app.control("fleet.delete", id=_text(payload.get("id"), "id", required=True))
         if action == "session.grant":
             nodes = _text_list(payload.get("nodes"))
+            labels = payload.get("labels") or None
+            if labels is not None and not isinstance(labels, dict):
+                raise ValueError("labels must be an object")
             all_nodes = payload.get("all_nodes") is True
-            if not all_nodes and not nodes:
-                raise ValueError("nodes or all_nodes is required")
+            if not all_nodes and not nodes and not labels:
+                raise ValueError("nodes, labels, or all_nodes is required")
             return self.app.control(
                 "sessions.grant",
                 session_id=_text(payload.get("session_id"), "session_id", required=True),
                 nodes=nodes,
+                labels={str(k): str(v) for k, v in labels.items()} if labels else None,
                 all_nodes=all_nodes,
                 ttl_seconds=_int(payload.get("ttl_seconds"), "ttl_seconds", default=0, low=0, high=31536000),
                 label=_text(payload.get("label"), "label", required=False),
@@ -393,6 +428,85 @@ class _WebHandler(BaseHTTPRequestHandler):
             if mode == "all" and payload.get("confirm") is not True:
                 raise ValueError("default all requires confirm: true")
             return self.app.control("access.set", mode=mode, confirm=True)
+        if action == "node.labels":
+            labels = payload.get("labels")
+            if not isinstance(labels, dict):
+                raise ValueError("labels must be an object")
+            return self.app.control(
+                "nodes.labels",
+                node=_text(payload.get("node"), "node", required=True),
+                labels={str(key): str(value) for key, value in labels.items()},
+            )
+        if action == "freeze.set":
+            frozen = payload.get("frozen")
+            if not isinstance(frozen, bool):
+                raise ValueError("frozen must be a boolean")
+            return self.app.control(
+                "freeze.set",
+                frozen=frozen,
+                reason=_text(payload.get("reason"), "reason", required=False),
+            )
+        if action == "bulk.exec":
+            nodes = _text_list(payload.get("nodes"))
+            labels = payload.get("labels") or None
+            if labels is not None and not isinstance(labels, dict):
+                raise ValueError("labels must be an object")
+            if not nodes and not labels:
+                raise ValueError("nodes or labels is required")
+            return self.app.control(
+                "bulk.exec",
+                actor="cli",
+                nodes=nodes,
+                labels={str(k): str(v) for k, v in labels.items()} if labels else None,
+                command=_text(payload.get("command"), "command", required=True),
+                timeout_seconds=_int(
+                    payload.get("timeout_seconds"),
+                    "timeout_seconds",
+                    default=30,
+                    low=1,
+                    high=300,
+                ),
+            )
+        if action == "file.get":
+            return self.app.control(
+                "file.get",
+                actor="cli",
+                node=_text(payload.get("node"), "node", required=True),
+                path=_text(payload.get("path"), "path", required=True),
+            )
+        if action == "file.put":
+            content = _text(
+                payload.get("content_base64"), "content_base64", required=True
+            )
+            checksum = _text(payload.get("sha256"), "sha256", required=True)
+            return self.app.control(
+                "file.put",
+                actor="cli",
+                node=_text(payload.get("node"), "node", required=True),
+                path=_text(payload.get("path"), "path", required=True),
+                content=content,
+                sha256=checksum,
+                mode=_int(payload.get("mode"), "mode", default=0o600, low=0o600, high=0o644),
+            )
+        if action == "audit.export":
+            fmt = _text(payload.get("format"), "format", required=False) or "json"
+            filters = {
+                key: payload[key]
+                for key in (
+                    "node",
+                    "session_id",
+                    "actor",
+                    "action",
+                    "outcome",
+                    "since",
+                    "until",
+                )
+                if payload.get(key) is not None
+            }
+            filters["limit"] = _int(
+                payload.get("limit"), "limit", default=1000, low=1, high=5000
+            )
+            return self.app.control("audit.export", format=fmt, **filters)
         if action == "audit.verify":
             return self.app.control("audit.verify")
         if action == "auto_update.pause":

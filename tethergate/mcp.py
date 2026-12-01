@@ -33,9 +33,32 @@ SUPPORTED_PROTOCOL_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18"}
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 _SHUTDOWN = False
 
+def _annotations(
+    title: str,
+    *,
+    read_only: bool,
+    destructive: bool,
+    idempotent: bool,
+    open_world: bool = False,
+) -> dict[str, Any]:
+    return {
+        "title": title,
+        "readOnlyHint": read_only,
+        "destructiveHint": destructive,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
+    }
+
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "remote_list_nodes",
+        "annotations": _annotations(
+            "List remote nodes",
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
         "description": (
             "List the remote nodes granted to this OpenCode session, including "
             "online state, hostname, agent version, and last-seen time. Returns "
@@ -49,6 +72,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "remote_node_exec",
+        "annotations": _annotations(
+            "Run a remote command",
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+            open_world=True,
+        ),
         "description": (
             "Run a command as root on one node granted to this OpenCode session. "
             "Commands are executed without a shell and are subject to an "
@@ -73,13 +103,119 @@ TOOLS: list[dict[str, Any]] = [
                     "maximum": 300,
                     "default": 30,
                 },
+                "idempotency_key": {
+                    "type": "string",
+                    "description": (
+                        "Optional caller-generated key. Repeating the same key "
+                        "returns the original result instead of running again."
+                    ),
+                },
             },
             "required": ["node", "command"],
             "additionalProperties": False,
         },
     },
     {
+        "name": "remote_bulk_exec",
+        "annotations": _annotations(
+            "Run a command on several nodes",
+            read_only=False,
+            destructive=True,
+            idempotent=False,
+            open_world=True,
+        ),
+        "description": (
+            "Run one command on up to 20 granted nodes, either by explicit node "
+            "names or by label selector. Each node is re-checked against the "
+            "session grant, freeze state, policy, and tripwire."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "nodes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 20,
+                },
+                "labels": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                },
+                "command": {"type": "string"},
+                "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 300,
+                    "default": 30,
+                },
+            },
+            "required": ["command"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_get_file",
+        "annotations": _annotations(
+            "Download a remote file",
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+        "description": (
+            "Read a file from an allowlisted path on a granted node. Returns "
+            "base64 content plus its SHA-256 checksum. Protected paths and files "
+            "over the transfer limit are refused."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {"type": "string"},
+                "path": {"type": "string"},
+            },
+            "required": ["node", "path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_put_file",
+        "annotations": _annotations(
+            "Upload a remote file",
+            read_only=False,
+            destructive=True,
+            idempotent=True,
+            open_world=True,
+        ),
+        "description": (
+            "Atomically write a base64 file to an allowlisted path on a granted "
+            "node. The server verifies SHA-256 before sending and the agent "
+            "verifies it again before replacing the destination."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {"type": "string"},
+                "path": {"type": "string"},
+                "content_base64": {"type": "string"},
+                "sha256": {"type": "string"},
+                "mode": {
+                    "type": "integer",
+                    "minimum": 384,
+                    "maximum": 420,
+                    "default": 384,
+                },
+            },
+            "required": ["node", "path", "content_base64", "sha256"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "remote_policy_check",
+        "annotations": _annotations(
+            "Check a command against policy",
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
         "description": (
             "Check a command against the server-side hard-floor policy without "
             "executing it. The node agent re-checks with symlink expansion and "
@@ -94,6 +230,12 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "remote_audit_tail",
+        "annotations": _annotations(
+            "Read recent audit entries",
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
         "description": (
             "Return recent decrypted audit entries for the nodes granted to this "
             "OpenCode session, plus the hash-chain status. Requires a session grant."
@@ -107,6 +249,38 @@ TOOLS: list[dict[str, Any]] = [
                     "maximum": 50,
                     "default": 10,
                 }
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "remote_audit_search",
+        "annotations": _annotations(
+            "Search audit entries",
+            read_only=True,
+            destructive=False,
+            idempotent=True,
+        ),
+        "description": (
+            "Search audit entries for granted nodes by node, action, outcome, "
+            "actor, session, or time range."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {"type": "string"},
+                "actor": {"type": "string"},
+                "action": {"type": "string"},
+                "outcome": {"type": "string"},
+                "since": {"type": "integer"},
+                "until": {"type": "integer"},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "default": 50,
+                },
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
             },
             "additionalProperties": False,
         },
@@ -167,6 +341,7 @@ def _call_tool(
                     "node": node,
                     "command": command,
                     "timeout_seconds": timeout,
+                    "request_id": str(arguments.get("idempotency_key", "")),
                 },
                 timeout=timeout + 20,
             )
@@ -182,6 +357,86 @@ def _call_tool(
             )
             failed = bool(data.get("timed_out")) or data.get("exit_code") != 0
             return _text(output, error=failed)
+        if name == "remote_bulk_exec":
+            command = arguments.get("command")
+            if not isinstance(command, str) or not command:
+                return _tool_error("command is required")
+            nodes = arguments.get("nodes") or []
+            labels = arguments.get("labels") or None
+            if not isinstance(nodes, list):
+                return _tool_error("nodes must be a list")
+            if labels is not None and not isinstance(labels, dict):
+                return _tool_error("labels must be an object")
+            if not nodes and not labels:
+                return _tool_error("nodes or labels are required")
+            raw_timeout = arguments.get("timeout_seconds", 30)
+            try:
+                timeout = int(raw_timeout)
+            except (TypeError, ValueError, OverflowError):
+                return _tool_error("timeout_seconds must be an integer")
+            if timeout < 1 or timeout > 300:
+                return _tool_error("timeout_seconds must be between 1 and 300")
+            data = _control(
+                {
+                    "cmd": "bulk.exec",
+                    "actor": "mcp",
+                    "session_id": session_id,
+                    "nodes": [str(node) for node in nodes],
+                    "labels": {str(k): str(v) for k, v in labels.items()}
+                    if labels
+                    else None,
+                    "command": command,
+                    "timeout_seconds": timeout,
+                },
+                timeout=620,
+            )
+            return _json_text(data)
+        if name in ("remote_get_file", "remote_put_file"):
+            node = arguments.get("node")
+            path = arguments.get("path")
+            if not isinstance(node, str) or not node:
+                return _tool_error("node is required")
+            if not isinstance(path, str) or not path:
+                return _tool_error("path is required")
+            if name == "remote_get_file":
+                data = _control(
+                    {
+                        "cmd": "file.get",
+                        "actor": "mcp",
+                        "session_id": session_id,
+                        "node": node,
+                        "path": path,
+                    },
+                    timeout=90,
+                )
+                return _json_text(data)
+            content = arguments.get("content_base64")
+            checksum = arguments.get("sha256")
+            if not isinstance(content, str) or not content:
+                return _tool_error("content_base64 is required")
+            if not isinstance(checksum, str) or len(checksum) != 64:
+                return _tool_error("sha256 must be a 64-character hex digest")
+            mode = arguments.get("mode", 0o600)
+            if isinstance(mode, bool):
+                return _tool_error("mode must be an integer")
+            try:
+                mode = int(mode)
+            except (TypeError, ValueError, OverflowError):
+                return _tool_error("mode must be an integer")
+            data = _control(
+                {
+                    "cmd": "file.put",
+                    "actor": "mcp",
+                    "session_id": session_id,
+                    "node": node,
+                    "path": path,
+                    "content": content,
+                    "sha256": checksum,
+                    "mode": mode,
+                },
+                timeout=120,
+            )
+            return _json_text(data)
         if name == "remote_policy_check":
             command = arguments.get("command")
             if not isinstance(command, str) or not command:
@@ -209,6 +464,30 @@ def _call_tool(
             )
             verify = _control({"cmd": "audit.verify"}, timeout=15)
             return _json_text({"entries": data, "chain": verify})
+        if name == "remote_audit_search":
+            raw_limit = arguments.get("limit", 50)
+            try:
+                limit = int(raw_limit)
+            except (TypeError, ValueError, OverflowError):
+                return _tool_error("limit must be an integer")
+            if limit < 1 or limit > 200:
+                return _tool_error("limit must be between 1 and 200")
+            data = _control(
+                {
+                    "cmd": "audit.search",
+                    "session_id": session_id,
+                    "node": arguments.get("node"),
+                    "actor": arguments.get("actor"),
+                    "action": arguments.get("action"),
+                    "outcome": arguments.get("outcome"),
+                    "since": arguments.get("since"),
+                    "until": arguments.get("until"),
+                    "limit": limit,
+                    "offset": int(arguments.get("offset", 0)),
+                },
+                timeout=20,
+            )
+            return _json_text(data)
         return _tool_error(f"unknown tool {name!r}")
     except ControlError as exc:
         return _tool_error(str(exc))

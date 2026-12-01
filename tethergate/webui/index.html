@@ -33,6 +33,16 @@
       <div class="box">
         <div class="section-head">
           <div>
+            <h2>Global freeze</h2>
+            <p class="muted">Stop every remote command, bulk job, and file transfer until explicitly reopened.</p>
+          </div>
+          <div class="row tight" id="freeze-actions"></div>
+        </div>
+        <div id="freeze-status"></div>
+      </div>
+      <div class="box">
+        <div class="section-head">
+          <div>
             <h2>Agent auto-update</h2>
             <p class="muted">Preflight, delay, then a canary node before the rest of the fleet.</p>
           </div>
@@ -71,6 +81,32 @@
         </form>
       </div>
       <div id="nodes-list" class="table-wrap"></div>
+      <div class="split">
+        <div class="box">
+          <h2>Bulk command</h2>
+          <p class="muted">Runs on every active node matching a label selector such as <code>role=web</code>.</p>
+          <form id="bulk-form" class="row wrap">
+            <input name="labels" placeholder="role=web,site=prod" autocomplete="off">
+            <input name="command" placeholder="uptime" autocomplete="off" required>
+            <button type="submit">Run</button>
+          </form>
+        </div>
+        <div class="box">
+          <h2>File transfer</h2>
+          <p class="muted">Allowlisted roots, 4 MiB limit, SHA-256 checked.</p>
+          <form id="file-form" class="row wrap">
+            <select name="mode" aria-label="File operation">
+              <option value="file.get">Download</option>
+              <option value="file.put">Upload</option>
+            </select>
+            <input name="node" placeholder="node" required>
+            <input name="path" placeholder="/var/log/syslog" required>
+            <input name="content" placeholder="base64 content (upload only)">
+            <button type="submit">Run</button>
+          </form>
+          <pre id="file-output" class="command" hidden></pre>
+        </div>
+      </div>
     </section>
 
     <section id="sessions" class="panel" hidden>
@@ -104,6 +140,9 @@
           <label class="field">Nodes
             <select name="nodes" id="node-select" multiple size="6" aria-label="Nodes"></select>
           </label>
+          <label class="field">Or label selector
+            <input name="labels" placeholder="role=web,site=prod" autocomplete="off">
+          </label>
           <div class="row wrap grant-options">
             <label class="check"><input name="all_nodes" type="checkbox"> All nodes</label>
             <input name="ttl_seconds" type="number" min="0" value="0" aria-label="TTL seconds">
@@ -124,6 +163,15 @@
         <button id="verify-chain">Verify chain</button>
       </div>
       <div id="chain" class="box"></div>
+      <form id="audit-form" class="row wrap">
+        <input name="node" placeholder="node">
+        <input name="action" placeholder="action">
+        <input name="outcome" placeholder="outcome">
+        <input name="actor" placeholder="actor">
+        <button type="submit">Search</button>
+        <button type="button" data-export="json">Export JSON</button>
+        <button type="button" data-export="csv">Export CSV</button>
+      </form>
       <div id="audit-list" class="table-wrap"></div>
     </section>
   </main>

@@ -236,6 +236,23 @@ Residual risks: `apt install` executes maintainer scripts as root; allowed servi
 be restarted; allowed read commands can exfiltrate data; a compromised node can ignore
 its agent; TOCTOU races are possible on an already-compromised node.
 
+## Bulk execution, file transfer, freeze, and idempotency
+
+- Bulk execution is capped at 20 nodes and re-runs the full grant, status, freeze,
+  tripwire, and policy checks independently for every node.
+- File transfer is limited to an allowlist of system roots, denies credential and
+  account stores, caps each file at 512 KiB, resolves symlinks before checking the
+  allowlist, verifies SHA-256 on both sides, and writes through a same-directory
+  temporary file followed by `os.replace`.
+- The global freeze is persisted in the encrypted state database and is checked
+  before exec, bulk exec, and either file operation. A freeze refusal is audited.
+- Idempotency keys are scoped to the session, node, and exact command. A completed
+  retry returns the original result; a conflicting reuse is refused; an in-flight
+  duplicate is refused rather than allowed to execute twice.
+- Audit records are written before the external sink is notified. The sink is
+  best-effort and asynchronous, so an unavailable collector never changes a command
+  result or blocks the local HMAC chain.
+
 ## Docker hardening
 
 The Compose service uses:

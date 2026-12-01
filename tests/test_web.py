@@ -71,6 +71,11 @@ def _fake_control(payload):
         "auto_update.pause": {"state": "paused", "paused": True},
         "auto_update.resume": {"state": "waiting", "paused": False},
         "auto_update.run": {"state": "waiting", "paused": False},
+        "freeze.get": {"frozen": False},
+        "freeze.set": {"frozen": bool(payload.get("frozen"))},
+        "nodes.labels": {"name": "node-a", "labels": payload.get("labels", {})},
+        "audit.search": {"entries": [], "count": 0, "offset": 0},
+        "metrics.get": "tethergate_exec_total{node=\"node-a\"} 1\n",
         "nodes.add": {"command": "curl https://example/install/token"},
         "nodes.revoke": {"node": "node-a"},
         "nodes.reactivate": {"node": "node-a"},
@@ -140,6 +145,7 @@ def test_overview_calls_the_expected_control_commands(tmp_path):
     assert result["audit"] == []
     assert result["chain"] == {"valid": True, "entries": 0}
     assert result["auto_update"]["state"] == "waiting"
+    assert result["freeze"] == {"frozen": False}
     assert [call["cmd"] for call in calls] == [
         "status",
         "nodes.list",
@@ -149,6 +155,7 @@ def test_overview_calls_the_expected_control_commands(tmp_path):
         "audit.tail",
         "audit.verify",
         "auto_update.status",
+        "freeze.get",
     ]
     assert calls[5]["limit"] == 25
 
@@ -460,5 +467,52 @@ def test_web_action_matrix_for_node_reset_retire_and_revoke(tmp_path):
             )
             assert status == 200
             assert calls[-1] == {"cmd": expected, "node": "node-a"}
+    finally:
+        server.stop()
+
+
+def test_web_freeze_labels_and_audit_search(tmp_path):
+    calls = []
+
+    def control(payload):
+        calls.append(payload)
+        return _fake_control(payload)
+
+    server = WebUiServer(
+        "127.0.0.1", 0, "secret", tmp_path / "control.sock", control=control
+    )
+    server.start()
+    try:
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={"action": "freeze.set", "frozen": True, "reason": "maintenance"},
+        )
+        assert status == 200
+        assert _body(body)["data"]["frozen"] is True
+        assert calls[-1] == {
+            "cmd": "freeze.set",
+            "frozen": True,
+            "reason": "maintenance",
+        }
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={"action": "node.labels", "node": "node-a", "labels": {"role": "web"}},
+        )
+        assert status == 200
+        assert _body(body)["data"]["labels"] == {"role": "web"}
+        status, _, body = _response(
+            server.port, "/api/audit/search?node=node-a&limit=5", token="secret"
+        )
+        assert status == 200
+        assert _body(body)["count"] == 0
+        assert calls[-1] == {"cmd": "audit.search", "node": "node-a", "limit": 5}
+        status, _, _ = _response(server.port, "/api/metrics", token="secret")
+        assert status == 200
     finally:
         server.stop()

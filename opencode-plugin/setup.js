@@ -98,6 +98,7 @@ export const COMMAND_HELP = `Tethergate commands:
   /tethergate default deny           New sessions get no node access
   /tethergate default all --yes      New sessions get every node
   /tethergate node list              List enrolled nodes
+  /tethergate node labels NAME K=V   Set node labels for groups
   /tethergate node add NAME          Create a one-command enrollment token
   /tethergate node revoke NAME       Revoke a node
   /tethergate node reset NAME        Clear quarantine and re-enable a node
@@ -110,6 +111,9 @@ export const COMMAND_HELP = `Tethergate commands:
   /tethergate auto pause [REASON]    Stop future automatic agent updates
   /tethergate auto resume            Resume automatic agent updates
   /tethergate auto run               Skip the delay and start the rollout now
+  /tethergate freeze on [REASON]     Stop all remote execution
+  /tethergate freeze off             Reopen remote execution
+  /tethergate freeze status          Show the freeze state
   /tethergate fleet add [LABEL]      Create a reusable fleet installer
   /tethergate fleet list             List fleet installers
   /tethergate fleet revoke ID        Revoke a fleet installer`
@@ -170,6 +174,16 @@ export async function runCommand(rpc, service, sessionID, text) {
     })
     return `default access for new sessions: ${result.default}`
   }
+  if (action === "freeze") {
+    const state = (parts[1] || "status").toLowerCase()
+    if (!["on", "off", "status"].includes(state)) return COMMAND_HELP
+    const data = await rpc.freeze({
+      sessionID,
+      state,
+      reason: parts.slice(2).join(" "),
+    })
+    return data.output || `freeze ${state}`
+  }
   if (action === "auto") {
     const sub = (parts[1] || "").toLowerCase()
     if (sub === "status") {
@@ -229,6 +243,18 @@ export async function runCommand(rpc, service, sessionID, text) {
     if (sub === "list") {
       const data = await rpc.nodeList({})
       return nodeSummary(data.nodes)
+    }
+    if (sub === "labels") {
+      const node = parts[2]
+      const labels = {}
+      for (const item of parts.slice(3)) {
+        const index = item.indexOf("=")
+        if (index < 1) return COMMAND_HELP
+        labels[item.slice(0, index)] = item.slice(index + 1)
+      }
+      if (!node || !Object.keys(labels).length) return COMMAND_HELP
+      const data = await rpc.nodeLabels({ node, labels, sessionID })
+      return data.output || `Labels updated for ${node}.`
     }
     if (sub === "add") {
       const name = parts[2]
@@ -353,6 +379,40 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
       return service.revoke(input.sessionID)
     },
     nodeList: async () => ({ nodes: await service.nodeList() }),
+    nodeLabels: async (input) => {
+      validSession(input.sessionID)
+      validNode(input.node)
+      await requireApproval(
+        ctx,
+        approvalFor(
+          input.sessionID,
+          "node",
+          [`node:${input.node}`, "action:labels"],
+          `Change labels on node ${input.node}?`,
+        ),
+      )
+      return service.nodeLabels(input.node, input.labels)
+    },
+    freeze: async (input) => {
+      validSession(input.sessionID)
+      if (!["on", "off", "status"].includes(input.state)) {
+        throw new Error("freeze state must be on, off, or status")
+      }
+      if (input.state !== "status") {
+        await requireApproval(
+          ctx,
+          approvalFor(
+            input.sessionID,
+            "node",
+            ["scope:all", `action:freeze-${input.state}`],
+            input.state === "on"
+              ? "Freeze all Tethergate remote execution?"
+              : "Reopen Tethergate remote execution?",
+          ),
+        )
+      }
+      return service.freeze(input.state, input.reason)
+    },
     nodeAdd: async (input) => {
       validSession(input.sessionID)
       validNode(input.name)

@@ -50,6 +50,12 @@ export class TethergateService {
       status: String(node.status),
       quarantine_reason: String(node.quarantine_reason || ""),
       connected_ip: String(node.connected_ip || ""),
+      labels:
+        node.labels && typeof node.labels === "object" && !Array.isArray(node.labels)
+          ? Object.fromEntries(
+              Object.entries(node.labels).map(([key, value]) => [String(key), String(value)]),
+            )
+          : {},
       cert_days_left:
         typeof node.cert_days_left === "number" ? node.cert_days_left : null,
     }))
@@ -76,6 +82,29 @@ export class TethergateService {
     name = TethergateService.validateNode(name)
     await this.run(["node", "reset", name])
     return { node: name }
+  }
+
+  async nodeLabels(name, labels) {
+    name = TethergateService.validateNode(name)
+    if (!labels || typeof labels !== "object" || Array.isArray(labels)) {
+      throw new Error("labels must be an object")
+    }
+    const args = ["node", "labels", name]
+    for (const [key, value] of Object.entries(labels)) {
+      if (!key || !String(key).trim() || String(value).includes("=")) {
+        throw new Error("label keys and values must be simple")
+      }
+      args.push(`${String(key).trim()}=${String(value).trim()}`)
+    }
+    const output = await this.run(args)
+    return { node: name, output: String(output || "").trim() }
+  }
+
+  async freeze(state, reason = "") {
+    const args = ["freeze", state]
+    if (reason) args.push("--reason", String(reason))
+    const output = await this.run(args)
+    return { state, output: String(output || "").trim() }
   }
 
   async nodeRename(name, newName) {

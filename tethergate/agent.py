@@ -10,10 +10,12 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import hmac
 import io
 import json
 import logging
 import os
+import platform
 import random
 import re
 import resource
@@ -54,6 +56,34 @@ MAX_UPDATE_BYTES = 1_500_000
 CERT_RENEWAL_SECONDS = 30 * 86400
 CERT_CHECK_INTERVAL = 6 * 3600
 CERT_RENEWAL_TIMEOUT = 30.0
+TRANSFER_MAX_BYTES = 512 * 1024
+FILE_ROOTS = (
+    "/tmp",
+    "/var/log",
+    "/home",
+    "/root",
+    "/srv",
+    "/opt",
+    "/etc",
+)
+FILE_DENY_PREFIXES = (
+    "/etc/tethergate-agent",
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/sudoers",
+    "/etc/sudoers.d",
+    "/etc/ssh",
+    "/etc/ssl/private",
+    "/etc/pki",
+    "/etc/letsencrypt",
+    "/etc/systemd",
+    "/etc/fstab",
+    "/etc/crypttab",
+    "/root/.ssh",
+    "/root/.gnupg",
+)
 UPDATE_MEMBERS = {
     "tethergate/__init__.py",
     "tethergate/agent.py",
@@ -63,6 +93,114 @@ UPDATE_MEMBERS = {
     "tethergate-agent.service",
 }
 BUNDLE_MARKER = ".tethergate-bundle"
+
+
+def _facts() -> dict[str, Any]:
+    facts: dict[str, Any] = {
+        "arch": platform.machine()[:120],
+    }
+    try:
+        release = platform.freedesktop_os_release()
+        facts["os"] = (
+            release.get("PRETTY_NAME") or release.get("NAME") or platform.system()
+        )[:120]
+    except (OSError, AttributeError):
+        facts["os"] = platform.system()[:120]
+    facts["kernel"] = platform.release()[:120]
+    try:
+        with open("/proc/uptime", encoding="ascii") as handle:
+            facts["uptime_seconds"] = int(float(handle.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        pass
+    facts["cpu_count"] = os.cpu_count() or 1
+    try:
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("MemTotal:"):
+                    facts["memory_total_bytes"] = int(line.split()[1]) * 1024
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        usage = shutil.disk_usage("/")
+        facts["disk_total_bytes"] = usage.total
+        facts["disk_free_bytes"] = usage.free
+    except OSError:
+        pass
+    return facts
+
+
+def _safe_transfer_path(raw: str) -> Path:
+    if not raw or "\x00" in raw:
+        raise ValueError("invalid path")
+    path = Path(raw)
+    if not path.is_absolute():
+        raise ValueError("path must be absolute")
+    resolved = path.resolve(strict=False)
+    text = str(resolved)
+    if not any(text == root or text.startswith(root + "/") for root in FILE_ROOTS):
+        raise ValueError("path is outside the file-transfer allowlist")
+    if any(text == prefix or text.startswith(prefix + "/") for prefix in FILE_DENY_PREFIXES):
+        raise ValueError("path is protected")
+    return resolved
+
+
+def _read_file(path_text: str) -> dict[str, Any]:
+    path = _safe_transfer_path(path_text)
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("path is not a regular file")
+    size = path.stat().st_size
+    if size > TRANSFER_MAX_BYTES:
+        raise ValueError("file is larger than the transfer limit")
+    data = path.read_bytes()
+    return {
+        "ok": True,
+        "path": str(path),
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "content": base64.b64encode(data).decode("ascii"),
+    }
+
+
+def _write_file(
+    path_text: str, content_b64: str, sha256: str, mode: int
+) -> dict[str, Any]:
+    path = _safe_transfer_path(path_text)
+    if path.is_symlink():
+        raise ValueError("refusing to write through a symlink")
+    try:
+        data = base64.b64decode(content_b64, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("invalid file content") from exc
+    if len(data) > TRANSFER_MAX_BYTES:
+        raise ValueError("file is larger than the transfer limit")
+    digest = hashlib.sha256(data).hexdigest()
+    if not sha256 or not hmac_compare(digest, sha256):
+        raise ValueError("content checksum does not match")
+    mode = int(mode)
+    if mode < 0o600 or mode > 0o644:
+        raise ValueError("mode must be between 0600 and 0644")
+    if not path.parent.is_dir():
+        raise ValueError("destination directory does not exist")
+    fd, temp = tempfile.mkstemp(prefix=".tethergate-", dir=str(path.parent))
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return {"ok": True, "path": str(path), "size": len(data), "sha256": digest}
+
+
+def hmac_compare(left: str, right: str) -> bool:
+    return hmac.compare_digest(left, right)
 
 
 def _apply_resource_limits() -> None:
@@ -472,6 +610,7 @@ class Agent:
                     "agent_version": __version__,
                     "agent_bundle": _current_bundle_sha(),
                     "csr_renewal": True,
+                    "facts": _facts(),
                 }
             )
             buffer = LineBuffer()
@@ -514,13 +653,21 @@ class Agent:
     def _loop(self, sock: ssl.SSLSocket, buffer: LineBuffer) -> None:
         heartbeat = float(self.config["heartbeat_seconds"])
         next_heartbeat = time.monotonic() + heartbeat
+        next_facts = time.monotonic()
         while not self.stop.is_set():
             self._renewal_tick()
             try:
                 chunk = sock.recv(65536)
             except socket.timeout:
                 if time.monotonic() >= next_heartbeat:
-                    self._send({"type": "heartbeat", "ts": int(time.time())})
+                    beat: dict[str, Any] = {
+                        "type": "heartbeat",
+                        "ts": int(time.time()),
+                    }
+                    if time.monotonic() >= next_facts:
+                        beat["facts"] = _facts()
+                        next_facts = time.monotonic() + 300
+                    self._send(beat)
                     next_heartbeat = time.monotonic() + heartbeat
                 continue
             if not chunk:
@@ -529,7 +676,11 @@ class Agent:
             for message in buffer.pop_all():
                 self._handle(message)
             if time.monotonic() >= next_heartbeat:
-                self._send({"type": "heartbeat", "ts": int(time.time())})
+                beat = {"type": "heartbeat", "ts": int(time.time())}
+                if time.monotonic() >= next_facts:
+                    beat["facts"] = _facts()
+                    next_facts = time.monotonic() + 300
+                self._send(beat)
                 next_heartbeat = time.monotonic() + heartbeat
 
     def _clear_renewal(self) -> None:
@@ -681,6 +832,9 @@ class Agent:
         if kind == "renew_cert_result":
             self._handle_renewal_result(message)
             return
+        if kind in ("file_get", "file_put"):
+            self._handle_file(message)
+            return
         if kind != "exec":
             LOG.debug("ignoring message type %s", kind)
             return
@@ -716,6 +870,28 @@ class Agent:
             daemon=True,
         )
         self.exec_thread.start()
+
+    def _handle_file(self, message: dict[str, Any]) -> None:
+        request_id = str(message.get("request_id", ""))
+        if not request_id:
+            return
+        try:
+            if message.get("type") == "file_get":
+                result = _read_file(str(message.get("path", "")))
+            else:
+                result = _write_file(
+                    str(message.get("path", "")),
+                    str(message.get("content", "")),
+                    str(message.get("sha256", "")),
+                    int(message.get("mode", 0o600)),
+                )
+        except (OSError, ValueError) as exc:
+            result = {"ok": False, "error": str(exc)}
+        result.update({"type": "result", "request_id": request_id})
+        try:
+            self._send_result(result)
+        except (OSError, ConnectionClosed, ProtocolError) as exc:
+            LOG.warning("could not send file result for %s: %s", request_id, exc)
 
     def _handle_update(self, message: dict[str, Any], rollback: bool) -> None:
         request_id = str(message.get("request_id", ""))

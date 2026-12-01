@@ -10,14 +10,21 @@ root commands on enrolled LAN or Tailscale machines over mutual TLS. Nodes conne
 outbound to the server, so there is no SSH daemon, inbound node port, or shared VPN
 credential to manage.
 
-The server exposes four MCP tools to OpenCode:
+The server exposes these MCP tools to OpenCode:
 
 | Tool | Purpose |
 | --- | --- |
-| `remote_list_nodes` | List enrolled nodes and online state |
+| `remote_list_nodes` | List granted nodes, labels, and inventory facts |
 | `remote_node_exec` | Run a command on a node as root |
+| `remote_bulk_exec` | Run one command on up to 20 nodes or a label group |
+| `remote_get_file` | Read an allowlisted file with a SHA-256 checksum |
+| `remote_put_file` | Atomically write an allowlisted file |
 | `remote_policy_check` | Check a command against the safety floor without running it |
-| `remote_audit_tail` | Read the encrypted audit log |
+| `remote_audit_tail` | Read recent encrypted audit entries |
+| `remote_audit_search` | Filter the audit log by node, action, outcome, or time |
+
+Every tool carries MCP annotations for read-only, destructive, idempotent, and
+open-world behavior so clients can choose the right approval UX.
 
 Commands run as root on the node. Tethergate is for machines you own and control,
 not for untrusted multi-tenant hosts.
@@ -151,7 +158,7 @@ Or add it manually to `opencode.json`:
 
 `@latest` follows new releases. A bare `opencode-tethergate` installs the
 current release once and does not auto-update. To pin the admin surface, use an
-exact version such as `opencode-tethergate@0.4.2` and update it deliberately
+exact version such as `opencode-tethergate@0.5.0` and update it deliberately
 after reviewing `CHANGELOG.md`.
 
 ### 3. Enroll a node
@@ -227,6 +234,7 @@ the Tethergate permission prompt.
 | `/tethergate default deny` | New sessions get no node access |
 | `/tethergate default all --yes` | New sessions get every node |
 | `/tethergate node list` | List enrolled nodes |
+| `/tethergate node labels NAME K=V` | Set node labels used by groups |
 | `/tethergate node add NAME` | Create a one-command enrollment token |
 | `/tethergate node revoke NAME` | Revoke a node |
 | `/tethergate node reset NAME` | Clear quarantine and re-enable a node |
@@ -239,6 +247,9 @@ the Tethergate permission prompt.
 | `/tethergate auto pause [REASON]` | Stop future automatic agent updates |
 | `/tethergate auto resume` | Resume automatic agent updates |
 | `/tethergate auto run` | Skip the delay and start the rollout now |
+| `/tethergate freeze on [REASON]` | Stop all remote execution |
+| `/tethergate freeze off` | Reopen remote execution |
+| `/tethergate freeze status` | Show the global freeze state |
 | `/tethergate fleet add [LABEL]` | Create a reusable fleet installer |
 | `/tethergate fleet list` | List fleet installers |
 | `/tethergate fleet revoke ID` | Revoke a fleet installer |
@@ -300,7 +311,18 @@ or:
 
 ```sh
 docker exec tethergate tethergate audit verify
+docker exec tethergate tethergate audit search --node NODE --outcome denied
+docker exec tethergate tethergate audit export --format csv > audit.csv
 ```
+
+Prometheus metrics are available at `https://<server>:8787/metrics`. Set
+`TETHER_AUDIT_SINK_URL` to an HTTPS collector to stream each new audit entry to an
+append-only external sink; delivery is asynchronous and never blocks execution.
+`TETHER_AUDIT_SINK_TOKEN` adds a bearer token to sink requests.
+
+Use `tethergate freeze on --reason "maintenance"` to stop every remote command,
+bulk job, and file transfer. The freeze survives restarts and is shown in
+`/healthz`, `status`, and the web UI.
 
 ## Common operations
 

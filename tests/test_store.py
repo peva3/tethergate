@@ -500,3 +500,90 @@ def test_rename_rejects_another_node_id(store):
     with pytest.raises(StoreError, match="already in use"):
         store.rename_node(first["id"], second["id"])
     assert store.get_node(first["id"])["name"] == "first-name"
+
+
+def test_node_labels_groups_and_facts(store):
+    first = _node(store, "label-one", "77777777-7777-4777-8777-777777777777")
+    second = _node(store, "label-two", "88888888-8888-4888-8888-888888888888")
+    store.set_node_labels(first["id"], {"Role": "web", "site": "lab"})
+    store.set_node_labels(second["id"], {"role": "db", "site": "lab"})
+    store.touch_node(
+        first["id"],
+        "host-one",
+        "0.5.0",
+        "",
+        facts={"os": "Ubuntu", "kernel": "6.1", "cpu_count": 8, "ignored": "x"},
+    )
+    loaded = store.get_node("label-one")
+    assert loaded["labels"] == {"role": "web", "site": "lab"}
+    assert loaded["facts"] == {"os": "Ubuntu", "kernel": "6.1", "cpu_count": 8}
+    assert [node["name"] for node in store.select_nodes({"role": "web"})] == [
+        "label-one"
+    ]
+    grant = store.grant_session("ses_label-grant", labels={"site": "lab"})
+    assert set(grant["node_ids"]) == {first["id"], second["id"]}
+
+
+def test_idempotency_replays_and_rejects_conflicting_use(store):
+    node = _node(store, "idem-node", "99999999-9999-4999-8999-999999999999")
+    reservation = store.begin_idempotent(
+        "req-1",
+        session_id="ses_idem",
+        node_id=node["id"],
+        command_hash="a" * 64,
+    )
+    assert reservation["state"] == "new"
+    with pytest.raises(StoreError, match="in progress"):
+        store.begin_idempotent(
+            "req-1",
+            session_id="ses_idem",
+            node_id=node["id"],
+            command_hash="a" * 64,
+        )
+    store.finish_idempotent("req-1", {"node": node["name"], "exit_code": 0})
+    replay = store.begin_idempotent(
+        "req-1",
+        session_id="ses_idem",
+        node_id=node["id"],
+        command_hash="a" * 64,
+    )
+    assert replay == {
+        "state": "replay",
+        "result": {"node": node["name"], "exit_code": 0},
+    }
+    with pytest.raises(StoreError, match="another request"):
+        store.begin_idempotent(
+            "req-1",
+            session_id="ses_idem",
+            node_id=node["id"],
+            command_hash="b" * 64,
+        )
+
+
+def test_global_freeze_and_audit_search_filters(store):
+    node = _node(store, "audit-node", "aaaaaaaa-1111-4aaa-8aaa-aaaaaaaaaaaa")
+    assert store.get_freeze()["frozen"] is False
+    state = store.set_freeze(True, "maintenance", actor="tester")
+    assert state["frozen"] is True
+    assert store.get_freeze()["reason"] == "maintenance"
+    store.append_audit(
+        actor="mcp",
+        node_id=node["id"],
+        action="exec",
+        outcome="ok",
+        payload={"session_id": "ses_audit", "command": "uptime"},
+    )
+    store.append_audit(
+        actor="mcp",
+        node_id=node["id"],
+        action="exec",
+        outcome="denied",
+        payload={"session_id": "ses_other", "command": "reboot"},
+    )
+    ok = store.search_audit(
+        node_id=node["id"], outcome="ok", session_id="ses_audit"
+    )
+    assert len(ok) == 1
+    assert ok[0]["session_id"] == "ses_audit"
+    assert ok[0]["payload"]["command"] == "uptime"
+    assert store.search_audit(node_ids=[], limit=10) == []

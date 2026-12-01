@@ -607,3 +607,59 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   `opencode-plugin/approval.js`.
 - Verified: **293 Python tests** pass, Node plugin **56/56** pass, ruff/compileall/
   shell/JS checks clean, and `npm pack --dry-run` includes 10 files at 0.4.2.
+
+## 0.5.0 Feature Release
+
+Goal: ship the eight selected gaps as one tested, documented, audited release.
+Every task must include tests, docs where behavior is user-visible, and a live
+verification step before the release is tagged.
+
+### Batch A — Observability, audit access, idempotency
+
+| ID | Status | Task |
+| --- | --- | --- |
+| A1 | ⬜ | Add `tethergate/metrics.py`: thread-safe counters/histograms for exec, bulk exec, file transfer, policy denials, tripwire hits, online/offline transitions, updates, cert expiry, and freeze state |
+| A2 | ⬜ | Expose metrics as Prometheus text on `/metrics` (HTTPS and web UI) and include a compact summary in `/healthz` and `status` |
+| A3 | ⬜ | Add per-request trace IDs to exec/bulk/file audit records and logs |
+| A4 | ⬜ | Add audit filters by node, session, actor, action, outcome, and time range to the store, control API, CLI, and web API |
+| A5 | ⬜ | Add audit export as JSON and CSV with the same filters, bounded row counts, and no decrypted payload leakage beyond the requested export |
+| A6 | ⬜ | Add an optional append-only audit sink (HTTP webhook and/or syslog) with timeout, retry/backoff, failure audit, and no blocking of command paths |
+| A7 | ⬜ | Add idempotency keys to `remote_node_exec`: persist request id, node, command hash, state, and result; return the stored result on duplicate requests; reject conflicting reuse |
+| A8 | ⬜ | Expose idempotency request IDs in MCP, CLI, web, and audit; add expiry/retention for idempotency records |
+| A9 | ⬜ | Add unit, integration, and concurrency tests for metrics, filters, exports, sink failures, and duplicate execution |
+
+### Batch B — Fleet operations and safety controls
+
+| ID | Status | Task |
+| --- | --- | --- |
+| B1 | ⬜ | Add node labels (validated key/value JSON) with store schema migration, list/filter support, rename/label controls, and audit entries |
+| B2 | ⬜ | Add group selection by label and `remote_bulk_exec` with per-node grant checks, concurrency cap, per-node timeout, and aggregated results |
+| B3 | ⬜ | Extend session grants to label/group selectors while preserving deny-by-default and explicit-node semantics |
+| B4 | ⬜ | Add audited file transfer: `remote_get_file` and `remote_put_file` with allowlisted roots, size caps, SHA-256 checks, atomic writes, and no shell |
+| B5 | ⬜ | Add agent `file_get`/`file_put` protocol handling, path containment checks, temp-file cleanup, and safe permissions |
+| B6 | ⬜ | Add a persisted global freeze with audited enable/disable, capability-gated control, CLI, `/tethergate`, web UI, and status/health display |
+| B7 | ⬜ | Enforce freeze before exec, bulk exec, and file transfer; return a clear refusal and audit the attempt |
+| B8 | ⬜ | Add tests for labels, groups, bulk grants, file path escapes, size limits, checksum mismatches, freeze enforcement, and audit coverage |
+
+### Batch C — MCP metadata, inventory, and surfaces
+
+| ID | Status | Task |
+| --- | --- | --- |
+| C1 | ⬜ | Add MCP tool annotations (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) to all existing and new tools |
+| C2 | ⬜ | Add node inventory facts: OS, kernel, architecture, uptime, CPU count, memory, disk, and capability flags collected at hello/heartbeat |
+| C3 | ⬜ | Persist facts in the store, expose them in `nodes.list`, CLI, status, and the web node table/detail view |
+| C4 | ⬜ | Update web UI for audit filters/export, labels/groups, bulk exec, file transfer, freeze, metrics summary, and facts |
+| C5 | ⬜ | Update `/tethergate` help, TUI menu, RPC/service, and CLI for every new command and refusal path |
+| C6 | ⬜ | Update README, STARTUP, SECURITY, ARCHITECTURE, COMMAND-POLICY, FLEET, OPENCODE, CHANGELOG, and TODO with the 0.5.0 behavior and limits |
+| C7 | ⬜ | Add static/JS/Node/Python tests covering tool annotations, facts rendering, help output, and new UI actions |
+
+### Validation and release
+
+| ID | Status | Task |
+| --- | --- | --- |
+| V1 | ⬜ | Run full Python core and integration suites, Node tests, ruff, compileall, shell syntax, JS syntax, and `git diff --check` |
+| V2 | ⬜ | Rebuild Docker as 0.5.0; verify schema migration, `/healthz`, `/metrics`, audit verification, freeze, and node reconnect |
+| V3 | ⬜ | Run three independent read-only sweeps (security, logic/concurrency, bugs/regressions); verify and fix every confirmed finding |
+| V4 | ⬜ | Repeat full tests and live verification after sweep fixes; record evidence in this file |
+| V5 | ⬜ | Bump server, Python package, plugin, Docker image references, and CHANGELOG to 0.5.0 |
+| V6 | ⬜ | Commit and push logical units; publish `opencode-tethergate@0.5.0` to npm; tag `v0.5.0` and create the GitHub release |
