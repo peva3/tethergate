@@ -9,6 +9,7 @@ is set, and a non-loopback bind requires an explicit bearer token.
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import json
 import logging
@@ -70,6 +71,7 @@ class WebUiServer:
             raise WebUiError("a web token is required when the web UI is enabled")
         self.socket_path = Path(socket_path)
         self.capability = capability or None
+        self._injected_control = control is not None
         self._control = control or self._control_socket
         self.opencode_username = opencode_username.strip()
         self.opencode_password = opencode_password or None
@@ -102,18 +104,22 @@ class WebUiServer:
         if thread is not None:
             thread.join(timeout=3)
 
-    def _control_socket(self, payload: dict[str, Any]) -> Any:
+    def _control_socket(
+        self, payload: dict[str, Any], timeout: float = 60.0
+    ) -> Any:
         return control_data(
             payload,
             socket_path=str(self.socket_path),
-            timeout=60.0,
+            timeout=timeout,
         )
 
-    def control(self, cmd: str, **fields: Any) -> Any:
+    def control(self, cmd: str, *, timeout: float = 60.0, **fields: Any) -> Any:
         payload: dict[str, Any] = {"cmd": cmd, **fields}
         if self.capability:
             payload["capability"] = self.capability
-        return self._control(payload)
+        if self._injected_control:
+            return self._control(payload)
+        return self._control(payload, timeout=timeout)
 
     def overview(self) -> dict[str, Any]:
         return {
@@ -282,7 +288,7 @@ class _WebHandler(BaseHTTPRequestHandler):
                 return
             query = parse_qs(urlsplit(self.path).query)
             fields: dict[str, Any] = {}
-            for key in ("node", "actor", "action", "outcome"):
+            for key in ("node", "session_id", "actor", "action", "outcome"):
                 if query.get(key):
                     fields[key] = query[key][0]
             for key in ("since", "until", "limit", "offset"):
@@ -293,7 +299,10 @@ class _WebHandler(BaseHTTPRequestHandler):
                         self._json(HTTPStatus.BAD_REQUEST, {"error": f"{key} must be an integer"})
                         return
             try:
-                self._json(HTTPStatus.OK, self.app.control("audit.search", **fields))
+                self._json(
+                    HTTPStatus.OK,
+                    self.app.control("audit.search", timeout=90, **fields),
+                )
             except ControlError as exc:
                 self._json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
             return
@@ -385,7 +394,16 @@ class _WebHandler(BaseHTTPRequestHandler):
             if action in DESTRUCTIVE and payload.get("confirm") is not True:
                 raise ValueError(f"{action} requires confirm: true")
             cmd = "nodes.reactivate" if action == "node.reset" else f"nodes.{action.split('.', 1)[1]}"
-            return self.app.control(cmd, node=_text(payload.get("node"), "node", required=True))
+            timeout = 130 if action in {
+                "node.update",
+                "node.rollback",
+                "node.uninstall",
+            } else 60
+            return self.app.control(
+                cmd,
+                node=_text(payload.get("node"), "node", required=True),
+                timeout=timeout,
+            )
         if action == "fleet.add":
             fields: dict[str, Any] = {
                 "label": _text(payload.get("label"), "label", required=False),
@@ -417,10 +435,13 @@ class _WebHandler(BaseHTTPRequestHandler):
                 label=_text(payload.get("label"), "label", required=False),
             )
         if action == "session.revoke":
-            return self.app.control(
+            revoked = self.app.control(
                 "sessions.revoke",
                 session_id=_text(payload.get("session_id"), "session_id", required=True),
             )
+            if not revoked:
+                raise ValueError("no grant exists for that session")
+            return revoked
         if action == "default.set":
             mode = _text(payload.get("mode"), "mode", required=True)
             if mode not in ("deny", "all"):
@@ -466,6 +487,7 @@ class _WebHandler(BaseHTTPRequestHandler):
                     low=1,
                     high=300,
                 ),
+                timeout=360,
             )
         if action == "file.get":
             return self.app.control(
@@ -473,12 +495,18 @@ class _WebHandler(BaseHTTPRequestHandler):
                 actor="cli",
                 node=_text(payload.get("node"), "node", required=True),
                 path=_text(payload.get("path"), "path", required=True),
+                timeout=90,
             )
         if action == "file.put":
             content = _text(
                 payload.get("content_base64"), "content_base64", required=True
             )
-            checksum = _text(payload.get("sha256"), "sha256", required=True)
+            checksum = _text(payload.get("sha256"), "sha256", required=False)
+            if not checksum:
+                try:
+                    checksum = hashlib.sha256(base64.b64decode(content)).hexdigest()
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("content_base64 is invalid") from exc
             return self.app.control(
                 "file.put",
                 actor="cli",
@@ -487,6 +515,7 @@ class _WebHandler(BaseHTTPRequestHandler):
                 content=content,
                 sha256=checksum,
                 mode=_int(payload.get("mode"), "mode", default=0o600, low=0o600, high=0o644),
+                timeout=90,
             )
         if action == "audit.verify":
             return self.app.control("audit.verify")

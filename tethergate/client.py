@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_SOCKET = "/run/tethergate/control.sock"
-MAX_RESPONSE = 4 * 1024 * 1024
+MAX_RESPONSE = 16 * 1024 * 1024
 
 
 class ControlError(RuntimeError):

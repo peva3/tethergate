@@ -355,7 +355,7 @@ function commandFixture() {
     grantNodes: [],
     expiresAt: null,
     nodes: [
-      { id: "n1", name: "node-a", online: true, status: "active" },
+      { id: "n1", name: "node-a", online: true, status: "active", labels: { role: "web" } },
       { id: "n2", name: "node-e", online: false, status: "quarantined" },
     ],
   }
@@ -383,6 +383,14 @@ function commandFixture() {
     async nodeList() {
       calls.push(["nodeList"])
       return { nodes: snapshot.nodes }
+    },
+    async nodeLabels(input) {
+      calls.push(["nodeLabels", input])
+      return { node: input.node, output: "labels updated" }
+    },
+    async freeze(input) {
+      calls.push(["freeze", input])
+      return { state: input.state, output: `freeze ${input.state}` }
     },
     async nodeAdd(input) {
       calls.push(["nodeAdd", input])
@@ -481,11 +489,15 @@ test("every slash command returns actionable output", async (t) => {
       "this session has no nodes\n\nnode-a: online (active)\nnode-e: offline (quarantined)",
     "grant all": "this session has all nodes",
     "grant node-a, node-e": "this session has node-a, node-e",
+    "grant role=web": "this session has node-a",
     revoke: "this session has no nodes",
     "default deny": "default access for new sessions: deny",
     "default all --yes": "default access for new sessions: all",
     "node list":
       "node-a: online (active)\nnode-e: offline (quarantined)",
+    "node labels node-a role=web": "labels updated",
+    "freeze on maintenance": "freeze on",
+    "freeze status": "freeze status",
     "node add node-a": "curl node",
     "node revoke node-a": "Revoked node node-a.",
     "node reset node-a": "Re-enabled node node-a.",

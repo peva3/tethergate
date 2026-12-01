@@ -240,10 +240,11 @@ its agent; TOCTOU races are possible on an already-compromised node.
 
 - Bulk execution is capped at 20 nodes and re-runs the full grant, status, freeze,
   tripwire, and policy checks independently for every node.
-- File transfer is limited to an allowlist of system roots, denies credential and
-  account stores, caps each file at 512 KiB, resolves symlinks before checking the
-  allowlist, verifies SHA-256 on both sides, and writes through a same-directory
-  temporary file followed by `os.replace`.
+- File transfer is limited to an allowlist of system roots. It denies account
+  stores, SSH/GPG/cloud credential directories, private-key file names, caps each
+  file at 512 KiB, resolves symlinks before checking the allowlist, verifies SHA-256
+  on both sides, and writes through a same-directory temporary file followed by
+  `os.replace`.
 - The global freeze is persisted in the encrypted state database and is checked
   before exec, bulk exec, and either file operation. A freeze refusal is audited.
 - Idempotency keys are scoped to the session, node, and exact command. A completed

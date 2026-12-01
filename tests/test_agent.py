@@ -205,6 +205,10 @@ def test_file_transfer_round_trip_and_denials(tmp_path):
         _safe_transfer_path("relative/path")
     with pytest.raises(ValueError, match="allowlist"):
         _safe_transfer_path("/dev/sda")
+    with pytest.raises(ValueError, match="credential"):
+        _safe_transfer_path("/home/user/.ssh/config")
+    with pytest.raises(ValueError, match="credential"):
+        _safe_transfer_path("/home/user/server.key")
 
 
 def test_facts_are_bounded_and_useful():

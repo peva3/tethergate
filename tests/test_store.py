@@ -587,3 +587,40 @@ def test_global_freeze_and_audit_search_filters(store):
     assert ok[0]["session_id"] == "ses_audit"
     assert ok[0]["payload"]["command"] == "uptime"
     assert store.search_audit(node_ids=[], limit=10) == []
+
+
+def test_audit_session_id_is_authenticated(store):
+    store.append_audit(
+        actor="mcp",
+        node_id=None,
+        action="exec",
+        outcome="ok",
+        payload={"session_id": "ses_original", "command": "id"},
+    )
+    assert store.verify_audit_chain()["valid"] is True
+    with store._lock:
+        store._db.execute(
+            "UPDATE audit SET session_id='ses_tampered' ORDER BY id LIMIT 1"
+        )
+    assert store.verify_audit_chain()["valid"] is False
+
+
+def test_expired_idempotency_key_re_executes(store):
+    node = _node(store, "idem-expire", "88888888-8888-4888-8888-888888888888")
+    store.begin_idempotent(
+        "req-expire",
+        session_id="ses_idem",
+        node_id=node["id"],
+        command_hash="a" * 64,
+    )
+    with store._lock:
+        store._db.execute(
+            "UPDATE idempotency SET expires_at=0 WHERE request_id='req-expire'"
+        )
+    reservation = store.begin_idempotent(
+        "req-expire",
+        session_id="ses_idem",
+        node_id=node["id"],
+        command_hash="a" * 64,
+    )
+    assert reservation["state"] == "new"

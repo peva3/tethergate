@@ -13,6 +13,7 @@ Three listeners, all bound to one explicitly configured private address:
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import hashlib
 import hmac
 import http.server
@@ -112,6 +113,7 @@ class ServerConfig:
     opencode_password: str | None = None
     audit_sink_url: str | None = None
     audit_sink_token: str | None = None
+    metrics_token: str | None = None
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -174,8 +176,22 @@ class ServerConfig:
                 "TETHER_WEB_TOKEN is required when the web UI is enabled"
             )
         audit_sink_url = os.environ.get("TETHER_AUDIT_SINK_URL", "").strip() or None
-        if audit_sink_url and not audit_sink_url.startswith(("http://", "https://")):
-            raise ServerError("TETHER_AUDIT_SINK_URL must be an http(s) URL")
+        if audit_sink_url:
+            sink_parts = urlsplit(audit_sink_url)
+            if sink_parts.scheme not in ("http", "https") or not sink_parts.hostname:
+                raise ServerError("TETHER_AUDIT_SINK_URL must be an http(s) URL")
+            if sink_parts.username or sink_parts.password:
+                raise ServerError(
+                    "TETHER_AUDIT_SINK_URL must not contain credentials; use TETHER_AUDIT_SINK_TOKEN"
+                )
+            if sink_parts.scheme != "https" and sink_parts.hostname not in (
+                "127.0.0.1",
+                "::1",
+                "localhost",
+            ):
+                raise ServerError(
+                    "TETHER_AUDIT_SINK_URL must use https unless it is loopback"
+                )
         auto_raw = os.environ.get("TETHER_AUTO_UPDATE", "on").strip().lower()
         if auto_raw in ("1", "true", "yes", "on"):
             auto_update = True
@@ -230,6 +246,9 @@ class ServerConfig:
             ),
             audit_sink_token=(
                 os.environ.get("TETHER_AUDIT_SINK_TOKEN", "").strip() or None
+            ),
+            metrics_token=(
+                os.environ.get("TETHER_METRICS_TOKEN", "").strip() or None
             ),
         )
 
@@ -502,6 +521,16 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
             self._json(200, self.app.health())
             return
         if path == "/metrics":
+            expected = self.app.config.metrics_token
+            if expected is None:
+                self._send(404, b"not found\n")
+                return
+            header = self.headers.get("Authorization", "")
+            supplied = header[7:].strip() if header.startswith("Bearer ") else ""
+            if not hmac.compare_digest(supplied, expected):
+                self._send(401, b"unauthorized\n")
+                return
+            self.app.health()
             self._send(
                 200,
                 self.app.metrics.render().encode("utf-8"),
@@ -1851,13 +1880,6 @@ class TethergateServer:
     def set_node_labels(
         self, identifier: str, labels: dict[str, str]
     ) -> dict[str, Any]:
-        self.audit(
-            actor="operator:local",
-            node_id=None,
-            action="node_labels",
-            outcome="requested",
-            payload={"node": identifier, "labels": labels},
-        )
         node = self.store.set_node_labels(identifier, labels)
         if node is None:
             raise StoreError(f"node {identifier!r} not found")
@@ -1871,11 +1893,19 @@ class TethergateServer:
         return node
 
     def set_freeze_control(self, frozen: bool, reason: str = "") -> dict[str, Any]:
+        action = "freeze" if frozen else "unfreeze"
+        self.audit(
+            actor="operator:local",
+            node_id=None,
+            action=action,
+            outcome="requested",
+            payload={"reason": reason},
+        )
         state = self.store.set_freeze(frozen, reason, actor="operator:local")
         self.audit(
             actor="operator:local",
             node_id=None,
-            action="freeze" if frozen else "unfreeze",
+            action=action,
             outcome="ok",
             payload={"reason": state.get("reason", "")},
         )
@@ -1888,6 +1918,8 @@ class TethergateServer:
     def _action_node(
         self, identifier: str, actor: str, session_id: str | None
     ) -> dict[str, Any]:
+        if actor not in ("mcp", "cli", "operator:local"):
+            raise StoreError("unknown control actor")
         grant = None
         if actor == "mcp":
             grant = self._require_session_grant(session_id, "remote access")
@@ -1924,19 +1956,34 @@ class TethergateServer:
         actor: str = "mcp",
         session_id: str | None = None,
     ) -> dict[str, Any]:
+        if labels and nodes:
+            raise StoreError("choose explicit nodes or labels, not both")
         if labels:
             selected = self.store.select_nodes(labels)
             identifiers = [node["name"] for node in selected]
         else:
-            identifiers = list(nodes or [])
+            identifiers = list(dict.fromkeys(nodes or []))
         if not identifiers:
             raise StoreError("bulk exec requires at least one node or a label selector")
+        if actor == "mcp":
+            grant = self._require_session_grant(session_id, "bulk exec")
+            if not grant["all_nodes"]:
+                allowed = set(grant["node_ids"])
+                identifiers = [
+                    name
+                    for name in identifiers
+                    if (node := self.store.get_node(name)) is not None
+                    and node["id"] in allowed
+                ]
+            if not identifiers:
+                raise StoreError("no selected nodes are granted to this session")
         if len(identifiers) > 20:
             raise StoreError("bulk exec is limited to 20 nodes")
-        results: list[dict[str, Any]] = []
-        for identifier in identifiers:
+        by_node: dict[str, dict[str, Any]] = {}
+
+        def _run(identifier: str) -> dict[str, Any]:
             try:
-                result = self.execute_node(
+                return self.execute_node(
                     identifier,
                     command,
                     timeout_seconds,
@@ -1944,8 +1991,37 @@ class TethergateServer:
                     session_id=session_id,
                 )
             except StoreError as exc:
-                result = {"allowed": False, "node": identifier, "error": str(exc)}
-            results.append(result)
+                return {"allowed": False, "node": identifier, "error": str(exc)}
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(20, len(identifiers))
+        ) as pool:
+            futures = {
+                pool.submit(_run, identifier): identifier for identifier in identifiers
+            }
+            for future in concurrent.futures.as_completed(
+                futures, timeout=max(30, min(timeout_seconds, 300) + 30)
+            ):
+                name = futures[future]
+                try:
+                    by_node[name] = future.result()
+                except Exception as exc:  # noqa: BLE001 - report per-node failure
+                    by_node[name] = {
+                        "allowed": False,
+                        "node": name,
+                        "error": str(exc),
+                    }
+        results = [
+            by_node.get(
+                identifier,
+                {
+                    "allowed": False,
+                    "node": identifier,
+                    "error": "bulk result was not available",
+                },
+            )
+            for identifier in identifiers
+        ]
         self.metrics.inc(
             "tethergate_bulk_total", labels={"nodes": str(len(identifiers))}
         )
@@ -1980,14 +2056,32 @@ class TethergateServer:
                 node_id=node["id"],
                 action=action,
                 outcome="started",
-                payload={"session_id": session_id, "path": message.get("path")},
+                payload={
+                    "session_id": session_id,
+                    "request_id": request_id,
+                    "path": message.get("path"),
+                },
             )
             connection.send({**message, "request_id": request_id})
             try:
                 result = result_queue.get(timeout=timeout_seconds)
             except queue.Empty:
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action=action,
+                    outcome="error",
+                    payload={
+                        "session_id": session_id,
+                        "request_id": request_id,
+                        "path": message.get("path"),
+                        "error": "timeout",
+                    },
+                )
                 raise StoreError("timed out waiting for the node file result")
-            outcome = "ok" if result.get("ok") else "denied"
+            if "__error" in result:
+                result = {"ok": False, "error": str(result["__error"])}
+            outcome = "ok" if result.get("ok") else "error"
             self.audit(
                 actor=actor,
                 node_id=node["id"],
@@ -1995,6 +2089,7 @@ class TethergateServer:
                 outcome=outcome,
                 payload={
                     "session_id": session_id,
+                    "request_id": request_id,
                     "path": message.get("path"),
                     "mode": message.get("mode"),
                     "sha256": result.get("sha256"),
@@ -2011,6 +2106,32 @@ class TethergateServer:
                 self._pending.pop(request_id, None)
             connection.exec_lock.release()
 
+    def _transfer_node(
+        self,
+        identifier: str,
+        actor: str,
+        session_id: str | None,
+        action: str,
+    ) -> dict[str, Any]:
+        try:
+            return self._action_node(identifier, actor, session_id)
+        except StoreError as exc:
+            if "frozen" not in str(exc).lower():
+                raise
+            node = self.store.get_node(identifier)
+            self.audit(
+                actor=actor,
+                node_id=node["id"] if node else None,
+                action=action,
+                outcome="denied",
+                payload={
+                    "session_id": session_id,
+                    "reason": str(exc),
+                    "rule": "global-freeze",
+                },
+            )
+            raise
+
     def get_file(
         self,
         identifier: str,
@@ -2019,7 +2140,7 @@ class TethergateServer:
         actor: str = "mcp",
         session_id: str | None = None,
     ) -> dict[str, Any]:
-        node = self._action_node(identifier, actor, session_id)
+        node = self._transfer_node(identifier, actor, session_id, "file_get")
         return self._file_request(
             node,
             {"type": "file_get", "path": path},
@@ -2039,7 +2160,7 @@ class TethergateServer:
         actor: str = "mcp",
         session_id: str | None = None,
     ) -> dict[str, Any]:
-        node = self._action_node(identifier, actor, session_id)
+        node = self._transfer_node(identifier, actor, session_id, "file_put")
         return self._file_request(
             node,
             {
@@ -2245,6 +2366,7 @@ class TethergateServer:
             }
         if not connection.exec_lock.acquire(blocking=False):
             raise StoreError(f"node {node['name']} is busy with another command")
+        request_id = str(uuid.uuid4())
         try:
             self.audit(
                 actor=actor,
@@ -2254,13 +2376,13 @@ class TethergateServer:
                 payload={
                     "command": command,
                     "session_id": session_id,
+                    "request_id": request_id,
                     "timeout": timeout_seconds,
                 },
             )
         except BaseException:
             connection.exec_lock.release()
             raise
-        request_id = str(uuid.uuid4())
         result_queue: queue.Queue = queue.Queue(maxsize=1)
         with self._pending_lock:
             self._pending[request_id] = {
@@ -2342,6 +2464,7 @@ class TethergateServer:
                 payload={
                     "command": command,
                     "session_id": session_id,
+                    "request_id": request_id,
                     "allowed": result.get("allowed"),
                     "exit_code": result.get("exit_code"),
                     "timed_out": result.get("timed_out", False),
@@ -2722,7 +2845,6 @@ class TethergateServer:
         if role == "mcp":
             allowed = {
                 "ping",
-                "status",
                 "nodes.list",
                 "policy.check",
                 "exec",
@@ -2737,7 +2859,9 @@ class TethergateServer:
                 raise StoreError(
                     "this command is only available on the local admin socket"
                 )
-            if command == "exec" and str(message.get("actor", "mcp")) != "mcp":
+            if command in {"exec", "bulk.exec", "file.get", "file.put"} and str(
+                message.get("actor", "mcp")
+            ) != "mcp":
                 raise StoreError("the MCP socket cannot run CLI-origin commands")
         else:
             self._require_control_capability(message)
@@ -2769,7 +2893,11 @@ class TethergateServer:
                 "ok": True,
                 "data": self.list_nodes(
                     message.get("session_id"),
-                    gated=_as_bool(message.get("gated", False), "gated"),
+                    gated=(
+                        True
+                        if role == "mcp"
+                        else _as_bool(message.get("gated", False), "gated")
+                    ),
                 ),
             }
         if command == "nodes.add":
@@ -2795,6 +2923,8 @@ class TethergateServer:
             }
         if command == "nodes.labels":
             self._require_control_capability(message)
+            if "labels" not in message:
+                raise ValueError("labels is required")
             labels = message.get("labels") or {}
             if not isinstance(labels, dict):
                 raise ValueError("labels must be an object")
@@ -2809,10 +2939,12 @@ class TethergateServer:
             return {"ok": True, "data": self.store.get_freeze()}
         if command == "freeze.set":
             self._require_control_capability(message)
+            if "frozen" not in message:
+                raise ValueError("frozen is required")
             return {
                 "ok": True,
                 "data": self.set_freeze_control(
-                    _as_bool(message.get("frozen", False), "frozen"),
+                    _as_bool(message["frozen"], "frozen"),
                     str(message.get("reason", "")),
                 ),
             }
@@ -2905,7 +3037,35 @@ class TethergateServer:
                     command_hash=command_hash,
                 )
                 if reservation["state"] == "replay":
+                    if actor == "mcp":
+                        grant = self._require_session_grant(session_id, "exec")
+                        if node_obj is None or (
+                            not grant["all_nodes"]
+                            and node_obj["id"] not in grant["node_ids"]
+                        ):
+                            raise StoreError(
+                                "this OpenCode session is not granted access to that node"
+                            )
+                    if node_obj is None or node_obj.get("status") != "active":
+                        raise StoreError("node is no longer active")
+                    freeze = self.store.get_freeze()
+                    if freeze.get("frozen"):
+                        raise StoreError(
+                            freeze.get("reason")
+                            or "remote execution is frozen by the operator"
+                        )
                     self.metrics.inc("tethergate_idempotent_replays_total")
+                    self.audit(
+                        actor=actor,
+                        node_id=node_id,
+                        action="exec",
+                        outcome="replayed",
+                        payload={
+                            "session_id": session_id,
+                            "request_id": idem_key,
+                            "command": command,
+                        },
+                    )
                     return {
                         "ok": True,
                         "data": {**reservation["result"], "replayed": True},
@@ -2924,7 +3084,10 @@ class TethergateServer:
                     self.store.abandon_idempotent(idem_key)
                 raise
             if idem_key:
-                self.store.finish_idempotent(idem_key, result)
+                if "exit_code" in result and result.get("allowed") is not False:
+                    self.store.finish_idempotent(idem_key, result)
+                else:
+                    self.store.abandon_idempotent(idem_key)
             return {"ok": True, "data": result, "actor": actor}
         if command == "bulk.exec":
             actor = str(message.get("actor", "mcp"))
@@ -3000,7 +3163,11 @@ class TethergateServer:
                     offset=int(message.get("offset", 0)),
                     node=message.get("node"),
                     node_ids=allowed_node_ids,
-                    session_id=str(session_id) if session_id else None,
+                    session_id=(
+                        str(session_id)
+                        if session_id and role != "mcp"
+                        else None
+                    ),
                     actor=message.get("actor"),
                     action=message.get("action"),
                     outcome=message.get("outcome"),
@@ -3015,7 +3182,11 @@ class TethergateServer:
                 "data": self.audit_tail_control(
                     int(message.get("limit", 20)),
                     session_id=str(session_id) if session_id is not None else None,
-                    gated=_as_bool(message.get("gated", False), "gated"),
+                    gated=(
+                        True
+                        if role == "mcp"
+                        else _as_bool(message.get("gated", False), "gated")
+                    ),
                 ),
             }
         if command == "audit.verify":

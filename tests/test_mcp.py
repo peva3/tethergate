@@ -120,3 +120,31 @@ def test_infinite_timeout_is_rejected(value):
         }
     )
     assert response["result"]["isError"] is True
+
+
+def test_bulk_exec_reports_error_when_every_node_is_denied(monkeypatch):
+    monkeypatch.setattr(
+        mcp,
+        "_control",
+        lambda payload, timeout: {
+            "command": "id",
+            "count": 1,
+            "results": [{"node": "node-a", "allowed": False, "reason": "denied"}],
+        },
+    )
+    result = mcp._call_tool(
+        "remote_bulk_exec", {"nodes": ["node-a"], "command": "id"}, "ses_test"
+    )
+    assert result["isError"] is True
+
+
+def test_file_get_failure_is_a_tool_error(monkeypatch):
+    monkeypatch.setattr(
+        mcp,
+        "_control",
+        lambda payload, timeout: {"ok": False, "error": "protected path"},
+    )
+    result = mcp._call_tool(
+        "remote_get_file", {"node": "node-a", "path": "/etc/shadow"}, "ses_test"
+    )
+    assert result["isError"] is True

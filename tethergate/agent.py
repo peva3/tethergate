@@ -81,6 +81,28 @@ FILE_DENY_PREFIXES = (
     "/etc/systemd",
     "/etc/fstab",
     "/etc/crypttab",
+    "/etc/ld.so.preload",
+    "/etc/cron.d",
+    "/etc/cron.daily",
+    "/etc/cron.hourly",
+    "/etc/cron.weekly",
+    "/etc/cron.monthly",
+    "/etc/crontab",
+    "/etc/profile",
+    "/etc/profile.d",
+    "/etc/bash.bashrc",
+    "/etc/environment",
+    "/etc/rc.local",
+    "/etc/init.d",
+    "/etc/update-motd.d",
+    "/etc/rc0.d",
+    "/etc/rc1.d",
+    "/etc/rc2.d",
+    "/etc/rc3.d",
+    "/etc/rc4.d",
+    "/etc/rc5.d",
+    "/etc/rc6.d",
+    "/etc/rcS.d",
     "/root/.ssh",
     "/root/.gnupg",
 )
@@ -142,6 +164,29 @@ def _safe_transfer_path(raw: str) -> Path:
         raise ValueError("path is outside the file-transfer allowlist")
     if any(text == prefix or text.startswith(prefix + "/") for prefix in FILE_DENY_PREFIXES):
         raise ValueError("path is protected")
+    secret_dirs = {
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        ".docker",
+        ".password-store",
+        ".netrc",
+        ".pgpass",
+        ".git-credentials",
+        ".npmrc",
+        ".pypirc",
+    }
+    if any(part in secret_dirs for part in resolved.parts):
+        raise ValueError("path contains credential material")
+    if "/.config/gcloud" in text:
+        raise ValueError("path contains credential material")
+    if resolved.name in ("authorized_keys", "known_hosts") or resolved.name.startswith(
+        "id_"
+    ):
+        raise ValueError("path contains credential material")
+    if resolved.suffix.lower() in (".key", ".p12", ".pfx"):
+        raise ValueError("path contains credential material")
     return resolved
 
 
@@ -152,7 +197,11 @@ def _read_file(path_text: str) -> dict[str, Any]:
     size = path.stat().st_size
     if size > TRANSFER_MAX_BYTES:
         raise ValueError("file is larger than the transfer limit")
-    data = path.read_bytes()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read(TRANSFER_MAX_BYTES + 1)
+    if len(data) > TRANSFER_MAX_BYTES:
+        raise ValueError("file is larger than the transfer limit")
     return {
         "ok": True,
         "path": str(path),

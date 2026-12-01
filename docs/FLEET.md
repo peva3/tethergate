@@ -271,7 +271,8 @@ and exits. The server record remains; revoke/retire it afterwards.
 
 ## 11. Monitoring and incident response
 
-- Poll `/healthz` and `/metrics` from the private network.
+- Poll `/healthz` from the private network. `/metrics` is disabled until
+  `TETHER_METRICS_TOKEN` is set; scrape it with that value as a bearer token.
 - Alert on `nodes_online` dropping, `tethergate_certs_expiring_30d > 0`, frozen
   state, failed `tethergate_agent_updates_total`, or repeated audit `connect`
   failures.

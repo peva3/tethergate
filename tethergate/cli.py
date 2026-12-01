@@ -286,20 +286,31 @@ def _cmd_audit_search(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit_export(args: argparse.Namespace) -> int:
-    payload: dict[str, Any] = {
-        "cmd": "audit.search",
-        "limit": args.limit,
-    }
+    base: dict[str, Any] = {"cmd": "audit.search"}
     for key in ("node", "session_id", "actor", "action", "outcome"):
         value = getattr(args, key, None)
         if value:
-            payload[key] = value
+            base[key] = value
     for key in ("since", "until"):
         value = getattr(args, key, None)
         if value is not None:
-            payload[key] = value
-    data = control_data(payload, socket_path=args.socket, timeout=60)
-    entries = data.get("entries", []) if isinstance(data, dict) else []
+            base[key] = value
+    entries: list[dict[str, Any]] = []
+    offset = int(getattr(args, "offset", 0) or 0)
+    remaining = int(args.limit)
+    while remaining > 0:
+        batch = min(200, remaining)
+        data = control_data(
+            {**base, "limit": batch, "offset": offset},
+            socket_path=args.socket,
+            timeout=60,
+        )
+        page = data.get("entries", []) if isinstance(data, dict) else []
+        entries.extend(page)
+        offset += len(page)
+        remaining -= len(page)
+        if len(page) < batch:
+            break
     if args.format == "json":
         sys.stdout.write(json.dumps(entries, indent=2, sort_keys=True, default=str))
         sys.stdout.write("\n")
@@ -347,11 +358,21 @@ def _cmd_session_list(args: argparse.Namespace) -> int:
 
 
 def _cmd_session_grant(args: argparse.Namespace) -> int:
-    if args.all_nodes and args.node:
-        print("error: choose --all or --node, not both", file=sys.stderr)
+    selectors: dict[str, str] = {}
+    for item in getattr(args, "label_selector", None) or []:
+        if "=" not in item:
+            print("error: --label-selector must be key=value", file=sys.stderr)
+            return 2
+        key, value = item.split("=", 1)
+        selectors[key] = value
+    if args.all_nodes and (args.node or selectors):
+        print("error: choose --all or node/label selectors, not both", file=sys.stderr)
         return 2
-    if not args.all_nodes and not args.node:
-        print("error: pass --all or at least one --node", file=sys.stderr)
+    if not args.all_nodes and not args.node and not selectors:
+        print(
+            "error: pass --all, --node, or --label-selector",
+            file=sys.stderr,
+        )
         return 2
     data = control_data(
         {
@@ -359,6 +380,7 @@ def _cmd_session_grant(args: argparse.Namespace) -> int:
             "session_id": args.session,
             "all_nodes": args.all_nodes,
             "nodes": args.node or [],
+            "labels": selectors or None,
             "ttl_seconds": args.ttl,
             "label": args.label,
         },
@@ -675,6 +697,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--node", action="append", help="node name or id (repeatable)"
     )
     session_grant.add_argument(
+        "--label-selector",
+        action="append",
+        metavar="KEY=VALUE",
+        help="grant every active node with this label (repeatable)",
+    )
+    session_grant.add_argument(
         "--ttl", type=int, default=0, help="expiry in seconds (default: no expiry)"
     )
     session_grant.add_argument("--label", help="operator note")
@@ -735,8 +763,8 @@ def build_parser() -> argparse.ArgumentParser:
         audit_parser.add_argument("--since", type=int)
         audit_parser.add_argument("--until", type=int)
         audit_parser.add_argument("--limit", type=int, default=100)
+        audit_parser.add_argument("--offset", type=int, default=0)
         if name == "search":
-            audit_parser.add_argument("--offset", type=int, default=0)
             audit_parser.add_argument("--json", action="store_true")
         else:
             audit_parser.add_argument("--format", choices=("json", "csv"), default="json")

@@ -666,4 +666,66 @@ def test_mcp_socket_role_cannot_mutate_access(running_server):
             {"cmd": "exec", "actor": "cli", "node": "x", "command": "id"},
             role="mcp",
         )
+    with pytest.raises(StoreError, match="CLI-origin"):
+        server.handle_control(
+            {"cmd": "bulk.exec", "actor": "cli", "nodes": ["x"], "command": "id"},
+            role="mcp",
+        )
+    with pytest.raises(StoreError, match="CLI-origin"):
+        server.handle_control(
+            {"cmd": "file.get", "actor": "cli", "node": "x", "path": "/tmp/x"},
+            role="mcp",
+        )
+    with pytest.raises(StoreError, match="session"):
+        server.handle_control({"cmd": "nodes.list"}, role="mcp")
+    with pytest.raises(StoreError, match="session"):
+        server.handle_control({"cmd": "audit.tail", "limit": 5}, role="mcp")
+    with pytest.raises(StoreError, match="session"):
+        server.handle_control(
+            {"cmd": "file.get", "actor": "mcp", "node": "x", "path": "/tmp/x"},
+            role="mcp",
+        )
     assert server.store.get_node("blocked") is None
+
+
+def test_metrics_endpoint_is_disabled_without_a_token(running_server):
+    server = running_server
+    context = ssl.create_default_context(cafile=str(server.ca_path))
+    url = f"https://127.0.0.1:{server.http_port}/metrics"
+    with pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.urlopen(url, context=context, timeout=5)
+    assert error.value.code == 404
+
+
+def test_freeze_set_requires_explicit_state(running_server):
+    from tethergate.client import control_data
+
+    with pytest.raises(ControlError, match="frozen is required"):
+        control_data(
+            {"cmd": "freeze.set", "reason": "missing state"},
+            socket_path=running_server.config.socket_path,
+        )
+    assert running_server.store.get_freeze()["frozen"] is False
+
+
+def test_node_labels_require_a_label_map(running_server):
+    from tethergate.client import control_data
+
+    node = running_server.add_node("labels-node", 900)
+    assert node["command"].startswith("curl ")
+    with pytest.raises(ControlError, match="labels is required"):
+        control_data(
+            {"cmd": "nodes.labels", "node": "labels-node"},
+            socket_path=running_server.config.socket_path,
+        )
+
+
+def test_audit_sink_url_rejects_embedded_credentials(tmp_path, monkeypatch):
+    from tethergate.server import ServerError
+
+    monkeypatch.setenv("TETHER_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("TETHER_BIND", "127.0.0.1")
+    monkeypatch.setenv("TETHER_PUBLIC_HOST", "127.0.0.1")
+    monkeypatch.setenv("TETHER_AUDIT_SINK_URL", "https://user:pass@sink.example/audit")
+    with pytest.raises(ServerError, match="must not contain credentials"):
+        ServerConfig.from_env()

@@ -27,7 +27,7 @@ from .crypto import (
     validate_node_name,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 GENESIS_HASH = "GENESIS"
 DEFAULT_ACCESS_KEY = "session_default_access"
 # Kept for reading audit entries written before the Tethergate rename.
@@ -295,13 +295,16 @@ class Store:
                 )
             if "session_id" not in audit_columns:
                 self._db.execute("ALTER TABLE audit ADD COLUMN session_id TEXT")
-                self._db.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_audit_session ON audit(session_id)"
-                )
+            self._db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_session ON audit(session_id)"
+            )
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
-            if audit_added and (row is None or int(row["value"]) < SCHEMA_VERSION):
+            previous_version = int(row["value"]) if row is not None else None
+            if audit_added or (
+                previous_version is not None and previous_version < 7
+            ):
                 self._backfill_audit_hmac()
             if row is None:
                 self._db.execute(
@@ -1174,12 +1177,19 @@ class Store:
         command_hash: str,
         ttl_seconds: int = 3600,
     ) -> dict[str, Any]:
+        if not request_id or len(request_id) > 128:
+            raise StoreError("idempotency key must be 1-128 characters")
         now = int(time.time())
         expires_at = now + max(60, min(int(ttl_seconds), 7 * 86400))
         with self._lock:
             row = self._db.execute(
                 "SELECT * FROM idempotency WHERE request_id=?", (request_id,)
             ).fetchone()
+            if row is not None and int(row["expires_at"]) <= now:
+                self._db.execute(
+                    "DELETE FROM idempotency WHERE request_id=?", (request_id,)
+                )
+                row = None
             if row is not None:
                 if (
                     row["session_id"] != session_id
@@ -1203,10 +1213,12 @@ class Store:
 
     def finish_idempotent(self, request_id: str, result: dict[str, Any]) -> None:
         encoded = encrypt_text(self._fernet, json.dumps(result, sort_keys=True))
+        expires_at = int(time.time()) + 3600
         with self._lock:
             self._db.execute(
-                "UPDATE idempotency SET state='done', result=? WHERE request_id=?",
-                (encoded, request_id),
+                "UPDATE idempotency SET state='done', result=?, expires_at=? "
+                "WHERE request_id=?",
+                (encoded, expires_at, request_id),
             )
 
     def abandon_idempotent(self, request_id: str) -> None:
@@ -1259,7 +1271,7 @@ class Store:
                         encrypted,
                         prev,
                         entry_hash,
-                        self._audit_entry_hmac(entry_hash),
+                        self._audit_entry_hmac(entry_hash, session_id or ""),
                     ),
                 )
                 count = self._db.execute(
@@ -1298,8 +1310,8 @@ class Store:
         )
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def _audit_entry_hmac(self, entry_hash: str) -> str:
-        body = f"tethergate/audit-entry/v1|{entry_hash}"
+    def _audit_entry_hmac(self, entry_hash: str, session_id: str = "") -> str:
+        body = f"tethergate/audit-entry/v1|{entry_hash}|{session_id}"
         return hmac.new(
             self._anchor_key, body.encode("utf-8"), hashlib.sha256
         ).hexdigest()
@@ -1346,15 +1358,21 @@ class Store:
 
     def _backfill_audit_hmac(self) -> None:
         meta = self._audit_meta()
-        if meta.get("audit_state_hmac"):
-            return
         rows = self._db.execute(
-            "SELECT id,entry_hash FROM audit WHERE entry_hmac=''"
+            "SELECT id,entry_hash,session_id FROM audit ORDER BY id"
         ).fetchall()
         if rows:
             self._db.executemany(
                 "UPDATE audit SET entry_hmac=? WHERE id=?",
-                [(self._audit_entry_hmac(row["entry_hash"]), row["id"]) for row in rows],
+                [
+                    (
+                        self._audit_entry_hmac(
+                            row["entry_hash"], row["session_id"] or ""
+                        ),
+                        row["id"],
+                    )
+                    for row in rows
+                ],
             )
         if meta.get("audit_head"):
             self._db.execute(
@@ -1495,7 +1513,9 @@ class Store:
         else:
             prev = GENESIS_HASH
         for row in rows:
-            if row["entry_hmac"] != self._audit_entry_hmac(row["entry_hash"]):
+            if row["entry_hmac"] != self._audit_entry_hmac(
+                row["entry_hash"], row["session_id"] or ""
+            ):
                 return {"valid": False, "entries": len(rows), "bad_id": row["id"]}
             expected = self._hash_entry(
                 prev,

@@ -659,9 +659,9 @@ verification step before the release is tagged.
 | --- | --- | --- |
 | V1 | ✅ | Run full Python core and integration suites, Node tests, ruff, compileall, shell syntax, JS syntax, and `git diff --check` |
 | V2 | ✅ | Rebuild Docker as 0.5.0; verify schema migration, `/healthz`, `/metrics`, audit verification, freeze, and node reconnect |
-| V3 | ⬜ | Run three independent read-only sweeps (security, logic/concurrency, bugs/regressions); verify and fix every confirmed finding |
-| V4 | ⬜ | Repeat full tests and live verification after sweep fixes; record evidence in this file |
-| V5 | ⬜ | Bump server, Python package, plugin, Docker image references, and CHANGELOG to 0.5.0 |
+| V3 | ✅ | Run three independent read-only sweeps (security, logic/concurrency, bugs/regressions); verify and fix every confirmed finding |
+| V4 | ✅ | Repeat full tests and live verification after sweep fixes; record evidence in this file |
+| V5 | ✅ | Bump server, Python package, plugin, Docker image references, and CHANGELOG to 0.5.0 |
 | V6 | ⬜ | Commit and push logical units; publish `opencode-tethergate@0.5.0` to npm; tag `v0.5.0` and create the GitHub release |
 
 
@@ -684,5 +684,20 @@ verification step before the release is tagged.
 - Verified live on `aptai2` running agent 0.5.0: inventory facts, label-selected
   bulk exec, 25-byte file put/get with matching SHA-256, freeze refusal, and freeze
   release all succeeded. The binary was removed after the check.
-- Verification at this point: **300 Python tests**, **56 Node tests**, ruff,
+- Verification at this point: **300 Python tests**, **59 Node tests**, ruff,
   compileall, JS syntax, and `git diff --check` clean.
+
+### Post-sweep hardening — 2026-12-01
+
+- Security, logic/concurrency, and bug/regression sweeps were run independently.
+  Confirmed findings were fixed: MCP role/actor and grant scoping, replay rechecks,
+  credential-path and `O_NOFOLLOW` file protections, audit-sink HTTPS/redirect and
+  credential checks, bounded metrics, token-gated `/metrics`, schema v7 audit
+  `session_id` authentication, idempotency expiry and denial abandonment, MCP
+  audit-search scoping, larger control responses, web control timeouts, bulk
+  results rendering, plain-HTTP file uploads, sink drain, file error auditing,
+  fail-closed freeze/labels, paginated audit export, MCP error flags, and web
+  session-revoke errors.
+- Final verification after fixes: **312 Python tests** (core + integration),
+  **60 Node tests**, `ruff`, `compileall`, shell/JS syntax, and
+  `git diff --check` clean.

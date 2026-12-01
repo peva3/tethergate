@@ -8,14 +8,16 @@ All notable changes to Tethergate are documented here. The format follows
 
 ### Added
 
-- Prometheus metrics at `/metrics` and a metrics summary in `status`.
+- Prometheus metrics at `/metrics` (enabled by `TETHER_METRICS_TOKEN`) and a
+  metrics summary in `status`; exec and file-transfer audit entries carry a
+  per-request trace ID.
 - Audit search by node, session, actor, action, outcome, and time range, plus
   JSON/CSV export and an optional asynchronous HTTP audit sink.
 - Idempotency keys for `remote_node_exec`; a repeated key returns the original
   result instead of executing again.
 - Node labels, label-selected session grants, and `remote_bulk_exec` for up to
   20 nodes.
-- Audited `remote_get_file` and `remote_put_file` with allowlisted roots, a 4 MiB
+- Audited `remote_get_file` and `remote_put_file` with allowlisted roots, a 512 KiB
   cap, SHA-256 verification, and atomic writes.
 - A persisted global freeze that blocks exec, bulk exec, and file transfer.
 - MCP tool annotations and node inventory facts (OS, kernel, architecture, CPU,

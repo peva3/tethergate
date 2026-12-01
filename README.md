@@ -16,9 +16,9 @@ The server exposes these MCP tools to OpenCode:
 | --- | --- |
 | `remote_list_nodes` | List granted nodes, labels, and inventory facts |
 | `remote_node_exec` | Run a command on a node as root |
-| `remote_bulk_exec` | Run one command on up to 20 nodes or a label group |
-| `remote_get_file` | Read an allowlisted file with a SHA-256 checksum |
-| `remote_put_file` | Atomically write an allowlisted file |
+| `remote_bulk_exec` | Run one command on up to 20 nodes or a label group (grants resolve labels when created) |
+| `remote_get_file` | Read an allowlisted file with a SHA-256 checksum (agent 0.5.0+) |
+| `remote_put_file` | Atomically write an allowlisted file (agent 0.5.0+) |
 | `remote_policy_check` | Check a command against the safety floor without running it |
 | `remote_audit_tail` | Read recent encrypted audit entries |
 | `remote_audit_search` | Filter the audit log by node, action, outcome, or time |
@@ -230,6 +230,7 @@ the Tethergate permission prompt.
 | `/tethergate status` | Show this session's access and nodes |
 | `/tethergate grant all` | Grant this session every enrolled node |
 | `/tethergate grant NODE[,NODE]` | Grant this session specific nodes |
+| `/tethergate grant KEY=VALUE` | Grant active nodes matching a label |
 | `/tethergate revoke` | Revoke this session's node access |
 | `/tethergate default deny` | New sessions get no node access |
 | `/tethergate default all --yes` | New sessions get every node |
@@ -315,10 +316,12 @@ docker exec tethergate tethergate audit search --node NODE --outcome denied
 docker exec tethergate tethergate audit export --format csv > audit.csv
 ```
 
-Prometheus metrics are available at `https://<server>:8787/metrics`. Set
+Prometheus metrics are available at `https://<server>:8787/metrics` when
+`TETHER_METRICS_TOKEN` is set; send it as `Authorization: Bearer <token>`. Set
 `TETHER_AUDIT_SINK_URL` to an HTTPS collector to stream each new audit entry to an
 append-only external sink; delivery is asynchronous and never blocks execution.
-`TETHER_AUDIT_SINK_TOKEN` adds a bearer token to sink requests.
+`TETHER_AUDIT_SINK_TOKEN` adds a bearer token to sink requests. Audit payloads
+include command output, so protect the collector like the local audit database.
 
 Use `tethergate freeze on --reason "maintenance"` to stop every remote command,
 bulk job, and file transfer. The freeze survives restarts and is shown in

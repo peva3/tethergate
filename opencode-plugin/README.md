@@ -104,6 +104,7 @@ the model, so it works wherever server commands are exposed:
 /tethergate status
 /tethergate grant all
 /tethergate grant node-a,node-b
+/tethergate grant role=web
 /tethergate revoke
 /tethergate default deny
 /tethergate default all --yes

@@ -39,8 +39,16 @@ class Metrics:
         self, name: str, value: float, labels: dict[str, str] | None = None
     ) -> None:
         key = (name, tuple(sorted((labels or {}).items())))
+        value = float(value)
         with self._lock:
-            self._hist.setdefault(key, []).append(float(value))
+            current = self._hist.get(key)
+            if current is None:
+                self._hist[key] = [1.0, value, value, value]
+            else:
+                current[0] += 1
+                current[1] += value
+                current[2] = min(current[2], value)
+                current[3] = max(current[3], value)
 
     def gauge(
         self, name: str, value: float, labels: dict[str, str] | None = None
@@ -49,27 +57,36 @@ class Metrics:
         with self._lock:
             self._gauges[key] = float(value)
 
+    @staticmethod
+    def _entry(entries: dict[str, object], name: str, labels: dict[str, str]) -> str:
+        if name not in entries:
+            return name
+        suffix = "|".join(f"{key}={labels[key]}" for key in sorted(labels))
+        return f"{name}{{{suffix}}}" if suffix else name
+
     def snapshot(self) -> dict[str, object]:
         with self._lock:
-            counters = {
-                name: {
+            counters: dict[str, object] = {}
+            for (name, labels), value in self._counters.items():
+                counters[self._entry(counters, name, dict(labels))] = {
                     "labels": dict(labels),
                     "value": value,
                 }
-                for (name, labels), value in self._counters.items()
-            }
-            histograms = {
-                name: {
+            histograms: dict[str, object] = {}
+            for (name, labels), values in self._hist.items():
+                histograms[self._entry(histograms, name, dict(labels))] = {
                     "labels": dict(labels),
-                    "count": len(values),
-                    "sum": sum(values),
+                    "count": int(values[0]),
+                    "sum": values[1],
+                    "min": values[2],
+                    "max": values[3],
                 }
-                for (name, labels), values in self._hist.items()
-            }
-            gauges = {
-                name: {"labels": dict(labels), "value": value}
-                for (name, labels), value in self._gauges.items()
-            }
+            gauges: dict[str, object] = {}
+            for (name, labels), value in self._gauges.items():
+                gauges[self._entry(gauges, name, dict(labels))] = {
+                    "labels": dict(labels),
+                    "value": value,
+                }
         return {"counters": counters, "histograms": histograms, "gauges": gauges}
 
     def render(self) -> str:
@@ -84,6 +101,6 @@ class Metrics:
             lines.append(f"{name}{_labels(dict(labels))} {value:g}")
         for (name, labels), values in sorted(histograms):
             label_text = _labels(dict(labels))
-            lines.append(f"{name}_count{label_text} {len(values)}")
-            lines.append(f"{name}_sum{label_text} {sum(values):g}")
+            lines.append(f"{name}_count{label_text} {int(values[0])}")
+            lines.append(f"{name}_sum{label_text} {values[1]:g}")
         return "\n".join(lines) + ("\n" if lines else "")

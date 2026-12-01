@@ -410,21 +410,21 @@ function render() {
   if (state.tab === "audit") renderAudit();
 }
 
-function showCommand(command) {
-  const box = $("#command-output");
+function showCommand(command, target = "command-output") {
+  const box = $(`#${target}`);
   box.textContent = command;
   box.hidden = false;
   box.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
-async function run(action, payload, confirmation) {
+async function run(action, payload, confirmation, target = "command-output") {
   if (confirmation && !window.confirm(confirmation)) return;
   try {
     const result = await api("/api/action", {
       method: "POST",
       body: JSON.stringify({ action, ...payload }),
     });
-    if (result.data && result.data.command) showCommand(result.data.command);
+    if (result.data && result.data.command) showCommand(result.data.command, target);
     if (result.data && result.data.ok === false) {
       throw new Error(result.data.error || "operation failed");
     }
@@ -459,7 +459,7 @@ function wire() {
   $("#node-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    run("node.add", { name: form.name.value.trim() });
+    run("node.add", { name: form.name.value.trim() }, null, "node-output");
     form.reset();
   });
 
@@ -479,7 +479,24 @@ function wire() {
       message("Enter at least one label selector.", true);
       return;
     }
-    run("bulk.exec", { labels, command: form.command.value.trim(), timeout_seconds: 30 });
+    const output = $("#bulk-output");
+    const command = form.command.value.trim();
+    api("/api/action", {
+      method: "POST",
+      body: JSON.stringify({ action: "bulk.exec", labels, command, timeout_seconds: 30 }),
+    }).then((result) => {
+      const rows = result.data?.results || [];
+      output.hidden = false;
+      output.textContent = rows.map((row) =>
+        `${row.node}: ${row.allowed === false ? `denied: ${row.reason || row.error || "refused"}` : `exit=${row.exit_code}${row.stderr ? ` stderr=${row.stderr.trim()}` : ""}\n${row.stdout || ""}`}`,
+      ).join("\n");
+      if (rows.some((row) => row.allowed === false || row.exit_code !== 0)) {
+        message("Bulk command completed with failures.", true);
+      } else {
+        message("Done");
+      }
+      refresh();
+    }).catch((error) => message(error.message, true));
   });
 
   $("#file-form").addEventListener("submit", async (event) => {
@@ -497,10 +514,6 @@ function wire() {
         output.textContent = JSON.stringify(result.data, null, 2);
         return;
       }
-      const raw = atob(form.content.value.trim());
-      const bytes = Uint8Array.from(raw, (char) => char.charCodeAt(0));
-      const digest = await crypto.subtle.digest("SHA-256", bytes);
-      const sha256 = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
       const result = await api("/api/action", {
         method: "POST",
         body: JSON.stringify({
@@ -508,7 +521,6 @@ function wire() {
           node: form.node.value.trim(),
           path: form.path.value.trim(),
           content_base64: form.content.value.trim(),
-          sha256,
         }),
       });
       output.textContent = JSON.stringify(result.data, null, 2);
@@ -530,13 +542,15 @@ function wire() {
       ? []
       : [...form.nodes.selectedOptions].map((option) => option.value);
     const labels = {};
-    for (const item of form.labels.value.split(",").map((value) => value.trim()).filter(Boolean)) {
-      const index = item.indexOf("=");
-      if (index < 1) {
-        message("Labels must use key=value pairs.", true);
-        return;
+    if (!form.all_nodes.checked) {
+      for (const item of form.labels.value.split(",").map((value) => value.trim()).filter(Boolean)) {
+        const index = item.indexOf("=");
+        if (index < 1) {
+          message("Labels must use key=value pairs.", true);
+          return;
+        }
+        labels[item.slice(0, index).trim()] = item.slice(index + 1).trim();
       }
-      labels[item.slice(0, index).trim()] = item.slice(index + 1).trim();
     }
     if (!form.all_nodes.checked && !nodes.length && !Object.keys(labels).length) {
       message("Select at least one node, enter a label selector, or choose All nodes.", true);
@@ -576,7 +590,7 @@ function wire() {
     event.preventDefault();
     const form = event.currentTarget;
     const query = new URLSearchParams();
-    for (const key of ["node", "action", "outcome", "actor"]) {
+    for (const key of ["node", "session_id", "action", "outcome", "actor"]) {
       if (form[key].value.trim()) query.set(key, form[key].value.trim());
     }
     try {
@@ -592,7 +606,12 @@ function wire() {
     button.addEventListener("click", async () => {
       const format = button.dataset.export;
       try {
-        const result = await api("/api/audit/search?limit=1000");
+        const form = $("#audit-form");
+        const query = new URLSearchParams({ limit: "1000" });
+        for (const key of ["node", "session_id", "action", "outcome", "actor"]) {
+          if (form[key].value.trim()) query.set(key, form[key].value.trim());
+        }
+        const result = await api(`/api/audit/search?${query}`);
         const entries = result.entries || [];
         let body;
         if (format === "json") {

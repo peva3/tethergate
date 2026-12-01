@@ -14,3 +14,12 @@ def test_metrics_render_counters_histograms_and_gauges():
     assert 'tethergate_exec_total{node="node-a",outcome="ok"} 1' in text
     assert "tethergate_exec_duration_seconds_count" in text
     assert "tethergate_nodes_online 2" in text
+
+
+def test_metrics_snapshot_keeps_every_label_set():
+    metrics = Metrics()
+    metrics.inc("tethergate_denials_total", labels={"reason": "freeze"})
+    metrics.inc("tethergate_denials_total", labels={"reason": "tripwire"})
+    counters = metrics.snapshot()["counters"]
+    values = {entry["labels"]["reason"] for entry in counters.values()}
+    assert values == {"freeze", "tripwire"}

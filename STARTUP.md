@@ -68,7 +68,7 @@ curl -k "https://<TETHER_PUBLIC_HOST>:8787/healthz"
 ```
 
 The response must contain `"ok": true` and `"frozen": false`. Prometheus metrics
-are at `/metrics`. If the server is not healthy, inspect
+are at `/metrics` when `TETHER_METRICS_TOKEN` is set. If the server is not healthy, inspect
 `docker compose logs tethergate` and fix the configuration before continuing.
 
 For incidents, `tethergate freeze on --reason "..."` blocks all remote execution;

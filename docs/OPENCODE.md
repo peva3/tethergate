@@ -63,6 +63,7 @@ Use the OpenCode UI:
 /tethergate status                 show this session's access and nodes
 /tethergate grant all              grant this session every enrolled node
 /tethergate grant NODE[,NODE]      grant this session specific nodes
+/tethergate grant KEY=VALUE        grant active nodes matching a label
 /tethergate revoke                 revoke this session's node access
 /tethergate default deny           new sessions get no node access
 /tethergate default all --yes      new sessions get every node
@@ -88,7 +89,8 @@ Use the OpenCode UI:
 /tethergate fleet revoke ID        revoke a fleet installer
 ```
 
-In the TUI, `/tethergate` opens a menu with the same actions. Every grant, node
+In the TUI, `/tethergate` opens a menu for grants and node lifecycle; newer controls
+such as freeze, labels, and audit search use `/tethergate` arguments. Every grant, node
 enrollment, node revoke, quarantine reset, and default change forces a native OpenCode
 permission prompt. The plugin sets the permission effect to **ask** for `tethergate.*` actions even
 if the agent's normal rules would auto-allow them; the model cannot answer the prompt.
@@ -112,8 +114,21 @@ OpenCode may namespace tool names with the server name (for example
 ### `remote_list_nodes`
 
 Returns the nodes granted to the calling session with `online`, `status`, `hostname`,
-`agent_version`, and `last_seen`. A subset grant filters the list; no grant returns a
-tool error. Call this first.
+`agent_version`, `connected_ip`, labels, inventory facts, and `last_seen`. A subset
+grant filters the list; no grant returns a tool error. Call this first.
+
+### `remote_bulk_exec`
+
+Runs one command on up to 20 granted nodes selected by explicit `nodes` or a `labels`
+selector such as `{"role":"web"}`. Each result is independently checked against the
+session grant, node status, global freeze, command policy, and tripwire.
+
+### `remote_get_file` / `remote_put_file`
+
+Read or atomically write a file under the agent's allowlisted roots. Transfers are
+capped at 512 KiB, checked with SHA-256 on both sides, and refuse credential stores,
+SSH material, account databases, and persistence paths. `remote_put_file` takes
+`content_base64` and `sha256`.
 
 ### `remote_node_exec`
 
@@ -123,9 +138,13 @@ Arguments:
 {
   "node": "workstation",
   "command": "uname -a",
-  "timeout_seconds": 30
+  "timeout_seconds": 30,
+  "idempotency_key": "deploy-check-2026-12-01"
 }
 ```
+
+`idempotency_key` is optional. Repeating a key returns the stored result instead of
+running the command again, after rechecking the grant, node status, and freeze.
 
 The node must be in the calling session's grant. Runs as root. It is not a shell:
 `|`, `>`, `&&`, and `$()` are literal arguments.
@@ -150,6 +169,14 @@ the final word.
 Returns recent decrypted audit entries for the granted nodes and the hash-chain
 verification result. A subset grant filters entries to those node ids; output is capped
 at 50 entries.
+
+### `remote_audit_search`
+
+Filters audit entries for granted nodes by node, action, outcome, actor, or time range,
+with `limit`/`offset` paging. Results never include nodes outside the session grant.
+
+All eight tools publish MCP annotations (`readOnlyHint`, `destructiveHint`,
+`idempotentHint`, `openWorldHint`) so clients can choose approval UX.
 
 ## Operator actions are not tools
 

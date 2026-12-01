@@ -94,6 +94,7 @@ export const COMMAND_HELP = `Tethergate commands:
   /tethergate status                 Show this session's access and nodes
   /tethergate grant all              Grant this session every enrolled node
   /tethergate grant NODE[,NODE]      Grant this session specific nodes
+  /tethergate grant KEY=VALUE        Grant active nodes matching a label
   /tethergate revoke                 Revoke this session's node access
   /tethergate default deny           New sessions get no node access
   /tethergate default all --yes      New sessions get every node
@@ -147,6 +148,29 @@ export async function runCommand(rpc, service, sessionID, text) {
       .filter(Boolean)
     if (names.length === 0) {
       return COMMAND_HELP
+    }
+    if (names.some((name) => name.includes("="))) {
+      if (!names.every((name) => name.includes("="))) {
+        return "grant either node names or label selectors, not both"
+      }
+      const labels = {}
+      for (const item of names) {
+        const index = item.indexOf("=")
+        if (index < 1) return COMMAND_HELP
+        labels[item.slice(0, index)] = item.slice(index + 1)
+      }
+      const listed = await rpc.nodeList({})
+      const selected = listed.nodes
+        .filter((node) => node.status === "active")
+        .filter((node) =>
+          Object.entries(labels).every(([key, value]) => node.labels?.[key] === value),
+        )
+        .map((node) => node.name)
+      if (!selected.length) {
+        return "No active nodes match that label selector."
+      }
+      const data = await rpc.grantNodes({ sessionID, nodes: selected })
+      return service.describe(data)
     }
     const data = await rpc.grantNodes({ sessionID, nodes: names })
     return service.describe(data)

@@ -80,6 +80,7 @@
           <button type="submit">Enroll node</button>
         </form>
       </div>
+      <pre id="node-output" class="command" hidden></pre>
       <div id="nodes-list" class="table-wrap"></div>
       <div class="split">
         <div class="box">
@@ -90,10 +91,11 @@
             <input name="command" placeholder="uptime" autocomplete="off" required>
             <button type="submit">Run</button>
           </form>
+          <pre id="bulk-output" class="command" hidden></pre>
         </div>
         <div class="box">
           <h2>File transfer</h2>
-          <p class="muted">Allowlisted roots, 4 MiB limit, SHA-256 checked.</p>
+          <p class="muted">Allowlisted roots, 512 KiB limit, SHA-256 checked.</p>
           <form id="file-form" class="row wrap">
             <select name="mode" aria-label="File operation">
               <option value="file.get">Download</option>
@@ -158,13 +160,14 @@
       <div class="section-head">
         <div>
           <h1>Audit</h1>
-          <p class="muted">Encrypted command audit, newest first. Chain verification is local.</p>
+          <p class="muted">Encrypted command audit, oldest first within the selected window. Chain verification is local.</p>
         </div>
         <button id="verify-chain">Verify chain</button>
       </div>
       <div id="chain" class="box"></div>
       <form id="audit-form" class="row wrap">
         <input name="node" placeholder="node">
+        <input name="session_id" placeholder="session">
         <input name="action" placeholder="action">
         <input name="outcome" placeholder="outcome">
         <input name="actor" placeholder="actor">

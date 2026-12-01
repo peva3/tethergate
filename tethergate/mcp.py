@@ -263,7 +263,7 @@ TOOLS: list[dict[str, Any]] = [
         ),
         "description": (
             "Search audit entries for granted nodes by node, action, outcome, "
-            "actor, session, or time range."
+            "actor, or time range."
         ),
         "inputSchema": {
             "type": "object",
@@ -277,7 +277,7 @@ TOOLS: list[dict[str, Any]] = [
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 200,
+                    "maximum": 100,
                     "default": 50,
                 },
                 "offset": {"type": "integer", "minimum": 0, "default": 0},
@@ -333,6 +333,11 @@ def _call_tool(
                 return _tool_error("timeout_seconds must be an integer")
             if timeout < 1 or timeout > 300:
                 return _tool_error("timeout_seconds must be between 1 and 300")
+            idempotency_key = arguments.get("idempotency_key", "")
+            if idempotency_key is not None and not isinstance(idempotency_key, str):
+                return _tool_error("idempotency_key must be a string")
+            if idempotency_key and len(idempotency_key) > 128:
+                return _tool_error("idempotency_key must be at most 128 characters")
             data = _control(
                 {
                     "cmd": "exec",
@@ -341,7 +346,7 @@ def _call_tool(
                     "node": node,
                     "command": command,
                     "timeout_seconds": timeout,
-                    "request_id": str(arguments.get("idempotency_key", "")),
+                    "request_id": idempotency_key or "",
                 },
                 timeout=timeout + 20,
             )
@@ -388,9 +393,13 @@ def _call_tool(
                     "command": command,
                     "timeout_seconds": timeout,
                 },
-                timeout=620,
+                timeout=min(3600, max(120, len(nodes or [None] * 20) * (timeout + 15))),
             )
-            return _json_text(data)
+            results = data.get("results", []) if isinstance(data, dict) else []
+            failed = bool(results) and all(
+                row.get("allowed") is False or row.get("error") for row in results
+            )
+            return _json_text(data, error=failed)
         if name in ("remote_get_file", "remote_put_file"):
             node = arguments.get("node")
             path = arguments.get("path")
@@ -409,13 +418,21 @@ def _call_tool(
                     },
                     timeout=90,
                 )
-                return _json_text(data)
+                return _json_text(
+                    data, error=isinstance(data, dict) and data.get("ok") is False
+                )
             content = arguments.get("content_base64")
             checksum = arguments.get("sha256")
             if not isinstance(content, str) or not content:
                 return _tool_error("content_base64 is required")
             if not isinstance(checksum, str) or len(checksum) != 64:
                 return _tool_error("sha256 must be a 64-character hex digest")
+            try:
+                int(checksum, 16)
+            except ValueError:
+                return _tool_error("sha256 must be hexadecimal")
+            if len(content) > 700_000:
+                return _tool_error("content exceeds the 512 KiB transfer limit")
             mode = arguments.get("mode", 0o600)
             if isinstance(mode, bool):
                 return _tool_error("mode must be an integer")
@@ -436,7 +453,9 @@ def _call_tool(
                 },
                 timeout=120,
             )
-            return _json_text(data)
+            return _json_text(
+                data, error=isinstance(data, dict) and data.get("ok") is False
+            )
         if name == "remote_policy_check":
             command = arguments.get("command")
             if not isinstance(command, str) or not command:
@@ -470,8 +489,8 @@ def _call_tool(
                 limit = int(raw_limit)
             except (TypeError, ValueError, OverflowError):
                 return _tool_error("limit must be an integer")
-            if limit < 1 or limit > 200:
-                return _tool_error("limit must be between 1 and 200")
+            if limit < 1 or limit > 100:
+                return _tool_error("limit must be between 1 and 100")
             data = _control(
                 {
                     "cmd": "audit.search",

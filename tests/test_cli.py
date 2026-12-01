@@ -65,3 +65,29 @@ def test_audit_export_formats_csv_locally(monkeypatch, capsys):
     assert "id,ts,actor,node_id,session_id,action,outcome,payload" in output
     assert "node-1" in output
     assert '""command"": ""uptime""' in output
+
+
+def test_session_grant_label_selector_is_sent(monkeypatch, capsys):
+    seen = {}
+
+    def control(payload, **_kwargs):
+        seen.update(payload)
+        return {
+            "session_id": payload["session_id"],
+            "all_nodes": False,
+            "node_names": ["node-a"],
+        }
+
+    monkeypatch.setattr(cli, "control_data", control)
+    args = Namespace(
+        session="ses_label-test",
+        all_nodes=False,
+        node=[],
+        label_selector=["role=web", "site=lab"],
+        ttl=0,
+        label=None,
+        socket=None,
+    )
+    assert cli._cmd_session_grant(args) == 0
+    assert seen["labels"] == {"role": "web", "site": "lab"}
+    assert "node-a" in capsys.readouterr().out

@@ -19,6 +19,13 @@ from typing import Any
 LOG = logging.getLogger("tethergate.audit_sink")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url, code, "audit sink redirects are not allowed", headers, fp
+        )
+
+
 class AuditSink:
     def __init__(self, url: str, token: str | None = None, timeout: float = 5.0) -> None:
         self.url = url
@@ -39,6 +46,18 @@ class AuditSink:
         self._thread.start()
 
     def stop(self) -> None:
+        deadline = time.monotonic() + 5
+        while not self._queue.empty() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        remaining = self._queue.qsize()
+        if remaining:
+            self.failed += remaining
+            LOG.warning("audit sink stopped with %s undelivered entries", remaining)
+            while True:
+                try:
+                    self._queue.get_nowait()
+                except queue.Empty:
+                    break
         self._stop.set()
         try:
             self._queue.put_nowait(None)
@@ -93,8 +112,9 @@ class AuditSink:
         )
         if self.token:
             request.add_header("Authorization", f"Bearer {self.token}")
+        opener = urllib.request.build_opener(_NoRedirect)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with opener.open(request, timeout=self.timeout) as response:
                 return 200 <= response.status < 300
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             LOG.debug("audit sink delivery failed: %s", exc)
