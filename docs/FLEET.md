@@ -16,7 +16,7 @@ There are two deployment modes. Choose deliberately.
 The OpenCode process runs on the same host as the Tethergate daemon and can reach the
 Docker socket. The plugin forces an approval prompt for every authorization change, and
 the MCP socket rejects admin commands, but a model that can run arbitrary code as the
-same OS user can still bypass text guards or use Docker. The node hard floor remains the
+same OS user can still use the CLI or Docker directly. The node hard floor remains the
 last line.
 
 Use this only when the operator trusts the model/tools with host-level access.
@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.4.1 \
+  --entrypoint tethergate tethergate:0.4.2 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a

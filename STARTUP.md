@@ -141,8 +141,8 @@ remote_node_exec(node="<name>", command="uname -a")
 
 The command must succeed and return the node's kernel information. Also check
 that the audit chain is valid with the `remote_audit_tail` MCP tool, which
-returns the chain status. Do not use `docker exec` to work around the plugin's
-admin-shell guard.
+returns the chain status. Use `/tethergate` for access changes; the plugin monitors
+only commands sent through the MCP server, not local Docker commands.
 
 ## 9. Report
 

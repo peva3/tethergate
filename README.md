@@ -151,7 +151,7 @@ Or add it manually to `opencode.json`:
 
 `@latest` follows new releases. A bare `opencode-tethergate` installs the
 current release once and does not auto-update. To pin the admin surface, use an
-exact version such as `opencode-tethergate@0.4.1` and update it deliberately
+exact version such as `opencode-tethergate@0.4.2` and update it deliberately
 after reviewing `CHANGELOG.md`.
 
 ### 3. Enroll a node

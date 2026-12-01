@@ -38,7 +38,7 @@ small and aligned with remote command access.
 | C14 | ✅ | Push v0.3.0 rename commit and confirm GitHub repository metadata |
 | C15 | ✅ | Remove authorization from the docker-exec/CLI workflow; UI is the only supported path |
 | C16 | ✅ | Force OpenCode **Ask** permission for every `tethergate.*` authorization RPC |
-| C17 | ✅ | Block model shell calls to admin CLI / `docker exec` via tool+shell hooks |
+| C17 | ⚠️ | Superseded in 0.4.2: local shell hooks removed; command policy applies only to MCP `remote_node_exec` |
 | C18 | ✅ | TUI/slash node enrollment and revocation; docs/README rewritten around `/tethergate` |
 | C19 | ✅ | Run Node/Python tests, lint, Docker build, and verify plugin load |
 | C20 | ✅ | Push the in-OpenCode authorization gate and docs rewrite |
@@ -66,7 +66,7 @@ regression test unless noted.
 | ✅ | Shell tripwire parses `;`, `&&`, `||`, `|`, command substitution, `if/then`, assignments, and `eval/exec/command/source` |
 | ✅ | Agent refuses recursive cleanup when the command left a mount over its temporary cwd |
 | ✅ | Bind/rbind/move mounts, including `mount -o bind`, are denied |
-| ✅ | Plugin shell guard inspects every tool, recursive argv/object strings, absolute paths, `python -m tethergate`, and `docker exec` with container IDs |
+| ✅ | Plugin shell guard inspected every tool, recursive argv/object strings, absolute paths, `python -m tethergate`, and `docker exec` with container IDs (removed in 0.4.2; local shell is no longer inspected) |
 
 ### P1 — high
 
@@ -253,7 +253,8 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Authorization is permission-gated in the plugin: every grant/revoke/node/default RPC
   calls `ctx.permission.assert`, and a permission hook forces **ask** for
   `tethergate.*` even when agent rules would auto-allow.
-- Shell guards reject model attempts to invoke the admin CLI or `docker exec`.
+- Local shell commands are not inspected; the immutable command policy and tripwire
+  apply only to commands sent through the MCP server (`remote_node_exec`).
 - TUI: `/tethergate` uses `ctx.ui.router.current()`, `ctx.ui.dialog.select/confirm`,
   and `ctx.keymap.layer`, mirroring DCP's V2 TUI pattern. It also enrolls/revokes
   nodes. No footer pill yet.
@@ -264,8 +265,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   upstream (OpenCode 2.4.x); do not depend on them.
 - The plugin service is unit-tested with a fake CLI runner; setup.js has a fake
   OpenCode context test covering forced-ask permission, denied approval, command RPC,
-  node enrollment, and shell guards. Live dialog/permission rendering still requires a
-  real terminal.
+  node enrollment. Live dialog/permission rendering still requires a real terminal.
 - Real plugin load was verified with `opencode run --standalone` in a temporary project:
   OpenCode logged `loading plugin ... tethergate/opencode-plugin`, loaded `setup.js`,
   and produced no plugin error. The local model endpoint was unavailable, so no model
@@ -592,3 +592,18 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
 - Live audit chain valid with **422 entries** after schema v5 migration; all rows
   carry HMACs. Auto-update target is stable at `0.4.1:ad84fcd812343e5e`, waiting
   for the six-hour delay with `aptai2` pending.
+
+## Guard Scope Fix 0.4.2 — 2026-12-01
+
+- Removed the plugin's local `tool.execute.before` and `shell.create.before` hooks.
+  Tethergate command policy and tripwire now apply only to commands sent through the
+  MCP server's `remote_node_exec` path, as requested.
+- Local `docker exec`, `docker run`, `docker create`, `docker compose exec/run`,
+  `docker exec … tethergate mcp`, and `python -m tethergate mcp` are no longer
+  intercepted or reported as Tethergate access changes.
+- Access changes remain permission-gated through `/tethergate`; the daemon still
+  enforces session grants, the control capability, and the node hard floor.
+- Removed `opencode-plugin/guard.js` and its tests; approval metadata moved to
+  `opencode-plugin/approval.js`.
+- Verified: **293 Python tests** pass, Node plugin **56/56** pass, ruff/compileall/
+  shell/JS checks clean, and `npm pack --dry-run` includes 10 files at 0.4.2.

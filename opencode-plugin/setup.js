@@ -1,11 +1,7 @@
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 
-import {
-  approvalFor,
-  assertNoAdminShell,
-  commandFromInput,
-} from "./guard.js"
+import { approvalFor } from "./approval.js"
 import { withRpcErrors } from "./rpc.js"
 
 const execFileAsync = promisify(execFile)
@@ -306,23 +302,6 @@ export async function setupTethergate(ctx, service, rpcDefinition) {
     }),
   )
 
-  // A model with a shell tool must not be able to bypass the UI by running
-  // the admin CLI or `docker exec` itself.
-  disposers.push(
-    await ctx.tool.hook("execute.before", (event) => {
-    // File-edit tools are data, not process launches. Inspect every other
-    // tool so custom/renamed shell tools cannot bypass the guard.
-    if (/^(edit|write|read|patch|apply_patch|multiedit|compress|todowrite|todoread|question|search)$/i.test(String(event.tool || ""))) {
-      return
-    }
-      assertNoAdminShell(commandFromInput(event.input))
-    }),
-  )
-  disposers.push(
-    await ctx.shell.hook("create.before", (event) => {
-      assertNoAdminShell(event.command)
-    }),
-  )
 
   const registration = await ctx.rpc.register(rpcDefinition, withRpcErrors({
     snapshot: async (input) => service.snapshot(validSession(input.sessionID)),

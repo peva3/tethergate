@@ -47,7 +47,7 @@ it does not make root safe.
 | Human operator in OpenCode TUI/web | Trusted. Can answer permission prompts. |
 | Local operator / Docker socket | Trusted. Can read the data volume and control socket. |
 | OpenCode model and MCP client | Untrusted tool caller. Has no grant/revoke tool and cannot answer permission prompts. |
-| Model shell with the same OS user as the plugin | Not a security boundary. The plugin shell guard and permission prompts stop casual/accidental bypasses, but a same-user process can write a script, read files, or use Docker. Run OpenCode as a dedicated unprivileged user without Docker access if the model itself is untrusted. |
+| Model shell with the same OS user as the plugin | Not a security boundary. Permission prompts protect the plugin/RPC authorization path only; a same-user process can call the CLI, write a script, read files, or use Docker. Run OpenCode as a dedicated unprivileged user without Docker access if the model itself is untrusted. |
 | Network peer on LAN/Tailscale | Untrusted until mTLS client cert + active node row. |
 | Enrolled node | Trusted to enforce policy, but assumed compromiseable; revocable. |
 | Docker host / kernel | Trusted. Host root can read keys and bypass everything. |
@@ -116,25 +116,25 @@ tools. The only supported surface is the OpenCode plugin:
   cannot answer the prompt.
 - The authorization calls do not pass `save`, so no durable "always allow" rule is
   created by the prompt.
-- `tool.execute.before` and `shell.hook("create.before")` reject model shell commands
-  that try `tethergate session …`, `tethergate access …`, `tethergate node …`, or
-  `docker exec … tethergate …`.
+- Local shell commands are not inspected by the plugin. The immutable command policy
+  and tripwire apply only when a command is sent through the MCP server's
+  `remote_node_exec` path.
 
-These text guards are defense in depth, not a same-user sandbox. A model that can
-write and execute a script as the OpenCode OS user can bypass the string check and
-call the local control socket. Run OpenCode as a dedicated unprivileged user without
-Docker access when the model itself is in scope as an attacker; give that user access
-only to `mcp.sock`, never `control.sock` or `TETHER_CONTROL_CAPABILITY`. The node hard
-floor still prevents irreversible host destruction. See
-[docs/FLEET.md](docs/FLEET.md) for the strict-mode boundary.
+The permission gate is not a same-user sandbox. A model that can execute commands as
+the OpenCode OS user can call the local CLI or control socket directly. Run OpenCode
+as a dedicated unprivileged user without Docker access when the model itself is in
+scope as an attacker; give that user access only to `mcp.sock`, never `control.sock`
+or `TETHER_CONTROL_CAPABILITY`. The node hard floor still prevents irreversible host
+destruction. See [docs/FLEET.md](docs/FLEET.md) for the strict-mode boundary.
 - The daemon still enforces the session grant, the control capability, and the node
   command policy if a caller bypasses the UI.
 
 **Residual boundary:** a process running as the OpenCode user with unrestricted host
 shell and Docker control is outside the plugin's trust boundary. It can call the
-daemon or edit local state directly. The shell guard is a backstop, not an OS sandbox.
-Do not give an untrusted model unrestricted host shell or the Docker socket; the node
-hard floor and tripwire still limit irreversible node damage if it does.
+daemon or edit local state directly. Local shell and Docker use are outside the
+plugin boundary. Do not give an untrusted model unrestricted host shell or the Docker
+socket; the node hard floor and tripwire still limit irreversible node damage if it
+does.
 
 ### Tripwire quarantine
 

@@ -6,7 +6,7 @@
 |-----------|------------|----------------|
 | `tethergate serve` | Server host, Docker | HTTPS bootstrap/enrollment, mTLS agent channel, local control socket, state, audit |
 | `tethergate mcp` | Same container, launched by OpenCode via `docker exec` | MCP stdio ↔ Unix-socket bridge |
-| OpenCode plugin | OpenCode server + TUI | `/tethergate` menu/command, forced-ask permissions, shell guard |
+| OpenCode plugin | OpenCode server + TUI | `/tethergate` menu/command, forced-ask permissions |
 | `tethergate` CLI | Same container / internal | Control-socket client used by the plugin; break-glass/tests only |
 | `tethergate.agent` | Each node, root under systemd | Outbound mTLS client, local hard-floor policy, command execution |
 
@@ -72,12 +72,12 @@ web /tethergate  ─────┘        │
 
 The MCP tools have no grant/revoke/enroll methods. Every `tethergate.*` permission
 action is forced to **ask**, even if the agent's normal rules allow it. The model
-cannot answer the prompt. `tool.execute.before` and `shell.hook("create.before")`
-reject model shell commands that try to run the admin CLI or `docker exec` against the
-container. The daemon still enforces session grants independently of the plugin.
+cannot answer the prompt. The plugin does not inspect local shell commands; immutable
+command policy and tripwire enforcement begin when a command is sent through the MCP
+server. The daemon still enforces session grants independently of the plugin.
 
 Residual boundary: a process with unrestricted host shell and Docker control can call
-the daemon directly. The shell guard is a backstop, not an OS sandbox.
+the daemon directly. Local shell and Docker use are outside the plugin boundary.
 
 ## Agent protocol
 

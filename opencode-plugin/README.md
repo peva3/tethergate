@@ -90,10 +90,9 @@ Each change triggers a native OpenCode permission prompt. The menu uses the curr
 session from `ctx.ui.router.current()` and native `ctx.ui.dialog.select` /
 `ctx.ui.dialog.confirm` dialogs.
 
-The plugin also installs `tool.execute.before` and shell guards. A model that tries
-`tethergate session …`, `tethergate access …`, `tethergate node …`, or
-`docker exec … tethergate …` through a shell is blocked with a message pointing at
-`/tethergate`.
+The plugin does not inspect local shell commands. The immutable command policy and
+tripwire apply only to commands sent through the MCP server's `remote_node_exec`
+path. Use `/tethergate` for access changes.
 
 ## Slash commands and web/desktop
 
@@ -149,8 +148,8 @@ live OpenCode TUI session to exercise interactively.
   `tethergate.*`, so agent auto-allow rules do not silently authorize access.
 - `default all` is refused without explicit `--yes` / a confirmation dialog and is
   audited by the daemon.
-- Model shell attempts to invoke the admin CLI or `docker exec` are rejected by
-  `tool.execute.before` and `shell.hook("create.before")`.
+- Local shell and Docker commands are not inspected by the plugin. Policy and
+  tripwire enforcement happens when a command is sent through `remote_node_exec`.
 - The session id is supplied by OpenCode as `_meta["ai.opencode/sessionID"]`. It is a
   correlation value, not an authentication token. The node hard floor remains the
   security boundary; see the Tethergate security documentation.

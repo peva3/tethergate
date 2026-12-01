@@ -1,7 +1,7 @@
 # Per-session access gating
 
 Status: implemented in the daemon and `opencode-plugin/`; the TUI dialog flow,
-server-side web command, forced-ask permission gate, and shell guard are included.
+server-side web command, forced-ask permission gate, and MCP exec policy are included.
 Live interactive TUI validation still needs a real terminal session.
 
 ## Goal
@@ -140,13 +140,13 @@ supported operator path is the permission-gated OpenCode plugin.
 ### The limits of a same-user UI gate
 
 **Same-user limitation:** the socket trusts the local OS user. The plugin's
-`execute.before`/`shell.create.before` guard blocks direct admin CLI and Docker
-invocations, and every UI action asks through OpenCode permissions, but it cannot
-distinguish the plugin from a script run by a model that already has the same OS
-user. A model that can write files or run a shell as that user can bypass a text
-guard. For a genuinely untrusted model, run OpenCode as a dedicated unprivileged
-user without Docker socket access, and keep the node hard floor as the last line
-of defense. Do not run OpenCode as root on a host that also runs Tethergate.
+Local shell commands are not inspected, and every UI action asks through OpenCode
+permissions, but the plugin cannot distinguish the plugin from a script run by a
+model that already has the same OS user. A model that can write files or run a shell
+as that user can use the CLI directly. For a genuinely untrusted model, run OpenCode
+as a dedicated unprivileged user without Docker socket access, and keep the node hard
+floor as the last line of defense. Do not run OpenCode as root on a host that also
+runs Tethergate.
 
 ## Authorization surface
 
@@ -173,10 +173,9 @@ change, and default-policy change calls `ctx.permission.assert` with an action s
 changes any non-deny `tethergate.*` decision to **ask**, so an agent-level "allow all"
 rule cannot silently approve it. An explicit user deny still wins.
 
-The plugin also registers `tool.execute.before` and `shell.hook("create.before")`
-guards. A model that tries to run `tethergate session …`, `tethergate access …`,
-`tethergate node …`, or `docker exec … tethergate …` through a shell gets an error
-telling it to use `/tethergate`.
+The plugin does not register local shell guards. Access changes remain
+permission-gated, and the immutable command policy and tripwire run only when a
+command is sent through the MCP server's `remote_node_exec` path.
 
 The local CLI still exists for tests, packaging, and break-glass recovery, but it is
 not documented as an operator path. It is not reachable through MCP tools.
@@ -234,9 +233,9 @@ the MCP server repeats the check so a plugin failure cannot grant access.
    `ctx.permission.assert`. The plugin's permission hook forces `ask` for
    `tethergate.*`, so an agent rule that auto-allows other tools does not auto-approve
    access changes. The prompt is answered by a person in the TUI/web UI.
-3. **Shell guard.** `tool.execute.before` and `shell.hook("create.before")` reject
-   model shell commands that try to invoke the admin CLI or `docker exec` against the
-   container. This closes the obvious copy-paste escape.
+3. **MCP-only command policy.** Local shell commands are not inspected. The
+   immutable command policy and tripwire run when a command is sent through
+   `remote_node_exec`.
 4. **Backend enforcement.** Even if a client calls the RPC directly, it still hits the
    permission prompt. The daemon still enforces the grant and the node still enforces
    the hard-floor policy.
@@ -246,8 +245,8 @@ the MCP server repeats the check so a plugin failure cannot grant access.
 Residual boundary: a process running as the OpenCode user with unrestricted host shell
 and Docker control is outside the plugin's trust boundary. It could call the daemon or
 edit local state directly. Do not give an untrusted model unrestricted host shell or
-Docker socket access; the shell guard is a backstop, not an OS sandbox. The node
-hard-floor policy still prevents irreversible node damage even then.
+Docker socket access; local shell and Docker use are outside the plugin boundary.
+The node hard-floor policy still prevents irreversible node damage even then.
 
 ## Failure behavior
 

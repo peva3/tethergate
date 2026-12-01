@@ -11,8 +11,6 @@ function fakeHarness({ denyPermission = false } = {}) {
     service: [],
   }
   let permissionHook
-  let toolHook
-  let shellHook
   let commandExecute
   const handlers = {}
   const rpcDefinition = { id: "tethergate" }
@@ -88,16 +86,6 @@ function fakeHarness({ denyPermission = false } = {}) {
         if (denyPermission) throw new Error("denied by user")
       },
     },
-    tool: {
-      async hook(name, callback) {
-        if (name === "execute.before") toolHook = callback
-      },
-    },
-    shell: {
-      async hook(name, callback) {
-        if (name === "create.before") shellHook = callback
-      },
-    },
     rpc: Object.assign(
       (definition) =>
         new Proxy(
@@ -149,12 +137,6 @@ function fakeHarness({ denyPermission = false } = {}) {
     },
     get permissionHook() {
       return permissionHook
-    },
-    get toolHook() {
-      return toolHook
-    },
-    get shellHook() {
-      return shellHook
     },
     handlers,
     service,
@@ -258,25 +240,6 @@ test("node add command goes through approval and prints the installer", async ()
   assert.match(result.command, /^curl /)
   assert.equal(harness.calls.permissions[0].action, "tethergate.node.change")
   assert.deepEqual(harness.calls.service, ["nodeAdd:node-a"])
-})
-
-test("model shell attempts to authorize are blocked", async () => {
-  const harness = await setup()
-  assert.throws(
-    () =>
-      harness.toolHook({
-        tool: "bash",
-        input: { command: "docker exec tethergate tethergate session grant ses_x --all" },
-      }),
-    /\/tethergate/,
-  )
-  assert.throws(
-    () => harness.shellHook({ command: "tethergate access default all --yes" }),
-    /\/tethergate/,
-  )
-  assert.doesNotThrow(() =>
-    harness.toolHook({ tool: "bash", input: { command: "git status" } }),
-  )
 })
 
 test("the /tethergate command prints every option when called without a subcommand", async () => {

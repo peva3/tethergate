@@ -4,6 +4,25 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-01
+
+### Changed
+
+- Removed the plugin's local shell hooks. The immutable command policy and tripwire
+  now apply only to commands sent through the MCP server's `remote_node_exec` path.
+  Local shell and Docker commands no longer trigger Tethergate access guards.
+- Access changes remain permission-gated through `/tethergate`; the daemon still
+  enforces session grants, the control capability, and the node policy for every MCP
+  execution.
+
+### Fixed
+
+- Local `docker exec`, `docker run`, `docker create`, and `docker compose exec/run`
+  commands no longer fail with `Tethergate access changes must be made through the
+  /tethergate menu or command, not a shell`.
+- The plugin no longer blocks `docker exec … tethergate mcp` or
+  `python -m tethergate mcp` when starting or debugging the MCP bridge.
+
 ## [0.4.1] - 2026-11-30
 
 ### Fixed
