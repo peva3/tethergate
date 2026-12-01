@@ -592,11 +592,20 @@ function wire() {
     button.addEventListener("click", async () => {
       const format = button.dataset.export;
       try {
-        const result = await api("/api/action", {
-          method: "POST",
-          body: JSON.stringify({ action: "audit.export", format, limit: 1000 }),
-        });
-        const blob = new Blob([result.data.body], { type: format === "csv" ? "text/csv" : "application/json" });
+        const result = await api("/api/audit/search?limit=1000");
+        const entries = result.entries || [];
+        let body;
+        if (format === "json") {
+          body = JSON.stringify(entries, null, 2);
+        } else {
+          const fields = ["id", "ts", "actor", "node_id", "session_id", "action", "outcome", "payload"];
+          const quote = (value) => `"${String(value == null ? "" : value).replaceAll('"', '""')}"`;
+          body = [fields.join(",")]
+            .concat(entries.map((entry) => fields.map((key) =>
+              quote(key === "payload" ? JSON.stringify(entry[key] || {}) : entry[key])).join(",")))
+            .join("\n");
+        }
+        const blob = new Blob([body], { type: format === "csv" ? "text/csv" : "application/json" });
         const link = document.createElement("a");
         link.href = URL.createObjectURL(blob);
         link.download = `tethergate-audit.${format}`;

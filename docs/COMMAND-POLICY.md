@@ -213,3 +213,9 @@ chmod 755 /tmp/evil        # allowed
   symlink. This matters only on an already-compromised node.
 - **Hard floor is code.** Changing `policy.py` and redeploying the agent is a root
   action. There is no remote policy-editing API.
+- **File transfer is separate from argv policy.** It only accepts allowlisted roots,
+  denies credential/account/system-control files, caps size, resolves symlinks, and
+  verifies SHA-256 on both sides. A root operator can still place a script in an
+  allowed path and execute it later through a permitted shell.
+- **Bulk execution is a fan-out, not a wider grant.** Each node independently runs
+  the session-grant, status, freeze, tripwire, and policy checks.

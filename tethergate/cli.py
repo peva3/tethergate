@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
+import io
 import json
 import logging
 import os
@@ -285,8 +287,7 @@ def _cmd_audit_search(args: argparse.Namespace) -> int:
 
 def _cmd_audit_export(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = {
-        "cmd": "audit.export",
-        "format": args.format,
+        "cmd": "audit.search",
         "limit": args.limit,
     }
     for key in ("node", "session_id", "actor", "action", "outcome"):
@@ -298,7 +299,29 @@ def _cmd_audit_export(args: argparse.Namespace) -> int:
         if value is not None:
             payload[key] = value
     data = control_data(payload, socket_path=args.socket, timeout=60)
-    sys.stdout.write(data.get("body", ""))
+    entries = data.get("entries", []) if isinstance(data, dict) else []
+    if args.format == "json":
+        sys.stdout.write(json.dumps(entries, indent=2, sort_keys=True, default=str))
+        sys.stdout.write("\n")
+        return 0
+    output = io.StringIO()
+    fields = [
+        "id",
+        "ts",
+        "actor",
+        "node_id",
+        "session_id",
+        "action",
+        "outcome",
+        "payload",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    for entry in entries:
+        row = {key: entry.get(key) for key in fields}
+        row["payload"] = json.dumps(entry.get("payload"), sort_keys=True)
+        writer.writerow(row)
+    sys.stdout.write(output.getvalue())
     return 0
 
 

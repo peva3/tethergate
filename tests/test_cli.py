@@ -27,3 +27,41 @@ def test_node_uninstall_reports_success(monkeypatch, capsys):
     code = cli._cmd_node_uninstall(Namespace(node="node-a", socket=None))
     assert code == 0
     assert "Uninstalled the agent on node-a." in capsys.readouterr().out
+
+
+def test_audit_export_formats_csv_locally(monkeypatch, capsys):
+    monkeypatch.setattr(
+        cli,
+        "control_data",
+        lambda *args, **kwargs: {
+            "entries": [
+                {
+                    "id": 1,
+                    "ts": 100,
+                    "actor": "mcp",
+                    "node_id": "node-1",
+                    "session_id": "ses_x",
+                    "action": "exec",
+                    "outcome": "ok",
+                    "payload": {"command": "uptime"},
+                }
+            ]
+        },
+    )
+    args = Namespace(
+        format="csv",
+        limit=10,
+        node=None,
+        session_id=None,
+        actor=None,
+        action=None,
+        outcome=None,
+        since=None,
+        until=None,
+        socket=None,
+    )
+    assert cli._cmd_audit_export(args) == 0
+    output = capsys.readouterr().out
+    assert "id,ts,actor,node_id,session_id,action,outcome,payload" in output
+    assert "node-1" in output
+    assert '""command"": ""uptime""' in output

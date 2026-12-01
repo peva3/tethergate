@@ -13,11 +13,9 @@ Three listeners, all bound to one explicitly configured private address:
 from __future__ import annotations
 
 import base64
-import csv
 import hashlib
 import hmac
 import http.server
-import io
 import json
 import logging
 import os
@@ -2090,34 +2088,6 @@ class TethergateServer:
         )
         return {"entries": entries, "count": len(entries), "offset": offset}
 
-    def export_audit_control(self, fmt: str = "json", **filters: Any) -> str:
-        data = self.search_audit_control(limit=int(filters.pop("limit", 1000)), **filters)
-        entries = data["entries"]
-        if fmt == "json":
-            return json.dumps(entries, indent=2, sort_keys=True, default=str)
-        if fmt == "csv":
-            output = io.StringIO()
-            writer = csv.DictWriter(
-                output,
-                fieldnames=[
-                    "id",
-                    "ts",
-                    "actor",
-                    "node_id",
-                    "session_id",
-                    "action",
-                    "outcome",
-                    "payload",
-                ],
-            )
-            writer.writeheader()
-            for entry in entries:
-                row = {key: entry.get(key) for key in writer.fieldnames}
-                row["payload"] = json.dumps(entry.get("payload"), sort_keys=True)
-                writer.writerow(row)
-            return output.getvalue()
-        raise ValueError("format must be json or csv")
-
     def policy_check(self, command: str) -> dict[str, Any]:
         decision = evaluate(command, resolve_paths=False, enforce_exec=False)
         return {
@@ -3037,33 +3007,6 @@ class TethergateServer:
                     since=int(message["since"]) if message.get("since") else None,
                     until=int(message["until"]) if message.get("until") else None,
                 ),
-            }
-        if command == "audit.export":
-            self._require_control_capability(message)
-            filters = {
-                key: message.get(key)
-                for key in (
-                    "node",
-                    "session_id",
-                    "actor",
-                    "action",
-                    "outcome",
-                    "since",
-                    "until",
-                    "offset",
-                )
-                if message.get(key) is not None
-            }
-            if message.get("limit"):
-                filters["limit"] = int(message["limit"])
-            return {
-                "ok": True,
-                "data": {
-                    "format": str(message.get("format", "json")),
-                    "body": self.export_audit_control(
-                        str(message.get("format", "json")), **filters
-                    ),
-                },
             }
         if command == "audit.tail":
             session_id = message.get("session_id")

@@ -67,6 +67,7 @@ Use the OpenCode UI:
 /tethergate default deny           new sessions get no node access
 /tethergate default all --yes      new sessions get every node
 /tethergate node list              list enrolled nodes
+/tethergate node labels NAME K=V   set labels for group selection
 /tethergate node add NAME          create a one-command enrollment token
 /tethergate node revoke NAME       revoke a node
 /tethergate node reset NAME        clear quarantine and re-enable a node
@@ -79,6 +80,9 @@ Use the OpenCode UI:
 /tethergate auto pause [REASON]    stop future automatic agent updates
 /tethergate auto resume            resume automatic agent updates
 /tethergate auto run               skip the delay and start the rollout now
+/tethergate freeze on [REASON]     stop all remote execution
+/tethergate freeze off             reopen remote execution
+/tethergate freeze status          show the freeze state
 /tethergate fleet add [LABEL]      create a reusable fleet installer
 /tethergate fleet list             list fleet installers
 /tethergate fleet revoke ID        revoke a fleet installer

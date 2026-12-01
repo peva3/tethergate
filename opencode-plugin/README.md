@@ -108,6 +108,9 @@ the model, so it works wherever server commands are exposed:
 /tethergate default deny
 /tethergate default all --yes
 /tethergate node list
+/tethergate node labels node-a role=web
+/tethergate freeze on maintenance
+/tethergate freeze off
 /tethergate node add node-a
 /tethergate node revoke node-a
 /tethergate node reset node-a

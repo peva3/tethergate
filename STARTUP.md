@@ -67,8 +67,12 @@ Wait for the container to become healthy, then verify:
 curl -k "https://<TETHER_PUBLIC_HOST>:8787/healthz"
 ```
 
-The response must contain `"ok": true`. If it does not, inspect
+The response must contain `"ok": true` and `"frozen": false`. Prometheus metrics
+are at `/metrics`. If the server is not healthy, inspect
 `docker compose logs tethergate` and fix the configuration before continuing.
+
+For incidents, `tethergate freeze on --reason "..."` blocks all remote execution;
+`tethergate freeze off` reopens it.
 
 ## 5. Install the OpenCode plugin and MCP server
 

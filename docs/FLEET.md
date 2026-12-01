@@ -271,9 +271,15 @@ and exits. The server record remains; revoke/retire it afterwards.
 
 ## 11. Monitoring and incident response
 
-- Poll `/healthz` from the private network.
-- Alert on `nodes_online` dropping, `certs_expiring_30d > 0`, or repeated audit
-  `connect` failures.
+- Poll `/healthz` and `/metrics` from the private network.
+- Alert on `nodes_online` dropping, `tethergate_certs_expiring_30d > 0`, frozen
+  state, failed `tethergate_agent_updates_total`, or repeated audit `connect`
+  failures.
+- Set `TETHER_AUDIT_SINK_URL` to an append-only HTTPS collector. Delivery is
+  asynchronous; the local HMAC chain remains authoritative.
+- Use `tethergate freeze on --reason "..."` for incident containment. It blocks
+  exec, bulk exec, and file transfer until explicitly reopened, and the change is
+  audited.
 - Revoke a compromised node immediately; revocation closes its live channel and removes
   it from session grants.
 - `tripwire` events quarantine a node. Review the audit entry, then `node reset`.
@@ -283,6 +289,7 @@ and exits. The server record remains; revoke/retire it afterwards.
 ## 12. Capacity and limits
 
 The design target is dozens of nodes on one SQLite daemon, with one execution per node
-at a time and a 300-second command timeout. Still not implemented: HA, multi-tenant
-isolation, a remote admin API, shell/TTY sessions, and fleet-wide metrics. For hundreds
-of nodes, move state to PostgreSQL and add pagination/tagging before scaling.
+at a time and a 300-second command timeout. Bulk execution is capped at 20 nodes.
+Still not implemented: HA, multi-tenant isolation, a remote admin API, and shell/TTY
+sessions. For hundreds of nodes, move state to PostgreSQL and add pagination before
+scaling.

@@ -488,25 +488,6 @@ class _WebHandler(BaseHTTPRequestHandler):
                 sha256=checksum,
                 mode=_int(payload.get("mode"), "mode", default=0o600, low=0o600, high=0o644),
             )
-        if action == "audit.export":
-            fmt = _text(payload.get("format"), "format", required=False) or "json"
-            filters = {
-                key: payload[key]
-                for key in (
-                    "node",
-                    "session_id",
-                    "actor",
-                    "action",
-                    "outcome",
-                    "since",
-                    "until",
-                )
-                if payload.get(key) is not None
-            }
-            filters["limit"] = _int(
-                payload.get("limit"), "limit", default=1000, low=1, high=5000
-            )
-            return self.app.control("audit.export", format=fmt, **filters)
         if action == "audit.verify":
             return self.app.control("audit.verify")
         if action == "auto_update.pause":
