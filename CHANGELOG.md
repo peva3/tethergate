@@ -27,8 +27,8 @@ All notable changes to Tethergate are documented here. The format follows
 
 ### Changed
 
-- Database schema advances to v6 for labels, facts, audit session filters, and
-  idempotency records. Existing databases migrate automatically.
+- Database schema advances to v7 for labels, facts, authenticated audit session
+  filters, and idempotency records. Existing databases migrate automatically.
 
 ## [0.4.2] - 2026-12-01
 
