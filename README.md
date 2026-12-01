@@ -343,6 +343,7 @@ node --test
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — components and protocol
 - [docs/FLEET.md](docs/FLEET.md) — fleet deployment, backup, upgrades, renewal
 - [docs/OPENCODE.md](docs/OPENCODE.md) — OpenCode integration details
+- [docs/SESSION-RISK.md](docs/SESSION-RISK.md) — design idea for session risk telemetry (not implemented)
 - [CHANGELOG.md](CHANGELOG.md) — release history
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development and contribution guide
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — community standards
