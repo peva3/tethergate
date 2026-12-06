@@ -741,3 +741,10 @@ page, and turn the Sessions page into a click-to-edit popup.
   supports `--file-node` and `--no-file-transfer`.
 - Verification: **318 Python tests** and **61 Node tests** pass; ruff, compileall,
   shell/JS syntax, and `git diff --check` are clean.
+- Docker `tethergate:0.6.0` rebuilt and healthy; `/healthz` reports version 0.6.0.
+  The live DB migrated to **schema 8** with `session_grants.file_node_ids`, and the
+  two existing grants are fail-closed (`[]`). A web-API grant/revoke round trip
+  returned `file_node_names`, and the served page contains the popup markup with no
+  old inline grant form.
+- `opencode-tethergate@0.6.0` is published and verified as npm `latest`; a clean
+  registry install smoke test passed.
