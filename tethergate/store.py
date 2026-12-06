@@ -27,7 +27,7 @@ from .crypto import (
     validate_node_name,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 GENESIS_HASH = "GENESIS"
 DEFAULT_ACCESS_KEY = "session_default_access"
 # Kept for reading audit entries written before the Tethergate rename.
@@ -221,6 +221,7 @@ class Store:
                     session_id TEXT PRIMARY KEY,
                     all_nodes INTEGER NOT NULL DEFAULT 0,
                     node_ids TEXT NOT NULL DEFAULT '[]',
+                    file_node_ids TEXT NOT NULL DEFAULT '[]',
                     label TEXT,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL,
@@ -298,6 +299,17 @@ class Store:
             self._db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_audit_session ON audit(session_id)"
             )
+            grant_columns = {
+                row["name"]
+                for row in self._db.execute(
+                    "PRAGMA table_info(session_grants)"
+                ).fetchall()
+            }
+            if "file_node_ids" not in grant_columns:
+                self._db.execute(
+                    "ALTER TABLE session_grants "
+                    "ADD COLUMN file_node_ids TEXT NOT NULL DEFAULT '[]'"
+                )
             row = self._db.execute(
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
@@ -828,20 +840,30 @@ class Store:
 
     def _remove_node_from_grants_locked(self, node_id: str) -> None:
         rows = self._db.execute(
-            "SELECT session_id, node_ids FROM session_grants"
+            "SELECT session_id, node_ids, file_node_ids FROM session_grants"
         ).fetchall()
         for row in rows:
             try:
                 ids = json.loads(row["node_ids"])
             except (TypeError, ValueError):
-                continue
-            if node_id not in ids:
+                ids = []
+            try:
+                file_ids = json.loads(row["file_node_ids"])
+            except (TypeError, ValueError):
+                file_ids = []
+            if node_id not in ids and node_id not in file_ids:
                 continue
             remaining = [item for item in ids if item != node_id]
+            remaining_files = [item for item in file_ids if item != node_id]
             self._db.execute(
-                "UPDATE session_grants SET node_ids=?, updated_at=? "
+                "UPDATE session_grants SET node_ids=?, file_node_ids=?, updated_at=? "
                 "WHERE session_id=?",
-                (json.dumps(remaining), int(time.time()), row["session_id"]),
+                (
+                    json.dumps(remaining),
+                    json.dumps(remaining_files),
+                    int(time.time()),
+                    row["session_id"],
+                ),
             )
 
     def node_count(self) -> dict[str, int]:
@@ -997,6 +1019,7 @@ class Store:
         all_nodes: bool = False,
         node_ids: list[str] | None = None,
         labels: dict[str, str] | None = None,
+        file_node_ids: list[str] | None = None,
         ttl_seconds: int = 0,
         label: str | None = None,
     ) -> dict[str, Any]:
@@ -1022,21 +1045,63 @@ class Store:
                 raise StoreError(f"node {node['name']} is revoked")
             if node["id"] not in resolved:
                 resolved.append(node["id"])
+        resolved_files: list[str] = []
+        for identifier in file_node_ids or []:
+            node = self.get_node(identifier)
+            if node is None:
+                raise StoreError(f"node {identifier!r} not found")
+            if node["status"] != "active":
+                raise StoreError(f"node {node['name']} is revoked")
+            if node["id"] not in resolved_files:
+                resolved_files.append(node["id"])
         now = int(time.time())
         expires_at = now + ttl_seconds if ttl_seconds else None
         with self._lock:
+            existing = self._db.execute(
+                "SELECT file_node_ids FROM session_grants WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+            if file_node_ids is None:
+                try:
+                    previous = (
+                        json.loads(existing["file_node_ids"]) if existing else []
+                    )
+                except (TypeError, json.JSONDecodeError):
+                    previous = []
+                resolved_files = [str(value) for value in previous]
+                if not all_nodes:
+                    resolved_files = [
+                        value for value in resolved_files if value in resolved
+                    ]
+            elif not all_nodes:
+                stray = [value for value in resolved_files if value not in resolved]
+                if stray:
+                    raise StoreError(
+                        "file transfer nodes must also be granted to the session"
+                    )
+            active_ids = {
+                row["id"]
+                for row in self._db.execute(
+                    "SELECT id FROM nodes WHERE status='active'"
+                ).fetchall()
+            }
+            resolved_files = [
+                value for value in dict.fromkeys(resolved_files)
+                if value in active_ids
+            ]
             self._db.execute(
                 "INSERT INTO session_grants"
-                "(session_id,all_nodes,node_ids,label,created_at,updated_at,expires_at)"
-                " VALUES(?,?,?,?,?,?,?) "
+                "(session_id,all_nodes,node_ids,file_node_ids,label,created_at,"
+                "updated_at,expires_at) VALUES(?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(session_id) DO UPDATE SET "
                 "all_nodes=excluded.all_nodes, node_ids=excluded.node_ids, "
-                "label=excluded.label, updated_at=excluded.updated_at, "
-                "expires_at=excluded.expires_at",
+                "file_node_ids=excluded.file_node_ids, label=excluded.label, "
+                "updated_at=excluded.updated_at, expires_at=excluded.expires_at",
                 (
                     session_id,
                     1 if all_nodes else 0,
                     json.dumps(sorted(resolved)),
+                    json.dumps(sorted(resolved_files)),
                     (label or "")[:120] or None,
                     now,
                     now,
@@ -1063,6 +1128,7 @@ class Store:
                 "session_id": session_id,
                 "all_nodes": True,
                 "node_ids": [],
+                "file_node_ids": [],
                 "label": "default: all sessions",
                 "source": "default",
                 "expires_at": None,
@@ -1083,10 +1149,15 @@ class Store:
             node_ids = json.loads(row["node_ids"])
         except (TypeError, json.JSONDecodeError):
             node_ids = []
+        try:
+            file_node_ids = json.loads(row["file_node_ids"])
+        except (TypeError, json.JSONDecodeError):
+            file_node_ids = []
         return {
             "session_id": session_id,
             "all_nodes": bool(row["all_nodes"]),
             "node_ids": [str(value) for value in node_ids],
+            "file_node_ids": [str(value) for value in file_node_ids],
             "label": row["label"],
             "source": "grant",
             "expires_at": row["expires_at"],
@@ -1109,11 +1180,16 @@ class Store:
                 node_ids = json.loads(row["node_ids"])
             except (TypeError, json.JSONDecodeError):
                 node_ids = []
+            try:
+                file_node_ids = json.loads(row["file_node_ids"])
+            except (TypeError, json.JSONDecodeError):
+                file_node_ids = []
             result.append(
                 {
                     "session_id": row["session_id"],
                     "all_nodes": bool(row["all_nodes"]),
                     "node_ids": [str(value) for value in node_ids],
+                    "file_node_ids": [str(value) for value in file_node_ids],
                     "label": row["label"],
                     "created_at": row["created_at"],
                     "updated_at": row["updated_at"],
@@ -1127,6 +1203,13 @@ class Store:
         if grant is None:
             return False
         return bool(grant["all_nodes"] or node_id in grant["node_ids"])
+
+    def session_can_file(self, session_id: str, node_id: str) -> bool:
+        """File transfer is opt-in per node, even for an all-nodes grant."""
+        grant = self.get_session_grant(session_id)
+        if grant is None:
+            return False
+        return node_id in set(grant.get("file_node_ids") or [])
 
     def session_count(self) -> int:
         now = int(time.time())

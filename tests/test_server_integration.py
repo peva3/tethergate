@@ -729,3 +729,76 @@ def test_audit_sink_url_rejects_embedded_credentials(tmp_path, monkeypatch):
     monkeypatch.setenv("TETHER_AUDIT_SINK_URL", "https://user:pass@sink.example/audit")
     with pytest.raises(ServerError, match="must not contain credentials"):
         ServerConfig.from_env()
+
+
+def test_file_transfer_requires_per_node_permission(running_server, tmp_path):
+    server = running_server
+    token, config_path = _enroll(server, tmp_path)
+    agent = _start_agent(config_path)
+    try:
+        _wait_online(server)
+        target = tmp_path / "note.txt"
+        target.write_text("tethergate file gate\n", encoding="utf-8")
+
+        grant = server.grant_session_control("ses_file-gate", nodes=["node-e2e"])
+        assert grant["file_node_names"] == []
+        with pytest.raises(StoreError, match="not enabled"):
+            server.get_file(
+                "node-e2e",
+                str(target),
+                actor="mcp",
+                session_id="ses_file-gate",
+            )
+        denied = [
+            entry
+            for entry in server.store.audit_tail(20)
+            if entry["action"] == "file_get"
+            and entry["outcome"] == "denied"
+            and entry["payload"].get("rule") == "file-access"
+        ]
+        assert denied
+
+        grant = server.grant_session_control(
+            "ses_file-gate", nodes=["node-e2e"], file_nodes=["node-e2e"]
+        )
+        assert grant["file_node_names"] == ["node-e2e"]
+        result = server.get_file(
+            "node-e2e",
+            str(target),
+            actor="mcp",
+            session_id="ses_file-gate",
+        )
+        assert base64.b64decode(result["content"]).decode() == (
+            "tethergate file gate\n"
+        )
+
+        # Upload follows the same permission.
+        put = server.put_file(
+            "node-e2e",
+            str(tmp_path / "upload.txt"),
+            base64.b64encode(b"uploaded").decode(),
+            __import__("hashlib").sha256(b"uploaded").hexdigest(),
+            0o600,
+            actor="mcp",
+            session_id="ses_file-gate",
+        )
+        assert put["size"] == 8
+        assert (tmp_path / "upload.txt").read_bytes() == b"uploaded"
+
+        # Clearing the file list denies transfer immediately.
+        server.grant_session_control(
+            "ses_file-gate", nodes=["node-e2e"], file_nodes=[]
+        )
+        with pytest.raises(StoreError, match="not enabled"):
+            server.get_file(
+                "node-e2e",
+                str(target),
+                actor="mcp",
+                session_id="ses_file-gate",
+            )
+
+        # CLI-origin transfers are operator actions and are not gated.
+        assert server.get_file("node-e2e", str(target), actor="cli")["size"] > 0
+    finally:
+        agent.terminate()
+        agent.wait(timeout=10)

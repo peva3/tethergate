@@ -80,11 +80,17 @@ function fakeRunner() {
       for (let index = 3; index < args.length; index += 1) {
         if (args[index] === "--node") names.push(args[index + 1])
       }
+      const fileNames = []
+      for (let index = 3; index < args.length; index += 1) {
+        if (args[index] === "--file-node") fileNames.push(args[index + 1])
+      }
       state.grants.set(sessionID, {
         session_id: sessionID,
         all_nodes: all,
         node_ids: all ? [] : names.map((name) => `id-${name}`),
         node_names: names,
+        file_node_ids: fileNames.map((name) => `id-${name}`),
+        file_node_names: fileNames,
         expires_at: null,
       })
       return ""
@@ -236,4 +242,20 @@ test("node lifecycle and update commands are argv-safe", async () => {
     () => service.nodeRename("node-a", "../bad"),
     /invalid node name/,
   )
+})
+
+test("snapshot exposes per-node file transfer permissions", async () => {
+  const { state, service } = fakeRunner()
+  state.grants.set("ses_test-one", {
+    session_id: "ses_test-one",
+    all_nodes: false,
+    node_ids: ["id-node-a"],
+    node_names: ["node-a"],
+    file_node_ids: ["id-node-a"],
+    file_node_names: ["node-a"],
+    expires_at: null,
+  })
+  const data = await service.snapshot("ses_test-one")
+  assert.deepEqual(data.fileNodes, ["node-a"])
+  assert.match(service.describe(data), /file transfer: node-a/)
 })

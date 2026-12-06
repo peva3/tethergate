@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.5.0 \
+  --entrypoint tethergate tethergate:0.6.0 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -287,7 +287,19 @@ and exits. The server record remains; revoke/retire it afterwards.
 - Keep the daemon, base image, Python, and `cryptography` patched. Rebuild Compose and
   run `node update` for agents.
 
-## 12. Capacity and limits
+## 12. Session grants and file transfer
+
+Grant nodes with `session grant` or the web UI Sessions page. Each grant has two
+per-node lists: access and file transfer. Click a session row in the web UI to open
+the edit popup and tick **Files** next to each node that should allow upload and
+download. File transfer is off by default, even for an all-nodes grant and even
+after upgrading: schema v8 migrates every existing grant closed.
+
+`session grant --file-node NAME` enables it from the CLI, omitting the flag preserves
+the current file list, and `--no-file-transfer` clears it. Revoking or retiring a node
+removes it from both lists.
+
+## 13. Capacity and limits
 
 The design target is dozens of nodes on one SQLite daemon, with one execution per node
 at a time and a 300-second command timeout. Bulk execution is capped at 20 nodes.

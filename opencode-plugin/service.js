@@ -7,7 +7,10 @@ export function describeSnapshot(snapshot) {
     : snapshot.grantNodes.length
       ? snapshot.grantNodes.join(", ")
       : "no nodes"
-  return `tethergate: this session has ${scope}; default for new sessions: ${snapshot.defaultAccess}`
+  const files = snapshot.fileNodes?.length
+    ? `; file transfer: ${snapshot.fileNodes.join(", ")}`
+    : ""
+  return `tethergate: this session has ${scope}${files}; default for new sessions: ${snapshot.defaultAccess}`
 }
 
 export class TethergateService {
@@ -220,11 +223,15 @@ export class TethergateService {
       : Array.isArray(grant?.node_names)
         ? grant.node_names.map(String)
         : []
+    const fileNodes = Array.isArray(grant?.file_node_names)
+      ? grant.file_node_names.map(String)
+      : []
     return {
       sessionID,
       defaultAccess,
       grantAll,
       grantNodes,
+      fileNodes,
       expiresAt:
         typeof grant?.expires_at === "number" ? grant.expires_at : null,
       nodes: (Array.isArray(nodes) ? nodes : []).map((node) => ({

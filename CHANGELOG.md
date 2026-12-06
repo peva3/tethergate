@@ -4,6 +4,25 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-06
+
+### Added
+
+- Per-node file-transfer permission on session grants (`file_nodes`), edited with
+  checkboxes in the web UI Sessions popup. One tick allows both upload and download
+  on that node.
+- CLI `session grant --file-node NAME` and `--no-file-transfer`; `session list` and
+  `access show` report file-enabled nodes.
+- Clicking a session row in the web UI opens a popup to add or remove nodes and set
+  its file-transfer permissions.
+
+### Changed
+
+- File transfer is now off by default for every node, including all-nodes grants.
+  Existing grants migrate to "no file transfer"; re-enable per node after upgrading.
+- Database schema advances to v8 for `session_grants.file_node_ids`.
+- Re-granting a session without a file list preserves its existing file permissions.
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

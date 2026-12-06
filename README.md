@@ -158,7 +158,7 @@ Or add it manually to `opencode.json`:
 
 `@latest` follows new releases. A bare `opencode-tethergate` installs the
 current release once and does not auto-update. To pin the admin surface, use an
-exact version such as `opencode-tethergate@0.5.0` and update it deliberately
+exact version such as `opencode-tethergate@0.6.0` and update it deliberately
 after reviewing `CHANGELOG.md`.
 
 ### 3. Enroll a node
@@ -216,7 +216,9 @@ Use remote_node_exec on worker-1 to run `uname -a`.
   and audited.
 
 The web UI supports overview/health, node inventory and lifecycle actions, fleet
-installers, session grants, and audit verification.
+installers, session grants, and audit verification. Click a session row to open the
+grant popup: each node has an **Access** checkbox and a **Files** checkbox. File
+transfer (upload and download) stays off until **Files** is ticked for that node.
 
 ## OpenCode slash commands
 

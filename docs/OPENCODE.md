@@ -130,6 +130,11 @@ capped at 512 KiB, checked with SHA-256 on both sides, and refuse credential sto
 SSH material, account databases, and persistence paths. `remote_put_file` takes
 `content_base64` and `sha256`.
 
+File transfer is allowed only on nodes explicitly marked for it in the session
+grant. Tick **Files** next to a node on the web UI Sessions popup, or use
+`tethergate session grant --file-node NAME`. Omitting the file list when re-granting
+preserves the existing selection, and `--no-file-transfer` clears it.
+
 ### `remote_node_exec`
 
 Arguments:

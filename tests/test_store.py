@@ -624,3 +624,88 @@ def test_expired_idempotency_key_re_executes(store):
         command_hash="a" * 64,
     )
     assert reservation["state"] == "new"
+
+
+def test_file_transfer_is_opt_in_per_node(store):
+    node = _node(store, "file-node", "88888888-8888-4888-8888-888888888881")
+    other = _node(store, "file-other", "88888888-8888-4888-8888-888888888882")
+
+    grant = store.grant_session("ses_file", node_ids=["file-node", "file-other"])
+    assert grant["file_node_ids"] == []
+    assert store.session_can_file("ses_file", node["id"]) is False
+
+    with pytest.raises(StoreError, match="must also be granted"):
+        store.grant_session(
+            "ses_file",
+            node_ids=["file-node"],
+            file_node_ids=["file-other"],
+        )
+
+    grant = store.grant_session(
+        "ses_file",
+        node_ids=["file-node", "file-other"],
+        file_node_ids=["file-node"],
+    )
+    assert grant["file_node_ids"] == [node["id"]]
+    assert store.session_can_file("ses_file", node["id"]) is True
+    assert store.session_can_file("ses_file", other["id"]) is False
+
+    # Re-granting without a file list preserves the earlier selection.
+    grant = store.grant_session("ses_file", node_ids=["file-node", "file-other"])
+    assert grant["file_node_ids"] == [node["id"]]
+
+    # Shrinking access filters the preserved selection instead of failing.
+    grant = store.grant_session("ses_file", node_ids=["file-other"])
+    assert grant["file_node_ids"] == []
+
+    # An explicit empty list clears file transfer.
+    store.grant_session(
+        "ses_file", node_ids=["file-node"], file_node_ids=["file-node"]
+    )
+    grant = store.grant_session("ses_file", node_ids=["file-node"], file_node_ids=[])
+    assert grant["file_node_ids"] == []
+
+    # An all-nodes grant does not enable files implicitly.
+    all_grant = store.grant_session("ses_file_all", all_nodes=True)
+    assert all_grant["file_node_ids"] == []
+    assert store.session_can_file("ses_file_all", node["id"]) is False
+    all_grant = store.grant_session(
+        "ses_file_all", all_nodes=True, file_node_ids=["file-other"]
+    )
+    assert all_grant["file_node_ids"] == [other["id"]]
+
+    # Revoking a node clears it from access and file permissions.
+    store.grant_session(
+        "ses_file",
+        node_ids=["file-node"],
+        file_node_ids=["file-node"],
+    )
+    store.revoke_node("file-node")
+    grant = store.get_session_grant("ses_file")
+    assert node["id"] not in grant["node_ids"]
+    assert node["id"] not in grant["file_node_ids"]
+
+
+def test_schema_v7_grants_gain_fail_closed_file_permissions(tmp_path):
+    master = load_master_key(tmp_path)
+    path = tmp_path / "state.db"
+    first = Store(path, master)
+    node = _node(first, "v7-node", "99999999-9999-4999-8999-999999999991")
+    first.grant_session("ses_v7-session", node_ids=["v7-node"])
+    first.close()
+
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE session_grants DROP COLUMN file_node_ids")
+        db.execute("UPDATE meta SET value='7' WHERE key='schema_version'")
+        db.commit()
+
+    upgraded = Store(path, master)
+    try:
+        assert upgraded.get_session_grant("ses_v7-session")["file_node_ids"] == []
+        assert upgraded.session_can_file("ses_v7-session", node["id"]) is False
+        grant = upgraded.grant_session(
+            "ses_v7-session", node_ids=["v7-node"], file_node_ids=["v7-node"]
+        )
+        assert grant["file_node_ids"] == [node["id"]]
+    finally:
+        upgraded.close()

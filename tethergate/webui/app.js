@@ -269,10 +269,16 @@ function renderNodes() {
   else wrap.append(table);
 }
 
+let modalSession = null;
+
+function activeNodes() {
+  return (state.data?.nodes || []).filter((node) => node.status === "active");
+}
+
 function renderSessionOptions() {
-  const select = $("#session-select");
-  const manualField = $("#session-manual-field");
-  const hint = $("#session-hint");
+  const select = $("#modal-session-select");
+  const manualField = $("#modal-manual-field");
+  const hint = $("#session-picker-hint");
   const current = select.value;
   clear(select);
   if (state.opencodeLoading) {
@@ -306,21 +312,83 @@ function renderSessionOptions() {
   manualField.hidden = select.value !== "__manual__" && !state.opencodeError;
 }
 
-function renderNodeOptions() {
-  const select = $("#node-select");
-  const selected = new Set([...select.selectedOptions].map((option) => option.value));
-  clear(select);
-  const nodes = (state.data.nodes || []).filter((node) => node.status === "active");
-  for (const node of nodes) {
-    const option = el("option", {
-      value: node.name,
-      text: `${node.name} · ${node.online ? "online" : "offline"}`,
-    });
-    option.selected = selected.has(node.name);
-    select.append(option);
+function closeSessionModal() {
+  $("#session-modal").hidden = true;
+  modalSession = null;
+}
+
+function openSessionModal(sessionId) {
+  const grant = sessionId
+    ? (state.data.sessions || []).find((entry) => entry.session_id === sessionId)
+    : null;
+  const form = $("#session-form");
+  form.reset();
+  modalSession = grant ? grant.session_id : null;
+  $("#session-modal").hidden = false;
+  $("#session-modal-title").textContent = grant ? "Edit session access" : "Grant session access";
+  $("#session-id-label").hidden = !grant;
+  $("#session-id-label").textContent = grant ? grant.session_id : "";
+  $("#session-picker-field").hidden = Boolean(grant);
+  $("#session-picker-hint").hidden = Boolean(grant);
+  $("#session-revoke").hidden = !grant;
+  $("#modal-all-nodes").checked = Boolean(grant?.all_nodes);
+  const remaining = grant?.expires_at
+    ? Math.max(0, Math.round(grant.expires_at - Date.now() / 1000))
+    : 0;
+  form.ttl_seconds.value = String(remaining);
+  if (!grant) {
+    state.opencodeSessions = null;
+    renderSessionOptions();
+    loadOpencodeSessions();
   }
-  if (!nodes.length) select.append(el("option", { value: "", text: "No active nodes", disabled: true }));
-  select.disabled = $("#grant-form input[name=all_nodes]").checked;
+
+  const names = new Set(grant?.node_names || []);
+  const fileNames = new Set(grant?.file_node_names || []);
+  const wrap = $("#modal-node-rows");
+  clear(wrap);
+  const nodes = activeNodes();
+  for (const node of nodes) {
+    const granted = Boolean(grant?.all_nodes) || names.has(node.name);
+    const access = el("input", {
+      type: "checkbox",
+      "data-role": "access",
+      "data-node": node.name,
+      checked: granted,
+    });
+    access.disabled = Boolean(grant?.all_nodes);
+    const files = el("input", {
+      type: "checkbox",
+      "data-role": "files",
+      "data-node": node.name,
+      checked: granted && fileNames.has(node.name),
+    });
+    files.disabled = !granted;
+    access.addEventListener("change", () => {
+      if (!access.checked) files.checked = false;
+      files.disabled = !access.checked;
+    });
+    wrap.append(el("tr", {},
+      el("td", {},
+        el("span", { text: node.name }),
+        el("span", { class: "muted", text: node.online ? " · online" : " · offline" })),
+      el("td", {}, access),
+      el("td", {}, files)));
+  }
+  if (!nodes.length) {
+    wrap.append(el("tr", {}, el("td", { colspan: "3", class: "muted", text: "No active nodes." })));
+  }
+  $("#session-modal-hint").textContent =
+    "File transfer is per node and covers both upload and download.";
+}
+
+function readLabelSelector(value) {
+  const labels = {};
+  for (const item of value.split(",").map((part) => part.trim()).filter(Boolean)) {
+    const index = item.indexOf("=");
+    if (index < 1) return null;
+    labels[item.slice(0, index).trim()] = item.slice(index + 1).trim();
+  }
+  return labels;
 }
 
 async function loadOpencodeSessions() {
@@ -337,13 +405,10 @@ async function loadOpencodeSessions() {
   } finally {
     state.opencodeLoading = false;
     renderSessionOptions();
-    renderNodeOptions();
   }
 }
 
 function renderSessions() {
-  renderSessionOptions();
-  renderNodeOptions();
   if (state.opencodeSessions === null && !state.opencodeLoading) loadOpencodeSessions();
   const sessions = state.data.sessions || [];
   $("#default-form select[name=mode]").value = state.data.access.default;
@@ -351,21 +416,37 @@ function renderSessions() {
   clear(wrap);
   const table = el("table", {},
     el("thead", {}, el("tr", {},
-      ...["Session", "Access", "Nodes", "Expires", "Actions"].map((name) => el("th", { text: name })))),
+      ...["Session", "Access", "Nodes", "Files", "Expires", "Actions"].map((name) => el("th", { text: name })))),
     el("tbody", {}));
   for (const grant of sessions) {
     const names = grant.node_names || grant.nodes || grant.node_ids || [];
-    table.tBodies[0].append(el("tr", {},
+    const fileNames = grant.file_node_names || [];
+    const revoke = el("button", {
+      class: "small danger",
+      text: "Revoke",
+      "data-action": "session.revoke",
+      "data-session": grant.session_id,
+    });
+    revoke.addEventListener("click", (event) => event.stopPropagation());
+    const row = el("tr", {
+      class: "clickable",
+      tabindex: "0",
+      "data-session": grant.session_id,
+    },
       el("td", { class: "mono", text: grant.session_id }),
       el("td", { text: grant.all_nodes ? "all nodes" : "selected" }),
       el("td", { text: grant.all_nodes ? "*" : names.join(", ") }),
+      el("td", { text: fileNames.length ? fileNames.join(", ") : "off" }),
       el("td", { text: grant.expires_at ? time(grant.expires_at) : "never" }),
-      el("td", { class: "actions" }, el("button", {
-        class: "small danger",
-        text: "Revoke",
-        "data-action": "session.revoke",
-        "data-session": grant.session_id,
-      }))));
+      el("td", { class: "actions" }, revoke));
+    row.addEventListener("click", () => openSessionModal(grant.session_id));
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openSessionModal(grant.session_id);
+      }
+    });
+    table.tBodies[0].append(row);
   }
   if (!sessions.length) wrap.append(el("p", { class: "muted", text: "No session grants." }));
   else wrap.append(table);
@@ -529,53 +610,105 @@ function wire() {
     }
   });
 
-  $("#grant-form").addEventListener("submit", (event) => {
+  $("#session-new").addEventListener("click", () => openSessionModal(null));
+
+  $("#modal-session-select").addEventListener("change", (event) => {
+    const manual = event.currentTarget.value === "__manual__";
+    $("#modal-manual-field").hidden = !manual;
+    if (manual) $("#modal-session-manual").focus();
+  });
+
+  $("#modal-all-nodes").addEventListener("change", (event) => {
+    const all = event.currentTarget.checked;
+    for (const access of $$("#modal-node-rows input[data-role=access]")) {
+      const files = access.closest("tr").querySelector("input[data-role=files]");
+      if (all) {
+        if (access.dataset.previous === undefined) {
+          access.dataset.previous = access.checked ? "1" : "0";
+        }
+        access.checked = true;
+      } else {
+        access.checked = access.dataset.previous === "1";
+      }
+      access.disabled = all;
+      if (all) {
+        files.disabled = false;
+      } else {
+        if (!access.checked) files.checked = false;
+        files.disabled = !access.checked;
+      }
+    }
+  });
+
+  $("#session-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const manual = form.session_id.value === "__manual__" || !form.session_id.value;
-    const sessionId = manual ? form.session_manual.value.trim() : form.session_id.value;
+    const sessionId = modalSession || (manual ? form.session_manual.value.trim() : form.session_id.value);
     if (!sessionId) {
       message("Choose an OpenCode session or enter a session id.", true);
       return;
     }
-    const nodes = form.all_nodes.checked
+    const allNodes = form.all_nodes.checked;
+    const nodes = allNodes
       ? []
-      : [...form.nodes.selectedOptions].map((option) => option.value);
-    const labels = {};
-    if (!form.all_nodes.checked) {
-      for (const item of form.labels.value.split(",").map((value) => value.trim()).filter(Boolean)) {
-        const index = item.indexOf("=");
-        if (index < 1) {
-          message("Labels must use key=value pairs.", true);
-          return;
-        }
-        labels[item.slice(0, index).trim()] = item.slice(index + 1).trim();
-      }
+      : $$("#modal-node-rows input[data-role=access]")
+          .filter((box) => box.checked)
+          .map((box) => box.dataset.node);
+    const fileNodes = $$("#modal-node-rows input[data-role=files]")
+      .filter((box) => box.checked && !box.disabled)
+      .map((box) => box.dataset.node);
+    const labels = allNodes ? {} : readLabelSelector(form.labels.value);
+    if (labels === null) {
+      message("Labels must use key=value pairs.", true);
+      return;
     }
-    if (!form.all_nodes.checked && !nodes.length && !Object.keys(labels).length) {
+    if (!allNodes && !nodes.length && !Object.keys(labels).length) {
       message("Select at least one node, enter a label selector, or choose All nodes.", true);
       return;
     }
-    run("session.grant", {
-      session_id: sessionId,
-      nodes,
-      labels,
-      all_nodes: form.all_nodes.checked,
-      ttl_seconds: Number(form.ttl_seconds.value) || 0,
-    });
-    form.reset();
-    form.session_manual.value = "";
-    renderSessionOptions();
-    renderNodeOptions();
+    try {
+      await api("/api/action", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "session.grant",
+          session_id: sessionId,
+          nodes,
+          labels,
+          all_nodes: allNodes,
+          file_nodes: fileNodes,
+          ttl_seconds: Number(form.ttl_seconds.value) || 0,
+        }),
+      });
+      closeSessionModal();
+      message("Done");
+      await refresh();
+    } catch (error) {
+      message(error.message, true);
+    }
   });
 
-  $("#session-select").addEventListener("change", (event) => {
-    const manual = event.currentTarget.value === "__manual__";
-    $("#session-manual-field").hidden = !manual;
-    if (manual) $("#session-manual").focus();
+  $("#session-cancel").addEventListener("click", closeSessionModal);
+  $("#session-close").addEventListener("click", closeSessionModal);
+  $("#session-modal").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) closeSessionModal();
   });
 
-  $("#grant-form input[name=all_nodes]").addEventListener("change", renderNodeOptions);
+  $("#session-revoke").addEventListener("click", async () => {
+    if (!modalSession) return;
+    if (!window.confirm("Revoke this session's node access?")) return;
+    try {
+      await api("/api/action", {
+        method: "POST",
+        body: JSON.stringify({ action: "session.revoke", session_id: modalSession }),
+      });
+      closeSessionModal();
+      message("Done");
+      await refresh();
+    } catch (error) {
+      message(error.message, true);
+    }
+  });
 
   $("#default-form").addEventListener("submit", (event) => {
     event.preventDefault();

@@ -240,6 +240,12 @@ its agent; TOCTOU races are possible on an already-compromised node.
 
 - Bulk execution is capped at 20 nodes and re-runs the full grant, status, freeze,
   tripwire, and policy checks independently for every node.
+- File transfer is opt-in per node. A session grant carries a separate file-node
+  list that must be a subset of its access grant (or, for an all-nodes grant, an
+  explicit selection of active nodes); MCP transfers are denied for any node without
+  it, and CLI-origin transfers remain operator actions. Schema v8 migrates existing
+  grants closed, and re-granting access without a file list preserves the current
+  file permissions.
 - File transfer is limited to an allowlist of system roots. It denies account
   stores, SSH/GPG/cloud credential directories, private-key file names, caps each
   file at 512 KiB, resolves symlinks before checking the allowlist, verifies SHA-256

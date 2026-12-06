@@ -148,3 +148,37 @@ def test_file_get_failure_is_a_tool_error(monkeypatch):
         "remote_get_file", {"node": "node-a", "path": "/etc/shadow"}, "ses_test"
     )
     assert result["isError"] is True
+
+
+def test_file_tools_surface_the_per_node_permission_error(monkeypatch):
+    seen = {}
+
+    def control(payload, timeout):
+        seen.update(payload)
+        return {
+            "ok": False,
+            "error": (
+                "file transfer is not enabled for node node-a; "
+                "enable it on the Sessions page"
+            ),
+        }
+
+    monkeypatch.setattr(mcp, "_control", control)
+    for tool, arguments in (
+        ("remote_get_file", {"node": "node-a", "path": "/tmp/note.txt"}),
+        (
+            "remote_put_file",
+            {
+                "node": "node-a",
+                "path": "/tmp/note.txt",
+                "content_base64": "aGk=",
+                "sha256": "0" * 64,
+                "mode": 0o600,
+            },
+        ),
+    ):
+        result = mcp._call_tool(tool, arguments, "ses_test")
+        assert result["isError"] is True
+        assert "not enabled" in result["content"][0]["text"]
+        assert seen["actor"] == "mcp"
+        assert seen["session_id"] == "ses_test"

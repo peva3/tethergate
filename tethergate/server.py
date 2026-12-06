@@ -2114,7 +2114,7 @@ class TethergateServer:
         action: str,
     ) -> dict[str, Any]:
         try:
-            return self._action_node(identifier, actor, session_id)
+            node = self._action_node(identifier, actor, session_id)
         except StoreError as exc:
             if "frozen" not in str(exc).lower():
                 raise
@@ -2131,6 +2131,26 @@ class TethergateServer:
                 },
             )
             raise
+        if actor == "mcp" and not self.store.session_can_file(
+            session_id or "", node["id"]
+        ):
+            reason = (
+                f"file transfer is not enabled for node {node['name']}; "
+                "enable it on the Sessions page"
+            )
+            self.audit(
+                actor=actor,
+                node_id=node["id"],
+                action=action,
+                outcome="denied",
+                payload={
+                    "session_id": session_id,
+                    "reason": reason,
+                    "rule": "file-access",
+                },
+            )
+            raise StoreError(reason)
+        return node
 
     def get_file(
         self,
@@ -2719,7 +2739,13 @@ class TethergateServer:
             for node_id in grant["node_ids"]:
                 node = self.store.get_node(node_id)
                 names.append(node["name"] if node else node_id)
-            result.append({**grant, "node_names": names})
+            file_names: list[str] = []
+            for node_id in grant["file_node_ids"]:
+                node = self.store.get_node(node_id)
+                file_names.append(node["name"] if node else node_id)
+            result.append(
+                {**grant, "node_names": names, "file_node_names": file_names}
+            )
         return result
 
     def grant_session_control(
@@ -2729,6 +2755,7 @@ class TethergateServer:
         all_nodes: bool = False,
         nodes: list[str] | None = None,
         labels: dict[str, str] | None = None,
+        file_nodes: list[str] | None = None,
         ttl_seconds: int = 0,
         label: str | None = None,
     ) -> dict[str, Any]:
@@ -2742,6 +2769,7 @@ class TethergateServer:
                 "all_nodes": all_nodes,
                 "nodes": list(nodes or []),
                 "labels": dict(labels or {}),
+                "file_nodes": list(file_nodes or []),
                 "ttl_seconds": ttl_seconds,
             },
         )
@@ -2750,6 +2778,7 @@ class TethergateServer:
             all_nodes=all_nodes,
             node_ids=nodes,
             labels=labels,
+            file_node_ids=file_nodes,
             ttl_seconds=ttl_seconds,
             label=label,
         )
@@ -2757,6 +2786,10 @@ class TethergateServer:
         for node_id in grant["node_ids"]:
             node = self.store.get_node(node_id)
             names.append(node["name"] if node else node_id)
+        file_names: list[str] = []
+        for node_id in grant["file_node_ids"]:
+            node = self.store.get_node(node_id)
+            file_names.append(node["name"] if node else node_id)
         self.audit(
             actor="operator:local",
             node_id=None,
@@ -2766,10 +2799,11 @@ class TethergateServer:
                 "session_id": session_id,
                 "all_nodes": grant["all_nodes"],
                 "nodes": names,
+                "files": file_names,
                 "expires_at": grant["expires_at"],
             },
         )
-        return {**grant, "node_names": names}
+        return {**grant, "node_names": names, "file_node_names": file_names}
 
     def revoke_session_control(self, session_id: str) -> dict[str, Any]:
         if self.store.get_default_access() == "all":
@@ -3210,6 +3244,11 @@ class TethergateServer:
                     labels={str(k): str(v) for k, v in labels.items()}
                     if labels
                     else None,
+                    file_nodes=(
+                        [str(node) for node in message["file_nodes"]]
+                        if message.get("file_nodes") is not None
+                        else None
+                    ),
                     ttl_seconds=int(message.get("ttl_seconds", 0)),
                     label=message.get("label"),
                 ),

@@ -129,29 +129,11 @@
         </form>
       </div>
       <div class="box">
-        <h2>Grant access</h2>
-        <form id="grant-form" class="grant-form">
-          <label class="field">OpenCode session
-            <select name="session_id" id="session-select" aria-label="OpenCode session" required>
-              <option value="">Loading sessions…</option>
-            </select>
-          </label>
-          <label class="field" id="session-manual-field" hidden>Manual session id
-            <input name="session_manual" id="session-manual" placeholder="ses_…" autocomplete="off">
-          </label>
-          <label class="field">Nodes
-            <select name="nodes" id="node-select" multiple size="6" aria-label="Nodes"></select>
-          </label>
-          <label class="field">Or label selector
-            <input name="labels" placeholder="role=web,site=prod" autocomplete="off">
-          </label>
-          <div class="row wrap grant-options">
-            <label class="check"><input name="all_nodes" type="checkbox"> All nodes</label>
-            <input name="ttl_seconds" type="number" min="0" value="0" aria-label="TTL seconds">
-            <button type="submit">Grant</button>
-          </div>
-          <p id="session-hint" class="muted"></p>
-        </form>
+        <div class="row wrap">
+          <button type="button" id="session-new">Grant session access</button>
+          <p class="muted">Click a session row to edit its nodes and file-transfer permissions.</p>
+        </div>
+        <p class="muted">File transfer is off unless it is ticked for a node. One tick allows both upload and download on that node.</p>
       </div>
       <div id="sessions-list" class="table-wrap"></div>
     </section>
@@ -178,6 +160,46 @@
       <div id="audit-list" class="table-wrap"></div>
     </section>
   </main>
+
+  <div id="session-modal" class="overlay" hidden>
+    <form id="session-form" class="modal-card" role="dialog" aria-modal="true" aria-labelledby="session-modal-title">
+      <div class="modal-head">
+        <h2 id="session-modal-title">Session access</h2>
+        <button type="button" class="ghost small" id="session-close" aria-label="Close">Close</button>
+      </div>
+      <p id="session-id-label" class="mono" hidden></p>
+      <label class="field" id="session-picker-field">OpenCode session
+        <select name="session_id" id="modal-session-select" aria-label="OpenCode session"></select>
+      </label>
+      <p id="session-picker-hint" class="muted"></p>
+      <label class="field" id="modal-manual-field" hidden>Manual session id
+        <input name="session_manual" id="modal-session-manual" placeholder="ses_…" autocomplete="off">
+      </label>
+      <label class="check"><input name="all_nodes" id="modal-all-nodes" type="checkbox"> All active nodes</label>
+      <div class="modal-nodes">
+        <table>
+          <thead>
+            <tr><th>Node</th><th>Access</th><th>Files</th></tr>
+          </thead>
+          <tbody id="modal-node-rows"></tbody>
+        </table>
+      </div>
+      <div class="row wrap">
+        <label class="field">Expires in seconds (0 = never)
+          <input name="ttl_seconds" type="number" min="0" value="0" aria-label="TTL seconds">
+        </label>
+        <label class="field">Add nodes matching labels (optional)
+          <input name="labels" placeholder="role=web,site=prod" autocomplete="off">
+        </label>
+      </div>
+      <p id="session-modal-hint" class="muted"></p>
+      <div class="row wrap modal-actions">
+        <button type="submit">Save</button>
+        <button type="button" class="danger" id="session-revoke">Revoke</button>
+        <button type="button" class="ghost" id="session-cancel">Cancel</button>
+      </div>
+    </form>
+  </div>
 
   <div id="login" class="overlay" hidden>
     <form id="login-form" class="login-card">

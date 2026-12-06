@@ -91,3 +91,46 @@ def test_session_grant_label_selector_is_sent(monkeypatch, capsys):
     assert cli._cmd_session_grant(args) == 0
     assert seen["labels"] == {"role": "web", "site": "lab"}
     assert "node-a" in capsys.readouterr().out
+
+
+def test_session_grant_sends_file_nodes_only_when_requested(monkeypatch, capsys):
+    seen = []
+
+    def control(payload, **_kwargs):
+        seen.append(payload)
+        return {
+            "session_id": payload["session_id"],
+            "all_nodes": False,
+            "node_names": ["node-a"],
+            "file_node_names": payload.get("file_nodes") or [],
+        }
+
+    monkeypatch.setattr(cli, "control_data", control)
+    base = dict(
+        session="ses_file-cli",
+        all_nodes=False,
+        node=["node-a"],
+        label_selector=[],
+        ttl=0,
+        label=None,
+        socket=None,
+    )
+
+    assert cli._cmd_session_grant(Namespace(**base)) == 0
+    assert "file_nodes" not in seen[-1]
+    assert "File transfer: none" in capsys.readouterr().out
+
+    assert cli._cmd_session_grant(Namespace(**base, file_node=["node-a"])) == 0
+    assert seen[-1]["file_nodes"] == ["node-a"]
+    assert "File transfer: node-a" in capsys.readouterr().out
+
+    assert (
+        cli._cmd_session_grant(
+            Namespace(**base, file_node=["node-a"], no_file_transfer=True)
+        )
+        == 2
+    )
+    assert "choose --file-node or --no-file-transfer" in capsys.readouterr().err
+
+    assert cli._cmd_session_grant(Namespace(**base, no_file_transfer=True)) == 0
+    assert seen[-1]["file_nodes"] == []

@@ -419,6 +419,11 @@ class _WebHandler(BaseHTTPRequestHandler):
             return self.app.control("fleet.delete", id=_text(payload.get("id"), "id", required=True))
         if action == "session.grant":
             nodes = _text_list(payload.get("nodes"))
+            file_nodes = (
+                _text_list(payload.get("file_nodes"))
+                if "file_nodes" in payload
+                else None
+            )
             labels = payload.get("labels") or None
             if labels is not None and not isinstance(labels, dict):
                 raise ValueError("labels must be an object")
@@ -431,6 +436,7 @@ class _WebHandler(BaseHTTPRequestHandler):
                 nodes=nodes,
                 labels={str(k): str(v) for k, v in labels.items()} if labels else None,
                 all_nodes=all_nodes,
+                file_nodes=file_nodes,
                 ttl_seconds=_int(payload.get("ttl_seconds"), "ttl_seconds", default=0, low=0, high=31536000),
                 label=_text(payload.get("label"), "label", required=False),
             )

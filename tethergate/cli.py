@@ -344,13 +344,18 @@ def _cmd_session_list(args: argparse.Namespace) -> int:
     if not grants:
         print("No explicit session grants.")
         return 0
-    print(f"{'SESSION':<42} {'SCOPE':<24} {'EXPIRES':<21} UPDATED")
+    print(
+        f"{'SESSION':<42} {'SCOPE':<24} {'FILES':<24} "
+        f"{'EXPIRES':<21} UPDATED"
+    )
     for grant in grants:
         scope = "all nodes" if grant.get("all_nodes") else ", ".join(
             grant.get("node_names") or []
         )
+        files = ", ".join(grant.get("file_node_names") or []) or "none"
         print(
             f"{grant.get('session_id', ''):<42} {scope:<24} "
+            f"{files:<24} "
             f"{_format_time(grant.get('expires_at')):<21} "
             f"{_format_time(grant.get('updated_at'))}"
         )
@@ -374,23 +379,34 @@ def _cmd_session_grant(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    data = control_data(
-        {
-            "cmd": "sessions.grant",
-            "session_id": args.session,
-            "all_nodes": args.all_nodes,
-            "nodes": args.node or [],
-            "labels": selectors or None,
-            "ttl_seconds": args.ttl,
-            "label": args.label,
-        },
-        socket_path=args.socket,
-        timeout=15,
-    )
+    file_nodes = getattr(args, "file_node", None) or []
+    no_files = getattr(args, "no_file_transfer", False)
+    if no_files and file_nodes:
+        print(
+            "error: choose --file-node or --no-file-transfer, not both",
+            file=sys.stderr,
+        )
+        return 2
+    message = {
+        "cmd": "sessions.grant",
+        "session_id": args.session,
+        "all_nodes": args.all_nodes,
+        "nodes": args.node or [],
+        "labels": selectors or None,
+        "ttl_seconds": args.ttl,
+        "label": args.label,
+    }
+    if no_files:
+        message["file_nodes"] = []
+    elif file_nodes:
+        message["file_nodes"] = file_nodes
+    data = control_data(message, socket_path=args.socket, timeout=15)
     scope = "all nodes" if data.get("all_nodes") else ", ".join(
         data.get("node_names") or []
     )
     print(f"Granted {scope} to {data.get('session_id')}.")
+    files = ", ".join(data.get("file_node_names") or []) or "none"
+    print(f"File transfer: {files}")
     print(f"Expires: {_format_time(data.get('expires_at'))}")
     return 0
 
@@ -418,7 +434,8 @@ def _cmd_access_show(args: argparse.Namespace) -> int:
         scope = "all nodes" if grant.get("all_nodes") else ", ".join(
             grant.get("node_names") or []
         )
-        print(f"  {grant.get('session_id')}: {scope}")
+        files = ", ".join(grant.get("file_node_names") or []) or "none"
+        print(f"  {grant.get('session_id')}: {scope} (file transfer: {files})")
     return 0
 
 
@@ -701,6 +718,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="KEY=VALUE",
         help="grant every active node with this label (repeatable)",
+    )
+    session_grant.add_argument(
+        "--file-node",
+        action="append",
+        help="allow file upload/download on this node (repeatable)",
+    )
+    session_grant.add_argument(
+        "--no-file-transfer",
+        action="store_true",
+        help="disable file transfer on every node for this session",
     )
     session_grant.add_argument(
         "--ttl", type=int, default=0, help="expiry in seconds (default: no expiry)"

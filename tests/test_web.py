@@ -516,3 +516,63 @@ def test_web_freeze_labels_and_audit_search(tmp_path):
         assert status == 200
     finally:
         server.stop()
+
+
+def test_web_session_grant_forwards_file_nodes(tmp_path):
+    calls = []
+
+    def control(payload):
+        calls.append(payload)
+        return _fake_control(payload)
+
+    server = WebUiServer(
+        "127.0.0.1", 0, "secret", tmp_path / "control.sock", control=control
+    )
+    server.start()
+    try:
+        status, _, _ = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={
+                "action": "session.grant",
+                "session_id": "ses_file-web",
+                "nodes": ["node-a"],
+                "file_nodes": ["node-a"],
+                "ttl_seconds": 0,
+            },
+        )
+        assert status == 200
+        assert calls[-1]["file_nodes"] == ["node-a"]
+
+        status, _, _ = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={
+                "action": "session.grant",
+                "session_id": "ses_file-web",
+                "nodes": ["node-a"],
+            },
+        )
+        assert status == 200
+        assert calls[-1]["file_nodes"] is None
+
+        status, _, _ = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={
+                "action": "session.grant",
+                "session_id": "ses_file-web",
+                "nodes": ["node-a"],
+                "file_nodes": [],
+            },
+        )
+        assert status == 200
+        assert calls[-1]["file_nodes"] == []
+    finally:
+        server.stop()

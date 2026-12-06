@@ -705,3 +705,39 @@ verification step before the release is tagged.
   version 0.5.0, 6 active / 6 online, and `frozen: false`; the live DB migrated to
   **schema 7** with `audit.session_id` and `entry_hmac`, 0 empty row HMACs, and
   `audit verify` reporting a valid 499-entry chain.
+
+## Session File-Transfer Permissions — 0.6.0
+
+Goal: replace the implicit "any granted node can transfer files" rule with an
+explicit per-node file-transfer permission that operators set from the Sessions
+page, and turn the Sessions page into a click-to-edit popup.
+
+| ID | Status | Task |
+| --- | --- | --- |
+| F1 | ✅ | Schema v8: add `session_grants.file_node_ids` (JSON list) with migration and fail-closed default |
+| F2 | ✅ | Store: accept, validate, preserve, and report per-node file permissions; clean them on node removal; add `session_can_file` |
+| F3 | ✅ | Server: pass file nodes through `sessions.grant`, audit them, and deny MCP file transfer when the node is not file-enabled |
+| F4 | ✅ | Web API + CLI: accept `file_nodes` / `--file-node`, show file-enabled nodes in `session list` |
+| F5 | ✅ | Web UI: click a session row to open an edit popup with access and file-transfer checkboxes per node |
+| F6 | ✅ | Tests: store, server integration, MCP denial, web payload, migration |
+| F7 | ✅ | Docs: README, SECURITY, OPENCODE, FLEET, CHANGELOG, TODO evidence |
+| F8 | ✅ | Bump to 0.6.0, rebuild Docker, live verification |
+| F9 | ✅ | Commit, push, publish `opencode-tethergate@0.6.0` to npm |
+
+### Evidence
+
+- Schema is **v8**; `session_grants.file_node_ids` defaults to `[]`, and the
+  migration adds it closed for every existing grant.
+- `file_nodes` must be a subset of the session's access grant. All-nodes grants
+  store an explicit selection, so newly enrolled nodes are not file-enabled.
+- Omitting `file_nodes` on re-grant preserves the current file list (filtered to
+  still-granted, active nodes); sending `[]` clears it.
+- MCP `remote_get_file`/`remote_put_file` deny a node without the permission,
+  audit `rule=file-access`, and the error reaches the tool as `isError`.
+- The web UI Sessions table lists **Access**, **Nodes**, and **Files**; clicking a
+  row opens a popup with per-node Access and Files checkboxes. The old inline
+  grant form is gone.
+- `session list` and `access show` report file-enabled nodes; `session grant`
+  supports `--file-node` and `--no-file-transfer`.
+- Verification: **318 Python tests** and **61 Node tests** pass; ruff, compileall,
+  shell/JS syntax, and `git diff --check` are clean.

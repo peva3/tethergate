@@ -130,6 +130,25 @@ p.error { color: var(--danger); }
 }
 .alert.error { border-color: #5c2b32; background: #29161a; color: var(--danger); }
 
+.modal-card {
+  width: min(700px, 100%); max-height: calc(100vh - 40px); overflow: auto;
+  display: grid; gap: 14px; padding: 22px;
+  border: 1px solid var(--line); border-radius: 14px;
+  background: linear-gradient(180deg, var(--panel), var(--panel-2));
+  box-shadow: 0 30px 80px #0008;
+}
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.modal-head h2 { margin: 0; }
+.modal-nodes { border: 1px solid var(--line); border-radius: 8px; max-height: 330px; overflow: auto; }
+.modal-nodes table { min-width: 0; }
+.modal-nodes th, .modal-nodes td { padding: 8px 10px; }
+.modal-nodes th:nth-child(2), .modal-nodes th:nth-child(3),
+.modal-nodes td:nth-child(2), .modal-nodes td:nth-child(3) { width: 74px; text-align: center; }
+.modal-nodes input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.modal-actions { justify-content: flex-end; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: #141b24; }
+tr.clickable:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: -2px; }
 .overlay {
   position: fixed; inset: 0; display: grid; place-items: center;
   background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(8px);
