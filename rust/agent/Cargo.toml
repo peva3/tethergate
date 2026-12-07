@@ -1,0 +1,15 @@
+[package]
+name = "tethergate-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tethergate-agent"
+path = "src/main.rs"
+
+[dependencies]
+tethergate-policy = { path = "../policy" }
+tethergate-tripwire = { path = "../tripwire" }
+serde_json.workspace = true

@@ -787,10 +787,10 @@ Locked decisions:
 | R1b | ⬜ | Capture the same probe on a Flint 3 (or confirm the equivalents from firmware docs) |
 | R1c | ✅ | Recovery flash wrote parameter/uboot/boot/rootfs/oem only and skipped `userdata`, so `/userdata` and the overlay survived; overlay-formatting updates still need `doctor`/reinstall |
 | R1d | ✅ | RM1 pilot: 0.6.1 installed under `S99`, rebooted, file transfer verified, then upgraded to 0.6.2 via installer and server update |
-| R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
-| R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
-| R4 | ⬜ | Write the ADR: Rust, static musl, platform profiles, fail-closed unknown, dual-run migration |
-| R5 | ⬜ | Decide cert/key storage per profile, including excluding keys from `sysupgrade` backups |
+| R2 | ✅ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
+| R3 | ✅ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
+| R4 | ✅ | Write the ADR: Rust, static musl, platform profiles, fail-closed unknown, dual-run migration |
+| R5 | ✅ | Decide cert/key storage per profile, including excluding keys from `sysupgrade` backups |
 
 #### RM1 probe findings — 2026-12-07
 
@@ -951,6 +951,17 @@ Implementation progress (2026-12-07):
   kvmd hook, then removes the release directory. Covered by
   `test_busybox_uninstall_removes_hook_and_home`.
 - README documents the `bash` requirement for the installer.
+
+### Rust preflight (2026-12-07)
+
+- R2: `rust/fixtures/protocol.jsonl` holds 17 canonical messages; proto tests decode
+  every fixture and enforce the 2 MiB / 256-message limits.
+- R3: `rust/Cargo.toml` workspace (`proto`, `policy`, `tripwire`, `agent`), edition
+  2021, MSRV 1.85, MIT; `cargo test` green (policy 3, proto 4, tripwire 1).
+- R4: `docs/adr/0001-rust-agent.md` records the static musl decision, platform
+  profiles, and the parity gate.
+- R5: key storage is node-generated, `0600`/`0700`, under the platform state dir, and
+  excluded from OpenWrt sysupgrade backups.
 
 ### Phase R1 — Core runtime
 

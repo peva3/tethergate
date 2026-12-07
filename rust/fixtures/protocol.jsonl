@@ -1,0 +1,17 @@
+{"type":"hello","protocol_version":1,"node_id":"9fe50ae3-98b7-4ba0-b386-559147868b23","node_name":"rm1","hostname":"glkvm","agent_version":"0.6.3","agent_bundle":"2fa3bd18","csr_renewal":true,"facts":{"os":"Buildroot 2018.02-rc3","kernel":"4.19.111","arch":"armv7l","cpu_count":4,"memory_mb":973,"disk_free_mb":1024,"disk_total_mb":1085,"uptime_seconds":120}}
+{"type":"hello_ack","node_id":"9fe50ae3-98b7-4ba0-b386-559147868b23","node_name":"rm1","server_version":"0.6.3","protocol_version":1,"server_time":1796606720}
+{"type":"heartbeat","ts":1796606735,"facts":{"arch":"armv7l","kernel":"4.19.111","uptime_seconds":135}}
+{"type":"exec","request_id":"req-exec-1","command":"id -u","timeout_seconds":30}
+{"type":"result","request_id":"req-exec-1","allowed":true,"exit_code":0,"stdout":"0\n","stderr":"","duration_ms":12,"timed_out":false,"truncated":false}
+{"type":"result","request_id":"req-exec-2","allowed":false,"exit_code":null,"stdout":"","stderr":"sysupgrade is blocked by policy","duration_ms":1,"timed_out":false,"truncated":false,"reason":"sysupgrade is blocked by policy","rule":"deny-executable"}
+{"type":"file_get","request_id":"req-file-1","path":"/etc/hostname"}
+{"type":"file_put","request_id":"req-file-2","path":"/tmp/tethergate.txt","content":"cm0xIGZpbGUgdHJhbnNmZXIgb2sK","sha256":"fc6930c5e801ef1aa119c4dbec082296fd63171531b8dd265c71d70ff90bc647","mode":420}
+{"type":"result","request_id":"req-file-1","ok":true,"path":"/etc/hostname","size":5,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","content":"Z2xrdm4K"}
+{"type":"result","request_id":"req-file-2","ok":false,"error":"sha256 mismatch"}
+{"type":"renew_cert","request_id":"req-renew-1","csr":"-----BEGIN CERTIFICATE REQUEST-----\nMIIB\n-----END CERTIFICATE REQUEST-----\n"}
+{"type":"renew_cert_result","request_id":"req-renew-1","ok":true,"certificate":"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"}
+{"type":"update_agent","version":"0.6.3","sha256":"2fa3bd18","bundle":"ZmFrZQ=="}
+{"type":"update_result","version":"0.6.3","ok":true}
+{"type":"rollback_agent"}
+{"type":"uninstall","request_id":"req-uninstall-1"}
+{"type":"uninstall_result","request_id":"req-uninstall-1","uninstall_ok":true}
