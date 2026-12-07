@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::platform;
+
 use tethergate_policy::{evaluate, SAFE_PATH};
 use tethergate_tripwire::detect;
 
@@ -47,6 +49,34 @@ enum Resolved {
 pub fn execute_command(command: &str, timeout_seconds: u64) -> Value {
     let started = Instant::now();
     let timeout = timeout_seconds.clamp(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS);
+
+    let platform = platform::detect();
+    if platform == platform::Platform::Unknown {
+        return json!({
+            "allowed": false,
+            "reason": "this node platform is not recognised; command execution is disabled",
+            "rule": "platform",
+            "exit_code": null,
+            "stdout": "",
+            "stderr": "this node platform is not recognised; command execution is disabled",
+            "duration_ms": elapsed_ms(started),
+            "timed_out": false,
+            "truncated": false,
+        });
+    }
+    if let Some(reason) = platform::denied_on(platform, command) {
+        return json!({
+            "allowed": false,
+            "reason": reason,
+            "rule": "platform-protected",
+            "exit_code": null,
+            "stdout": "",
+            "stderr": reason,
+            "duration_ms": elapsed_ms(started),
+            "timed_out": false,
+            "truncated": false,
+        });
+    }
 
     let decision = evaluate(command);
     if !decision.allowed {

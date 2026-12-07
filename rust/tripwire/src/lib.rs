@@ -718,15 +718,14 @@ fn detect_argv(argv: &[String], resolve_paths: bool, read_files: bool) -> Option
             {
                 return Some(format!("container host namespace ({value})"));
             }
-            if value.starts_with("--pid=")
+            if (value.starts_with("--pid=")
                 || value.starts_with("--net=")
                 || value.starts_with("--userns=")
                 || value.starts_with("--ipc=")
-                || value.starts_with("--uts=")
+                || value.starts_with("--uts="))
+                && value.split_once('=').map(|(_, rest)| rest) == Some("host")
             {
-                if value.split_once('=').map(|(_, rest)| rest) == Some("host") {
-                    return Some(format!("container host namespace ({value})"));
-                }
+                return Some(format!("container host namespace ({value})"));
             }
             let mut source: Option<&str> = None;
             if matches!(value.as_str(), "-v" | "--volume" | "--mount") && index + 1 < args.len() {
@@ -935,13 +934,13 @@ fn detect_argv(argv: &[String], resolve_paths: bool, read_files: bool) -> Option
 
     if executable == "pkill" || executable == "pgrep" {
         for (index, value) in args.iter().enumerate() {
-            if (value == "-f" || value == "--full") && index + 1 < args.len() {
-                if args[index + 1]
+            if (value == "-f" || value == "--full")
+                && index + 1 < args.len()
+                && args[index + 1]
                     .chars()
                     .any(|c| ".*+?[](){}|^$\\".contains(c))
-                {
-                    return Some("process match uses a regular expression".to_string());
-                }
+            {
+                return Some("process match uses a regular expression".to_string());
             }
         }
         return None;

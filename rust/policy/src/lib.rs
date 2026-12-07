@@ -815,7 +815,12 @@ fn check_dest(
         return check_paths(&[target.to_string()], resolve_paths, rule, "destination");
     }
     if let Some(last) = values.last() {
-        return check_paths(&[last.clone()], resolve_paths, rule, "destination");
+        return check_paths(
+            std::slice::from_ref(last),
+            resolve_paths,
+            rule,
+            "destination",
+        );
     }
     None
 }
@@ -1533,16 +1538,14 @@ fn handle_service(argv: &[String]) -> Option<Decision> {
     if matches!(
         action.as_str(),
         "stop" | "restart" | "reload" | "force-reload"
-    ) {
-        if CRITICAL_UNITS
-            .iter()
-            .any(|critical| unit.contains(&critical.to_lowercase()))
-        {
-            return Some(Decision::deny(
-                "access-preservation",
-                format!("blocked: service {unit} {action}"),
-            ));
-        }
+    ) && CRITICAL_UNITS
+        .iter()
+        .any(|critical| unit.contains(&critical.to_lowercase()))
+    {
+        return Some(Decision::deny(
+            "access-preservation",
+            format!("blocked: service {unit} {action}"),
+        ));
     }
     None
 }

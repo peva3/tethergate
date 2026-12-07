@@ -34,7 +34,11 @@ stop() {
   for proc in /proc/[0-9]*; do
     pid=${proc#/proc/}
     exe=$(readlink "$proc/exe" 2>/dev/null) || continue
-    [ "$exe" = "$BIN" ] && kill "$pid" 2>/dev/null || true
+    # A binary replaced in place shows up as "<path> (deleted)"; it is still the
+    # agent and must be stopped.
+    case "$exe" in
+      "$BIN"|"$BIN (deleted)") kill "$pid" 2>/dev/null || true ;;
+    esac
   done
   rm -f "$PIDFILE"
   echo "tethergate-agent: stopped"

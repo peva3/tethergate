@@ -1,0 +1,77 @@
+# Rust node agent
+
+The Rust agent is the static replacement for the Python node agent. It speaks the
+same protocol, reads the same `agent.json`, and enforces the same command floor.
+It is built as a single musl binary with no runtime dependency on Python,
+OpenSSL, or a package manager.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `proto/` | NDJSON framing, size caps, and fixture tests |
+| `policy/` | Command safety floor and shell-word evaluation |
+| `tripwire/` | Read/command tripwire patterns |
+| `agent/` | Runtime: TLS, exec, files, facts, renewal, update, CLI |
+| `fixtures/` | Protocol and policy conformance corpora |
+| `packaging/` | systemd unit, BusyBox supervisor, build and install scripts |
+
+## Build
+
+```bash
+cargo build -p tethergate-agent --release --target armv7-unknown-linux-musleabihf
+./packaging/build-release.sh     # all targets + SHA256SUMS
+```
+
+Cross compilers live at `/opt/musl-cross` (armv7) and `/opt/musl-cross-aarch64`.
+The release profile is size-optimized (`opt-level = "z"`, LTO, stripped).
+
+## Deploy
+
+systemd hosts keep the existing enrollment and only swap the runtime:
+
+```bash
+./packaging/install-systemd.sh ./target/x86_64-unknown-linux-musl/release/tethergate-agent
+```
+
+BusyBox hosts (GL.iNet RM1) use `/userdata/tethergate/bin/tethergate-agent` with
+`packaging/run-rust.sh` as the supervisor. The RM1 hook is
+`/etc/kvmd/user/scripts/S99tethergate`.
+
+## CLI
+
+```bash
+tethergate-agent run --config /etc/tethergate-agent/agent.json [--verbose]
+tethergate-agent status [--config PATH]
+tethergate-agent doctor [--config PATH]
+tethergate-agent policy-check 'rm -rf /'
+tethergate-agent version
+```
+
+## Platform profiles
+
+`debian`, `openwrt`, `buildroot-kvm`, and `unknown`. Detection is automatic
+(`/etc/init.d/rcS`, `/etc/kvmd`, `/etc/os-release`); `TETHER_PLATFORM` overrides
+it for tests. `unknown` refuses to execute commands. Router profiles protect
+`uci`/`opkg` changes and the kvmd management plane.
+
+## Self-update
+
+The server sends a gzip tarball containing a `tethergate-agent` binary. The agent
+verifies the bundle SHA-256, stages the binary, keeps the previous one as
+`tethergate-agent.prev`, and exits so the supervisor restarts it. Rollback
+restores `.prev`.
+
+## Tests
+
+```bash
+cargo test --workspace
+```
+
+`proto` runs a deterministic 20,000-input robustness pass over the codec;
+`tripwire/tests/parity.rs` replays the 265-case Python policy corpus.
+
+## Status
+
+Working on rm1 (armv7l, Buildroot) for exec, file transfer, and policy denial.
+systemd deployment and the 72-hour soak are tracked in `TODO.md` (R32-R35).

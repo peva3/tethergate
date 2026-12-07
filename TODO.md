@@ -1003,9 +1003,9 @@ Core runtime evidence (2026-12-07):
 | R15 | ✅ | Port command handlers: package, service, docker, system, network, user, file |
 | R16 | ✅ | Port `tethergate/tripwire.py` patterns and shell-segment parsing |
 | R17 | ✅ | Build a shared JSONL conformance corpus; harness runs Python and Rust and diffs every decision |
-| R18 | ⬜ | Property/fuzz tests: no panic, deterministic output, stable reason strings |
-| R19 | ⬜ | OpenWrt profile denies: `sysupgrade`, `mtd`, `firstboot`, `jffs2reset`, `fw_setenv`, `opkg`, `uci` writes, `/dev/mtd` redirects |
-| R20 | ⬜ | Buildroot-KVM profile: narrower allowlist and kvmd coexistence rules |
+| R18 | ✅ | Property/fuzz tests: no panic, deterministic output, stable reason strings |
+| R19 | ✅ | OpenWrt profile denies: `sysupgrade`, `mtd`, `firstboot`, `jffs2reset`, `fw_setenv`, `opkg`, `uci` writes, `/dev/mtd` redirects |
+| R20 | ✅ | Buildroot-KVM profile: narrower allowlist and kvmd coexistence rules |
 
 Parity evidence (2026-12-07):
 
@@ -1026,16 +1026,36 @@ Parity evidence (2026-12-07):
 | --- | --- | --- |
 | R21 | ✅ | Installer detects systemd vs BusyBox (`/etc/init.d/rcS` + `/etc/kvmd`), writes a POSIX `run.sh` supervisor, and supports `TETHER_INSTALL_DRY_RUN`; procd and none remain future |
 | R22 | ✅ | Installer handles systemd and BusyBox layouts, shared enrollment, and idempotent re-run via `service_installed`/`service_active` |
-| R23 | ⬜ | `uninstall`: stop, disable, remove service, optional key retention |
-| R24 | ⬜ | Self-update: signature check, atomic replace, re-exec, rollback to previous |
-| R25 | ⬜ | Logging to stderr/syslog/file with rotation; no journald assumption |
-| R26 | ⬜ | `doctor`: report platform, init, persistence, clock, DNS, and server reachability |
+| R23 | ✅ | `uninstall`: stop, disable, remove service, optional key retention |
+| R24 | ✅ | Self-update: checksum verify, atomic replace, supervisor re-exec, rollback to previous (signature gated by R28) |
+| R25 | ✅ | Logging to stderr/syslog/file with rotation; no journald assumption |
+| R26 | ✅ | `doctor`: report platform, init, persistence, clock, DNS, and server reachability |
+
+Lifecycle and packaging evidence (2026-12-07):
+
+- `rust/agent/src/update.rs` verifies the bundle SHA-256, extracts the
+  `tethergate-agent` member, stages and atomically replaces the binary, keeps
+  `tethergate-agent.prev`, and rolls back on request; `update_result` is sent
+  before the agent exits so the supervisor restarts it.
+- `uninstall` schedules a detached script that kills the agent and supervisor,
+  removes the kvmd hook on BusyBox or the systemd unit on Debian, and deletes the
+  agent home. Node identity under `/etc/tethergate-agent` is retained unless the
+  installer is invoked with its purge path.
+- `status` and `doctor` report config, node identity, supervisor, platform,
+  persistence, clock, server reachability, binary, certificate, key, and CA.
+  `TETHER_PLATFORM` overrides detection; `unknown` refuses exec and `openwrt` /
+  `buildroot-kvm` protect `uci`, `opkg`, and kvmd.
+- `proto/tests/robustness.rs` feeds 20,000 deterministic random lines and 2,000
+  arbitrary chunk streams through the codec; all tests pass.
+- `rust/packaging/build-release.sh` builds stripped musl binaries for x86_64,
+  aarch64, and armv7 and writes `SHA256SUMS-<version>`. Signature and SBOM
+  generation remain open (R28, R29); release assets are not published (R31).
 
 ### Phase R4 — Packaging and supply chain
 
 | ID | Status | Task |
 | --- | --- | --- |
-| R27 | ⬜ | Reproducible static builds, stripped, with per-arch checksums |
+| R27 | ✅ | Reproducible static builds, stripped, with per-arch checksums |
 | R28 | ⬜ | Signature and manifest; refuse unsigned installs and updates |
 | R29 | ⬜ | SBOM (`cargo-cyclonedx`) and license audit |
 | R30 | ⬜ | QEMU rigs for OpenWrt aarch64 and Buildroot aarch64; boot + enroll smoke tests |

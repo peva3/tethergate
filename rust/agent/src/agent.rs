@@ -8,11 +8,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::config::Config;
-use crate::{exec, facts, files, logging, renewal, sys, tls};
+use crate::{exec, facts, files, logging, renewal, sys, tls, update};
 
 const PROTOCOL_VERSION: u64 = 1;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
-const STUB_ERROR: &str = "not implemented in the Rust agent yet";
 
 struct RenewalState {
     request: Option<renewal::Request>,
@@ -186,33 +185,105 @@ fn handle_message(
         }
         "exec" => handle_exec(connection, busy, message)?,
         "file_get" | "file_put" => handle_file(connection, message)?,
-        "update_agent" | "rollback_agent" => {
+        "update_agent" => {
             let request_id = string_field(&message, "request_id");
-            logging::warn("agent update is not implemented in the Rust agent yet");
-            send(
-                connection,
-                &json!({
-                    "type": "update_result",
-                    "request_id": request_id,
-                    "update_ok": false,
-                    "ok": false,
-                    "error": format!("agent update is {STUB_ERROR}"),
-                }),
-            )?;
+            let version = string_field(&message, "version");
+            let sha = message
+                .get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let bundle = message
+                .get("bundle")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            match update::install(&bundle, &sha) {
+                Ok(()) => {
+                    logging::info(format!("agent update installed: {version}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": true,
+                            "version": version,
+                        }),
+                    )?;
+                    sys::request_stop();
+                }
+                Err(error) => {
+                    logging::warn(format!("agent update failed: {error}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": false,
+                            "error": error,
+                        }),
+                    )?;
+                }
+            }
+        }
+        "rollback_agent" => {
+            let request_id = string_field(&message, "request_id");
+            match update::rollback() {
+                Ok(()) => {
+                    logging::info("agent rollback installed");
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": true,
+                            "version": env!("CARGO_PKG_VERSION"),
+                        }),
+                    )?;
+                    sys::request_stop();
+                }
+                Err(error) => {
+                    logging::warn(format!("agent rollback failed: {error}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": false,
+                            "error": error,
+                        }),
+                    )?;
+                }
+            }
         }
         "uninstall" => {
             let request_id = string_field(&message, "request_id");
-            logging::warn("agent uninstall is not implemented in the Rust agent yet");
-            send(
-                connection,
-                &json!({
-                    "type": "uninstall_result",
-                    "request_id": request_id,
-                    "uninstall_ok": false,
-                    "ok": false,
-                    "error": format!("agent uninstall is {STUB_ERROR}"),
-                }),
-            )?;
+            match update::schedule_uninstall(std::process::id()) {
+                Ok(()) => {
+                    logging::info("agent uninstall scheduled");
+                    send(
+                        connection,
+                        &json!({
+                            "type": "uninstall_result",
+                            "request_id": request_id,
+                            "uninstall_ok": true,
+                        }),
+                    )?;
+                    sys::request_stop();
+                }
+                Err(error) => {
+                    logging::warn(format!("agent uninstall failed: {error}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "uninstall_result",
+                            "request_id": request_id,
+                            "uninstall_ok": false,
+                            "error": error,
+                        }),
+                    )?;
+                }
+            }
         }
         "renew_cert_result" => {
             if handle_renewal_result(config, renewal_state, &message) {
