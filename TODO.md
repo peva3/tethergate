@@ -1027,7 +1027,7 @@ Parity evidence (2026-12-07):
 | R21 | ✅ | Installer detects systemd vs BusyBox (`/etc/init.d/rcS` + `/etc/kvmd`), writes a POSIX `run.sh` supervisor, and supports `TETHER_INSTALL_DRY_RUN`; procd and none remain future |
 | R22 | ✅ | Installer handles systemd and BusyBox layouts, shared enrollment, and idempotent re-run via `service_installed`/`service_active` |
 | R23 | ✅ | `uninstall`: stop, disable, remove service, optional key retention |
-| R24 | ✅ | Self-update: checksum verify, atomic replace, supervisor re-exec, rollback to previous (signature gated by R28) |
+| R24 | ⬜ | Self-update: agent-side checksum verify, atomic replace, rollback, and supervisor re-exec are implemented; the server still pushes only the Python bundle, so Rust artifacts need per-architecture delivery before `node update` works |
 | R25 | ✅ | Logging to stderr/syslog/file with rotation; no journald assumption |
 | R26 | ✅ | `doctor`: report platform, init, persistence, clock, DNS, and server reachability |
 

@@ -57,10 +57,16 @@ it for tests. `unknown` refuses to execute commands. Router profiles protect
 
 ## Self-update
 
-The server sends a gzip tarball containing a `tethergate-agent` binary. The agent
-verifies the bundle SHA-256, stages the binary, keeps the previous one as
+The agent accepts a gzip tarball containing a `tethergate-agent` binary, verifies
+the bundle SHA-256, stages the binary, keeps the previous one as
 `tethergate-agent.prev`, and exits so the supervisor restarts it. Rollback
 restores `.prev`.
+
+Rust artifact delivery is not wired into the server yet: `tethergate node update`
+still sends the Python bundle, which the Rust agent refuses because it contains no
+`tethergate-agent` member. Update Rust nodes with the installer
+(`TETHER_INSTALL_UPGRADE=1 bash`) until the server can publish per-architecture
+artifacts (the release binaries exceed the control-channel message limit).
 
 ## Tests
 
