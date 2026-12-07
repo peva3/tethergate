@@ -94,7 +94,8 @@ done
 if [ "$INIT" = systemd ]; then
   command -v systemctl >/dev/null 2>&1 || die "missing required command: systemctl"
 fi
-python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' \
+PYTHON="$(command -v python3)"
+"$PYTHON" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' \
   || die "Python 3.10 or newer is required"
 case "$(uname -m)" in
   x86_64|aarch64|arm64|armv7l|armv7) ;;
@@ -259,6 +260,7 @@ chmod 0600 "$CONFIG"
 
 if [ "$INIT" = systemd ]; then
   install -m 0644 "$CURRENT/tethergate-agent.service" "$SERVICE"
+  sed -i "s#/usr/bin/python3#$PYTHON#" "$SERVICE"
   systemctl daemon-reload
   systemctl enable tethergate-agent.service >/dev/null 2>&1 \
     || die "failed to enable tethergate-agent.service"

@@ -12,7 +12,7 @@ publishing details.
 
 | Version | Supported |
 | --- | --- |
-| 0.4.x | Yes |
+| 0.6.x | Yes |
 | 0.3.x and older | No |
 
 Only the latest release receives security fixes. Node agents are updated by the
@@ -49,7 +49,7 @@ it does not make root safe.
 | OpenCode model and MCP client | Untrusted tool caller. Has no grant/revoke tool and cannot answer permission prompts. |
 | Model shell with the same OS user as the plugin | Not a security boundary. Permission prompts protect the plugin/RPC authorization path only; a same-user process can call the CLI, write a script, read files, or use Docker. Run OpenCode as a dedicated unprivileged user without Docker access if the model itself is untrusted. |
 | Network peer on LAN/Tailscale | Untrusted until mTLS client cert + active node row. |
-| Enrolled node | Trusted to enforce policy, but assumed compromiseable; revocable. |
+| Enrolled node | Trusted to enforce policy, but assumed compromisable; revocable. |
 | Docker host / kernel | Trusted. Host root can read keys and bypass everything. |
 
 ## Transport security
@@ -269,7 +269,7 @@ The Compose service uses:
 - read-only root filesystem,
 - `cap_drop: ALL`,
 - `no-new-privileges`,
-- named volumes only for `/data` and `/run/tethergate`,
+- named volumes only for `/data`, `/run/tethergate`, and the `/artifacts` update volume,
 - a healthcheck through the local control socket.
 
 Host networking means the server sees the host's interfaces. The bind policy is the

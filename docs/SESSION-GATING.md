@@ -106,6 +106,7 @@ CREATE TABLE session_grants (
   session_id TEXT PRIMARY KEY,
   all_nodes INTEGER NOT NULL DEFAULT 0,
   node_ids TEXT NOT NULL DEFAULT '[]',
+  file_node_ids TEXT NOT NULL DEFAULT '[]',
   label TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -116,7 +117,9 @@ CREATE TABLE session_grants (
 `meta` key `session_default_access` is `deny` (default) or `all`. No session
 row means the default applies. `all_nodes=1` means every currently and
 future-enrolled node. `node_ids` stores node ids, not names, so a rename does
-not silently move a grant.
+not silently move a grant. `file_node_ids` lists the nodes whose file transfer is
+enabled for that session; it is empty by default, and an empty list means uploads and
+downloads are refused even when exec is granted.
 
 ## Semantics
 
@@ -139,10 +142,10 @@ supported operator path is the permission-gated OpenCode plugin.
 
 ### The limits of a same-user UI gate
 
-**Same-user limitation:** the socket trusts the local OS user. The plugin's
-Local shell commands are not inspected, and every UI action asks through OpenCode
-permissions, but the plugin cannot distinguish the plugin from a script run by a
-model that already has the same OS user. A model that can write files or run a shell
+**Same-user limitation:** the socket trusts the local OS user. The plugin does not
+inspect local shell commands, and every UI action asks through OpenCode permissions,
+but the plugin cannot distinguish the plugin from a script run by a model that
+already has the same OS user. A model that can write files or run a shell
 as that user can use the CLI directly. For a genuinely untrusted model, run OpenCode
 as a dedicated unprivileged user without Docker socket access, and keep the node hard
 floor as the last line of defense. Do not run OpenCode as root on a host that also
@@ -155,7 +158,7 @@ The supported surface is the OpenCode plugin, not the CLI:
 ```text
 /tethergate                     show this session's access
 /tethergate grant all
-/tethergate grant workstation,workstation
+/tethergate grant workstation
 /tethergate revoke
 /tethergate default deny
 /tethergate default all --yes

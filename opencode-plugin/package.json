@@ -1,6 +1,6 @@
 {
   "name": "opencode-tethergate",
-  "version": "0.6.0",
+  "version": "0.6.5",
   "type": "module",
   "description": "OpenCode plugin for Tethergate: secure remote node access over mutual TLS",
   "license": "MIT",

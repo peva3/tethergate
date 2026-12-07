@@ -14,12 +14,41 @@ pub const TRANSFER_MAX_BYTES: usize = 512 * 1024;
 
 pub const FILE_ROOTS: &[&str] = &["/tmp", "/var/log", "/home", "/root", "/srv", "/opt", "/etc"];
 
+/// Writes are narrower than reads: no system configuration, binaries, logs,
+/// root dotfiles, or platform management paths.
+pub const FILE_WRITE_ROOTS: &[&str] = &["/tmp", "/var/tmp", "/home", "/srv"];
+
+const SHELL_STARTUP_FILES: &[&str] = &[
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".profile",
+    ".zshrc",
+    ".zprofile",
+    ".kshrc",
+    ".cshrc",
+    ".tcshrc",
+];
+
 pub const FILE_DENY_PREFIXES: &[&str] = &[
     "/etc/tethergate-agent",
+    "/etc/kvmd",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.cache",
+    "/etc/dropbear",
     "/etc/shadow",
     "/etc/gshadow",
     "/etc/passwd",
     "/etc/group",
+    "/etc/shadow-",
+    "/etc/gshadow-",
+    "/etc/passwd-",
+    "/etc/group-",
+    "/etc/security",
+    "/etc/pam.d",
+    "/etc/apt/auth.conf",
+    "/etc/apt/auth.conf.d",
     "/etc/sudoers",
     "/etc/sudoers.d",
     "/etc/ssh",
@@ -70,6 +99,10 @@ const SECRET_COMPONENTS: &[&str] = &[
 ];
 
 pub fn safe_path(raw: &str) -> Result<PathBuf, String> {
+    safe_path_for(raw, false)
+}
+
+pub fn safe_path_for(raw: &str, write: bool) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.contains('\0') {
         return Err("invalid path".to_string());
     }
@@ -80,7 +113,8 @@ pub fn safe_path(raw: &str) -> Result<PathBuf, String> {
     let normalized = normalize(original)?;
     let text = normalized.to_string_lossy();
 
-    if !FILE_ROOTS
+    let roots = if write { FILE_WRITE_ROOTS } else { FILE_ROOTS };
+    if !roots
         .iter()
         .any(|root| text == *root || text.starts_with(&format!("{root}/")))
     {
@@ -109,6 +143,9 @@ pub fn safe_path(raw: &str) -> Result<PathBuf, String> {
         .unwrap_or_default();
     if name == "authorized_keys" || name == "known_hosts" || name.starts_with("id_") {
         return Err("path contains credential material".to_string());
+    }
+    if write && SHELL_STARTUP_FILES.contains(&name.as_str()) {
+        return Err("path is a shell startup file".to_string());
     }
     let suffix = normalized
         .extension()
@@ -204,7 +241,7 @@ pub fn write_file(
     expected_sha256: &str,
     mode: u32,
 ) -> Result<Value, String> {
-    let path = safe_path(raw)?;
+    let path = safe_path_for(raw, true)?;
     if !(0o600..=0o644).contains(&mode) {
         return Err("mode must be between 0600 and 0644".to_string());
     }
@@ -320,6 +357,22 @@ mod tests {
         ));
         fs::create_dir_all(&path).expect("temp dir");
         path
+    }
+
+    #[test]
+    fn writes_are_confined_and_deny_persistence_paths() {
+        for raw in [
+            "/etc/pam.d/common-auth",
+            "/root/.bashrc",
+            "/var/log/syslog",
+            "/opt/tethergate-agent/bin/tethergate-agent",
+            "/home/user/.bashrc",
+            "/home/user/.profile",
+        ] {
+            assert!(safe_path_for(raw, true).is_err(), "must deny write {raw}");
+        }
+        assert!(safe_path_for("/tmp/tethergate-write.txt", true).is_ok());
+        assert!(safe_path_for("/srv/data/report.txt", true).is_ok());
     }
 
     #[test]

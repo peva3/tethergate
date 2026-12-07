@@ -584,11 +584,44 @@ pub fn is_protected_path(raw: &str, resolve_paths: bool) -> bool {
         return is_protected_static(&static_prefix(&normalized));
     }
     if resolve_paths {
-        if let Ok(real) = std::fs::canonicalize(&normalized) {
-            return is_protected_static(&real.to_string_lossy());
+        if let Some(real) = resolve_existing_prefix(&normalized) {
+            return is_protected_static(&real);
         }
     }
     is_protected_static(&normalized)
+}
+
+/// Resolve the deepest existing ancestor, then re-append the missing suffix.
+///
+/// A missing leaf makes `canonicalize` fail with `ENOENT`; falling back to the
+/// lexical path would let `ln -s / /tmp/x` turn `/tmp/x/etc/cron.d/pwn` into a
+/// protected write while the check still sees an unprotected `/tmp` path.
+fn resolve_existing_prefix(path: &str) -> Option<String> {
+    let mut candidate = path.trim_end_matches('/').to_string();
+    if candidate.is_empty() {
+        candidate.push('/');
+    }
+    let mut suffix: Vec<String> = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&candidate) {
+            let mut resolved = real.to_string_lossy().into_owned();
+            for part in suffix.iter().rev() {
+                if !resolved.ends_with('/') {
+                    resolved.push('/');
+                }
+                resolved.push_str(part);
+            }
+            return Some(normalize_posix(&resolved));
+        }
+        let trimmed = candidate.trim_end_matches('/');
+        let (parent, name) = trimmed.rsplit_once('/')?;
+        suffix.push(name.to_string());
+        candidate = if parent.is_empty() {
+            "/".to_string()
+        } else {
+            parent.to_string()
+        };
+    }
 }
 
 fn option_value<'a>(argv: &'a [String], names: &[&str]) -> Option<&'a str> {
@@ -2104,62 +2137,107 @@ fn handle_sed_awk(argv: &[String], resolve_paths: bool, _enforce_exec: bool) -> 
 }
 
 /// Minimal `fnmatch.fnmatchcase` implementation for unit/package patterns.
+///
+/// Iterative with single-star backtracking: patterns come from command
+/// arguments (for example a `systemctl` unit name), so the matcher must not
+/// recurse once per character and overflow the worker stack.
 fn fnmatch(pattern: &str, name: &str) -> bool {
+    const MAX_PATTERN_CHARS: usize = 4096;
+    const MAX_WILDCARDS: usize = 1024;
+    if pattern.chars().count() > MAX_PATTERN_CHARS {
+        return false;
+    }
+    if pattern.chars().filter(|c| *c == '*' || *c == '?').count() > MAX_WILDCARDS {
+        return false;
+    }
     let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.chars().collect();
-    fn helper(pattern: &[char], name: &[char]) -> bool {
-        let Some(&first) = pattern.first() else {
-            return name.is_empty();
-        };
-        match first {
-            '*' => {
-                for index in 0..=name.len() {
-                    if helper(&pattern[1..], &name[index..]) {
-                        return true;
+    let mut p = 0usize;
+    let mut n = 0usize;
+    let mut star: Option<usize> = None;
+    let mut resume = 0usize;
+    while n < name.len() {
+        if p < pattern.len() {
+            match pattern[p] {
+                '*' => {
+                    star = Some(p);
+                    resume = n;
+                    p += 1;
+                    continue;
+                }
+                '?' => {
+                    p += 1;
+                    n += 1;
+                    continue;
+                }
+                '[' => {
+                    if let Some((matched, next)) = bracket(&pattern, p, name[n]) {
+                        if matched {
+                            p = next;
+                            n += 1;
+                            continue;
+                        }
+                    } else if name[n] == '[' {
+                        p += 1;
+                        n += 1;
+                        continue;
                     }
                 }
-                false
+                other if other == name[n] => {
+                    p += 1;
+                    n += 1;
+                    continue;
+                }
+                _ => {}
             }
-            '?' => !name.is_empty() && helper(&pattern[1..], &name[1..]),
-            '[' => {
-                if name.is_empty() {
-                    return false;
-                }
-                let mut index = 1;
-                let mut negated = false;
-                if pattern.get(index).is_some_and(|c| *c == '!' || *c == '^') {
-                    negated = true;
-                    index += 1;
-                }
-                let start = index;
-                let mut end = index;
-                while end < pattern.len() && pattern[end] != ']' {
-                    end += 1;
-                }
-                if end >= pattern.len() {
-                    return name[0] == '[' && helper(&pattern[1..], &name[1..]);
-                }
-                let mut matched = false;
-                let mut cursor = start;
-                while cursor < end {
-                    if cursor + 2 < end && pattern[cursor + 1] == '-' {
-                        if name[0] >= pattern[cursor] && name[0] <= pattern[cursor + 2] {
-                            matched = true;
-                        }
-                        cursor += 3;
-                    } else {
-                        if name[0] == pattern[cursor] {
-                            matched = true;
-                        }
-                        cursor += 1;
-                    }
-                }
-                matched != negated && helper(&pattern[end + 1..], &name[1..])
+        }
+        match star {
+            Some(index) => {
+                resume += 1;
+                p = index + 1;
+                n = resume;
             }
-            other => !name.is_empty() && name[0] == other && helper(&pattern[1..], &name[1..]),
+            None => return false,
         }
     }
-    helper(&pattern, &name)
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+/// Parse a `[...]` class at `start`, returning `(matches, index after ']')`.
+fn bracket(pattern: &[char], start: usize, ch: char) -> Option<(bool, usize)> {
+    let mut index = start + 1;
+    let mut negated = false;
+    if pattern.get(index).is_some_and(|c| *c == '!' || *c == '^') {
+        negated = true;
+        index += 1;
+    }
+    let begin = index;
+    let mut end = index;
+    while end < pattern.len() && pattern[end] != ']' {
+        end += 1;
+    }
+    if end >= pattern.len() || end == begin {
+        return None;
+    }
+    let mut matched = false;
+    let mut cursor = begin;
+    while cursor < end {
+        if cursor + 2 < end && pattern[cursor + 1] == '-' {
+            if ch >= pattern[cursor] && ch <= pattern[cursor + 2] {
+                matched = true;
+            }
+            cursor += 3;
+        } else {
+            if ch == pattern[cursor] {
+                matched = true;
+            }
+            cursor += 1;
+        }
+    }
+    Some((matched != negated, end + 1))
 }
 
 #[cfg(test)]
@@ -2195,6 +2273,28 @@ mod tests {
         assert!(evaluate("id -u").allowed);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn resolves_symlinked_ancestors_for_missing_leaves() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("tg-policy-{}", std::process::id()));
+        let link = root.join("escape");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("temp dir");
+        symlink("/", &link).expect("symlink");
+        let target = link.join("etc/cron.d/pwn");
+        assert!(
+            is_protected_path(&target.to_string_lossy(), true),
+            "symlinked ancestor must resolve into /etc"
+        );
+        assert!(!is_protected_path(
+            &link.join("tmp/plain.txt").to_string_lossy(),
+            true
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn fnmatch_handles_globs() {
         assert!(fnmatch("tethergate*", "tethergate-agent"));
@@ -2203,5 +2303,16 @@ mod tests {
         assert!(fnmatch("a?c", "abc"));
         assert!(fnmatch("[ab]bc", "abc"));
         assert!(!fnmatch("[!a]bc", "abc"));
+        assert!(fnmatch("*", "anything"));
+        assert!(fnmatch("a*b*c", "axxbyyc"));
+        assert!(fnmatch("[a-c]x", "bx"));
+    }
+
+    #[test]
+    fn fnmatch_is_iterative_for_hostile_patterns() {
+        let hostile = "*".repeat(20_000);
+        assert!(!fnmatch(&hostile, "tethergate-agent.service"));
+        let long_name = "a".repeat(50_000);
+        assert!(fnmatch("*a", &long_name));
     }
 }

@@ -445,7 +445,7 @@ class _WebHandler(BaseHTTPRequestHandler):
                 "sessions.revoke",
                 session_id=_text(payload.get("session_id"), "session_id", required=True),
             )
-            if not revoked:
+            if revoked.get("revoked") is not True:
                 raise ValueError("no grant exists for that session")
             return revoked
         if action == "default.set":
@@ -504,9 +504,10 @@ class _WebHandler(BaseHTTPRequestHandler):
                 timeout=90,
             )
         if action == "file.put":
-            content = _text(
-                payload.get("content_base64"), "content_base64", required=True
-            )
+            raw_content = payload.get("content_base64")
+            if not isinstance(raw_content, str):
+                raise ValueError("content_base64 is required")
+            content = raw_content.strip()
             checksum = _text(payload.get("sha256"), "sha256", required=False)
             if not checksum:
                 try:

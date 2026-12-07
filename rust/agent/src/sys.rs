@@ -38,6 +38,27 @@ pub fn running_as_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// Lower process resource limits before any command can run: no core dumps
+/// (which would capture key material), a bounded file size, and caps on file
+/// descriptors and processes. Errors are ignored because the same limits are
+/// also set by the systemd unit or the BusyBox supervisor.
+pub fn apply_resource_limits() {
+    fn limit(resource: u32, value: libc::rlim_t) {
+        let limits = libc::rlimit {
+            rlim_cur: value,
+            rlim_max: value,
+        };
+        // SAFETY: setrlimit only reads the provided struct.
+        unsafe {
+            libc::setrlimit(resource as _, &limits);
+        }
+    }
+    limit(libc::RLIMIT_CORE, 0);
+    limit(libc::RLIMIT_FSIZE, 256 * 1024 * 1024);
+    limit(libc::RLIMIT_NOFILE, 1024);
+    limit(libc::RLIMIT_NPROC, 512);
+}
+
 /// True when `path` is a mount point. Used before deleting a command's
 /// temporary working directory: a command must not be able to trick the agent
 /// into recursively deleting a filesystem it mounted there.

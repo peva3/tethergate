@@ -65,6 +65,12 @@ WRAPPERS = {
     "flock",
     "xargs",
     "logsave",
+    "setarch",
+    "linux32",
+    "linux64",
+    "time",
+    "unbuffer",
+    "dbus-run-session",
     "script",
     "screen",
     "tmux",
@@ -120,7 +126,9 @@ _CODE_RE = (
         rf"(?:unlinkSync|rmSync|rmdirSync|removeSync)\s*\([^)]*['\"]/(?:{_PROTECTED})"
     ),
 )
-_REDIRECT_RE = re.compile(rf">\s*/(?:{_PROTECTED})(?:/|\s|$)")
+_REDIRECT_RE = re.compile(
+    rf"(?:>>?|&>|>\|)\s*['\"]?/(?:{_PROTECTED})(?:/|\b|['\"]|\s|$)"
+)
 _PIPE_SHELL_RE = re.compile(r"\|\s*(?:ba|z|k|da)?sh\b")
 _DANGEROUS_ENV = re.compile(
     r"^(?:LD_|PYTHON|PERL5|RUBY|NODE_|BASH_ENV$|ENV$|GIT_|SSH_|SHELLOPTS$|"
@@ -385,6 +393,22 @@ def _detect_argv(
         return None
 
     if executable in INTERPRETERS:
+        in_place = any(
+            value == "--in-place"
+            or value.startswith("--in-place=")
+            or (
+                value.startswith("-")
+                and not value.startswith("--")
+                and "i" in value[1:]
+            )
+            for value in args
+        )
+        if in_place:
+            for value in args:
+                if value.startswith("-") or value == "inplace":
+                    continue
+                if is_protected_path(value, resolve_paths=resolve_paths):
+                    return "interpreter edits a protected path in place"
         for index, value in enumerate(args):
             attached = None
             for flag in ("-c", "-e", "-E", "-r"):
@@ -450,6 +474,20 @@ def _detect_argv(
                     resolve_paths=resolve_paths,
                     read_files=read_files,
                 )
+        return None
+
+    if executable == "setarch":
+        parts = [value for value in args if not value.startswith("-")]
+        if len(parts) > 1:
+            inner = " ".join(shlex.quote(value) for value in parts[1:])
+            denial = _denial(inner, resolve_paths=resolve_paths)
+            if denial:
+                return f"wrapper payload ({denial})"
+            return _detect_argv(
+                shlex.split(inner, posix=True),
+                resolve_paths=resolve_paths,
+                read_files=read_files,
+            )
         return None
 
     if executable in WRAPPERS:
@@ -540,6 +578,16 @@ def _detect_argv(
         return None
 
     if executable in AWK:
+        if any(
+            value == "--in-place"
+            or (value.startswith("-") and not value.startswith("--") and "i" in value[1:])
+            for value in args
+        ) and any(
+            is_protected_path(value, resolve_paths=resolve_paths)
+            for value in args
+            if not value.startswith("-")
+        ):
+            return "awk in-place write targets a protected path"
         joined = " ".join(args)
         if re.search(
             r"\bsystem\s*\(|getline|\|\s*['\"]?(?:ba|z|k|da)?sh|@(?:load|include|namespace)\b|(?:^|[;{}])\s*[\"]",

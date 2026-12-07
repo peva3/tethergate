@@ -4,6 +4,51 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.5] - 2026-12-07
+
+Hardening release from five independent security, logic, bug, and documentation
+sweeps.
+
+### Security
+
+- A dispatch lock now serializes grant, status, and freeze revalidation with the
+  send, and freeze/revoke/retire/delete take the same lock. File transfer rechecks
+  the per-node file permission inside the lock.
+- Audit hardening: schema downgrades are refused once `audit_hardened` is set,
+  backfill only signs rows without an HMAC and rejects a tampered state HMAC, long
+  session ids are normalized into both the column and the HMAC, timestamps are
+  monotonic, and the prune cutoff is read under the write lock.
+- Tripwire and policy deny quoted redirects, transparent exec wrappers, interpreter
+  in-place edits, and router flash commands. The Rust agent reads script files and
+  resolves symlinked ancestors before the protected-path check.
+- File writes are limited to `/tmp`, `/var/tmp`, `/home`, and `/srv`; shell startup
+  files, `/etc/kvmd`, `/etc/ld.so.conf*`, `/etc/dropbear`, `/etc/pam.d`,
+  `/etc/security`, and backup account stores are refused on Python and Rust agents.
+- The web UI refuses a non-loopback plain-HTTP bind without
+  `TETHER_WEB_ALLOW_INSECURE=1`; an unauthenticated control socket must be `0600`
+  inside a private directory; the Rust agent rejects unsigned legacy updates, sets
+  resource limits, stages updates in a private `0700` directory, validates the
+  certificate/key pair at startup, and uninstalls through a transient unit.
+
+### Fixed
+
+- A timed-out dispatch stores an indeterminate idempotent result instead of
+  abandoning the key; replay re-reads the node before replaying.
+- Shutdown drains in-flight request handlers before closing the store.
+- Restore runs through `docker compose run` and targets the real project volume.
+- The plugin allows 150 s for `node update|rollback|uninstall`, audit export sorts
+  across pages, label selectors are trimmed, zero-byte uploads are accepted, and a
+  blank label no longer clears an existing grant note.
+- The web UI prevents double submits, hides Revoke under default-all, ignores row
+  keydowns from buttons, manages modal focus, disables "Run now" when auto-update is
+  off, and announces alerts.
+- The installer resolves `python3` with `command -v` instead of assuming
+  `/usr/bin/python3`.
+- Documentation corrections: security version table, backup encryption claim,
+  installer pin location, plugin shell-guard claims, ADR BusyBox version, command
+  policy examples, protected trees, audit-failure wording, `/artifacts` volume,
+  session-gating grants table, and freeze wording.
+
 ## [0.6.4] - 2026-12-07
 
 ### Added

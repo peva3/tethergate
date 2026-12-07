@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::platform;
 
 use tethergate_policy::{evaluate, SAFE_PATH};
-use tethergate_tripwire::detect;
+use tethergate_tripwire::detect_with;
 
 pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 pub const MIN_TIMEOUT_SECONDS: u64 = 1;
@@ -93,7 +93,7 @@ pub fn execute_command(command: &str, timeout_seconds: u64) -> Value {
         });
     }
 
-    if let Some(reason) = detect(command) {
+    if let Some(reason) = detect_with(command, true, true) {
         return json!({
             "allowed": true,
             "tripwire": true,

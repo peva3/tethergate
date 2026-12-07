@@ -314,6 +314,32 @@ class Store:
                 "SELECT value FROM meta WHERE key='schema_version'"
             ).fetchone()
             previous_version = int(row["value"]) if row is not None else None
+            hardened = self._db.execute(
+                "SELECT value FROM meta WHERE key='audit_hardened'"
+            ).fetchone()
+            if (
+                hardened is not None
+                and previous_version is not None
+                and previous_version < SCHEMA_VERSION
+            ):
+                raise StoreError(
+                    "database schema was downgraded; refusing to open a "
+                    "hardened audit store"
+                )
+            if (
+                hardened is None
+                and previous_version is not None
+                and previous_version == SCHEMA_VERSION
+                and self._db.execute(
+                    "SELECT 1 FROM meta WHERE key='audit_state_hmac'"
+                ).fetchone()
+                is not None
+            ):
+                # Databases sealed before the flag existed are hardened too.
+                self._db.execute(
+                    "INSERT INTO meta(key,value) VALUES('audit_hardened','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+                )
             if audit_added or (
                 previous_version is not None and previous_version < 7
             ):
@@ -327,6 +353,10 @@ class Store:
                 self._db.execute(
                     "UPDATE meta SET value=? WHERE key='schema_version'",
                     (str(SCHEMA_VERSION),),
+                )
+                self._db.execute(
+                    "INSERT INTO meta(key,value) VALUES('audit_hardened','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
                 )
             elif int(row["value"]) != SCHEMA_VERSION:
                 raise StoreError(
@@ -769,7 +799,11 @@ class Store:
         return [_decode_node(row) for row in rows]
 
     def select_nodes(self, labels: dict[str, str]) -> list[dict[str, Any]]:
-        wanted = {str(k).lower(): str(v) for k, v in labels.items() if str(k)}
+        wanted = {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in labels.items()
+            if str(k).strip()
+        }
         if not wanted:
             raise StoreError("at least one label selector is required")
         result: list[dict[str, Any]] = []
@@ -1085,6 +1119,9 @@ class Store:
                     "SELECT id FROM nodes WHERE status='active'"
                 ).fetchall()
             }
+            resolved = [
+                value for value in dict.fromkeys(resolved) if value in active_ids
+            ]
             resolved_files = [
                 value for value in dict.fromkeys(resolved_files)
                 if value in active_ids
@@ -1096,6 +1133,8 @@ class Store:
                 "ON CONFLICT(session_id) DO UPDATE SET "
                 "all_nodes=excluded.all_nodes, node_ids=excluded.node_ids, "
                 "file_node_ids=excluded.file_node_ids, label=excluded.label, "
+                "label=CASE WHEN excluded.label IS NULL OR excluded.label=''"
+                " THEN session_grants.label ELSE excluded.label END, "
                 "updated_at=excluded.updated_at, expires_at=excluded.expires_at",
                 (
                     session_id,
@@ -1124,11 +1163,17 @@ class Store:
     def get_session_grant(self, session_id: str) -> dict[str, Any] | None:
         session_id = self._validate_session_id(session_id)
         if self.get_default_access() == "all":
+            with self._lock:
+                row = self._db.execute(
+                    "SELECT file_node_ids FROM session_grants WHERE session_id=?",
+                    (session_id,),
+                ).fetchone()
+            explicit_files = json.loads(row["file_node_ids"] or "[]") if row else []
             return {
                 "session_id": session_id,
                 "all_nodes": True,
                 "node_ids": [],
-                "file_node_ids": [],
+                "file_node_ids": explicit_files,
                 "label": "default: all sessions",
                 "source": "default",
                 "expires_at": None,
@@ -1326,20 +1371,23 @@ class Store:
             _trim_audit(payload), sort_keys=True, separators=(",", ":"), default=str
         )
         encrypted = encrypt_text(self._fernet, body)
-        now = int(time.time())
+        session_id = payload.get("session_id")
+        normalized_session = str(session_id)[:160] if session_id else None
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 meta = self._audit_meta()
                 self._check_audit_state(meta)
                 last = self._db.execute(
-                    "SELECT entry_hash FROM audit ORDER BY id DESC LIMIT 1"
+                    "SELECT entry_hash,ts FROM audit ORDER BY id DESC LIMIT 1"
                 ).fetchone()
                 prev = last["entry_hash"] if last else GENESIS_HASH
+                now = int(time.time())
+                if last is not None:
+                    now = max(now, int(last["ts"]) + 1)
                 entry_hash = self._hash_entry(
                     prev, now, actor, node_id, action, outcome, encrypted
                 )
-                session_id = payload.get("session_id")
                 cursor = self._db.execute(
                     "INSERT INTO audit"
                     "(ts,actor,node_id,session_id,action,outcome,payload,prev_hash,"
@@ -1348,13 +1396,13 @@ class Store:
                         now,
                         actor,
                         node_id,
-                        str(session_id)[:160] if session_id else None,
+                        normalized_session,
                         action,
                         outcome,
                         encrypted,
                         prev,
                         entry_hash,
-                        self._audit_entry_hmac(entry_hash, session_id or ""),
+                        self._audit_entry_hmac(entry_hash, normalized_session or ""),
                     ),
                 )
                 count = self._db.execute(
@@ -1370,6 +1418,7 @@ class Store:
                         ("audit_head", entry_hash),
                         ("audit_count", str(count)),
                         ("audit_state_hmac", state_hmac),
+                        ("audit_hardened", "1"),
                     ),
                 )
                 self._db.execute("COMMIT")
@@ -1441,8 +1490,13 @@ class Store:
 
     def _backfill_audit_hmac(self) -> None:
         meta = self._audit_meta()
+        if meta.get("audit_state_hmac"):
+            # A present anchor must verify before any migration touches rows;
+            # otherwise a rewritten chain could be re-signed with the real key.
+            self._check_audit_state(meta)
         rows = self._db.execute(
-            "SELECT id,entry_hash,session_id FROM audit ORDER BY id"
+            "SELECT id,entry_hash,session_id FROM audit "
+            "WHERE entry_hmac='' ORDER BY id"
         ).fetchall()
         if rows:
             self._db.executemany(
@@ -1457,7 +1511,9 @@ class Store:
                     for row in rows
                 ],
             )
-        if meta.get("audit_head"):
+        if rows and meta.get("audit_head") and not meta.get("audit_state_hmac"):
+            # Legacy databases predate the anchor; seal the state once. After
+            # this, deleting the anchor is detectable and rollback is refused.
             self._db.execute(
                 "INSERT INTO meta(key,value) VALUES('audit_state_hmac',?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -1651,10 +1707,10 @@ class Store:
         if older_than_seconds <= 0:
             return 0
         keep = max(1, min(int(keep), 100000))
-        cutoff = int(time.time()) - int(older_than_seconds)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                cutoff = int(time.time()) - int(older_than_seconds)
                 meta = self._audit_meta()
                 self._check_audit_state(meta)
                 latest = self._db.execute(
@@ -1715,6 +1771,7 @@ class Store:
                         ("audit_count", str(remaining)),
                         ("audit_head", new_head),
                         ("audit_state_hmac", state_hmac),
+                        ("audit_hardened", "1"),
                     ),
                 )
                 self._db.execute("COMMIT")

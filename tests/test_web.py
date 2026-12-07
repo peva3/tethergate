@@ -576,3 +576,62 @@ def test_web_session_grant_forwards_file_nodes(tmp_path):
         assert calls[-1]["file_nodes"] == []
     finally:
         server.stop()
+
+
+def test_web_session_revoke_requires_actual_revocation(tmp_path):
+    calls = []
+
+    def control(payload):
+        calls.append(payload)
+        return {"revoked": False}
+
+    server = WebUiServer(
+        "127.0.0.1", 0, "secret", tmp_path / "control.sock", control=control
+    )
+    server.start()
+    try:
+        status, _, body = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={"action": "session.revoke", "session_id": "ses_missing"},
+        )
+        assert status == 400
+        assert "no grant exists" in _body(body)["error"]
+        assert calls == [{"cmd": "sessions.revoke", "session_id": "ses_missing"}]
+    finally:
+        server.stop()
+
+
+def test_web_file_put_accepts_an_empty_payload(tmp_path):
+    import hashlib
+
+    calls = []
+
+    def control(payload):
+        calls.append(payload)
+        return {"ok": True, "path": payload["path"], "size": 0}
+
+    server = WebUiServer(
+        "127.0.0.1", 0, "secret", tmp_path / "control.sock", control=control
+    )
+    server.start()
+    try:
+        status, _, _ = _response(
+            server.port,
+            "/api/action",
+            method="POST",
+            token="secret",
+            body={
+                "action": "file.put",
+                "node": "node-a",
+                "path": "/tmp/empty.txt",
+                "content_base64": "",
+            },
+        )
+        assert status == 200
+        assert calls[-1]["content"] == ""
+        assert calls[-1]["sha256"] == hashlib.sha256(b"").hexdigest()
+    finally:
+        server.stop()

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
 
-import { formatError, runCommand, setupTethergate } from "./setup.js"
+import { formatError, runCommand, runnerTimeout, setupTethergate } from "./setup.js"
 
 function fakeHarness({ denyPermission = false } = {}) {
   const calls = {
@@ -548,4 +548,12 @@ test("node update falls back when the CLI output is empty", async () => {
     ),
     "Rolled back node node-a.",
   )
+})
+
+test("slow node commands get a long runner timeout", () => {
+  assert.equal(runnerTimeout(["node", "update", "node-a"]), 150_000)
+  assert.equal(runnerTimeout(["node", "rollback", "node-a"]), 150_000)
+  assert.equal(runnerTimeout(["node", "uninstall", "node-a"]), 150_000)
+  assert.equal(runnerTimeout(["node", "list"]), 20_000)
+  assert.equal(runnerTimeout(["status"]), 20_000)
 })

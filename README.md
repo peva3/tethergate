@@ -159,7 +159,7 @@ Or add it manually to `opencode.json`:
 
 `@latest` follows new releases. A bare `opencode-tethergate` installs the
 current release once and does not auto-update. To pin the admin surface, use an
-exact version such as `opencode-tethergate@0.6.0` and update it deliberately
+exact version such as `opencode-tethergate@0.6.5` and update it deliberately
 after reviewing `CHANGELOG.md`.
 
 ### 3. Enroll a node
@@ -309,7 +309,9 @@ they receive a `node update`.
 
 ## Backups and audit
 
-Create an encrypted backup of the CA, TLS material, state database, and master key:
+Create a backup of the CA, TLS material, state database, and master key. The
+archive is a plain `tar.gz`, not encrypted, and it contains the CA private key and
+the master key, so store it somewhere you control:
 
 ```sh
 ./scripts/backup.sh
@@ -336,9 +338,10 @@ append-only external sink; delivery is asynchronous and never blocks execution.
 `TETHER_AUDIT_SINK_TOKEN` adds a bearer token to sink requests. Audit payloads
 include command output, so protect the collector like the local audit database.
 
-Use `tethergate freeze on --reason "maintenance"` to stop every remote command,
-bulk job, and file transfer. The freeze survives restarts and is shown in
-`/healthz`, `status`, and the web UI.
+Use `tethergate freeze on --reason "maintenance"` to block new remote commands,
+bulk jobs, and file transfers. Commands already running when the freeze is set
+finish normally; nothing new is dispatched until the freeze is reopened. The
+freeze survives restarts and is shown in `/healthz`, `status`, and the web UI.
 
 ## Common operations
 

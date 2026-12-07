@@ -7,6 +7,14 @@ import { withRpcErrors } from "./rpc.js"
 const execFileAsync = promisify(execFile)
 export const DEFAULT_COMMAND = ["docker", "exec", "-i", "tethergate", "tethergate"]
 
+export function runnerTimeout(args) {
+  const list = Array.isArray(args) ? args.map(String) : []
+  const slow =
+    list.includes("node") &&
+    list.some((value) => ["update", "rollback", "uninstall"].includes(value))
+  return slow ? 150_000 : 20_000
+}
+
 export function makeRunner(ctx) {
   const configured =
     ctx.options && Array.isArray(ctx.options.command) && ctx.options.command.length
@@ -17,7 +25,7 @@ export function makeRunner(ctx) {
     const [binary, ...prefix] = command
     try {
       const result = await execFileAsync(binary, [...prefix, ...args], {
-        timeout: 20_000,
+        timeout: runnerTimeout(args),
         maxBuffer: 2 * 1024 * 1024,
         encoding: "utf8",
       })

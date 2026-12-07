@@ -13,10 +13,8 @@ archive="$(realpath "$1")"
 }
 
 docker compose stop tethergate
-docker run --rm \
-  -v tethergate-data:/data \
+docker compose run --rm --no-deps \
   -v "$archive:/backup.tar.gz:ro" \
-  --entrypoint tethergate tethergate:0.6.4 \
-  backup restore /backup.tar.gz --force
+  tethergate backup restore /backup.tar.gz --force
 docker compose up -d tethergate
 printf 'restored %s; verify /healthz and node list before reconnecting agents\n' "$archive"

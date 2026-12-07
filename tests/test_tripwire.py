@@ -55,3 +55,20 @@ def test_destructive_payloads_are_detected(command):
 )
 def test_normal_shell_and_tool_use_is_not_tripped(command):
     assert detect_tripwire(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'bash -c \'echo pwned > "/etc/passwd"\'',
+        "bash -c \"echo x >> '/root/.ssh/authorized_keys'\"",
+        "bash -c 'echo x &> /etc/shadow'",
+        "setarch x86_64 rm -rf /etc",
+        "linux64 rm -rf /",
+        "time rm -rf /etc",
+        "perl -pi -e 's/x/y/' /etc/shadow",
+        "gawk -i inplace '{print}' /etc/passwd",
+    ],
+)
+def test_floor_bypass_payloads_are_detected(command):
+    assert detect_tripwire(command) is not None

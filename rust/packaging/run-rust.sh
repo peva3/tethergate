@@ -8,6 +8,10 @@ BIN=${BIN:-$AGENT_HOME/bin/tethergate-agent}
 LOG=${LOG:-$AGENT_HOME/agent.log}
 PIDFILE=/run/tethergate-agent.pid
 [ -d /run ] || PIDFILE=/var/run/tethergate-agent.pid
+ulimit -c 0 2>/dev/null || true
+ulimit -f 524288 2>/dev/null || true
+ulimit -n 1024 2>/dev/null || true
+ulimit -u 512 2>/dev/null || true
 
 running() {
   [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null

@@ -802,3 +802,47 @@ def test_file_transfer_requires_per_node_permission(running_server, tmp_path):
     finally:
         agent.terminate()
         agent.wait(timeout=10)
+
+
+def test_request_drain_tracks_in_flight_handlers(running_server):
+    server = running_server
+    assert server._drain_requests(0.01) == 0
+    server._request_started()
+    assert server._drain_requests(0.01) == 1
+    server._request_finished()
+    assert server._drain_requests(0.01) == 0
+
+
+def test_web_ui_requires_insecure_opt_in_off_loopback(tmp_path, monkeypatch):
+    from tethergate.server import ServerConfig, ServerError
+
+    monkeypatch.setenv("TETHER_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("TETHER_BIND", "127.0.0.1")
+    monkeypatch.setenv("TETHER_PUBLIC_HOST", "127.0.0.1")
+    monkeypatch.setenv("TETHER_WEB_BIND", "100.64.0.5")
+    monkeypatch.setenv("TETHER_WEB_PORT", "8789")
+    monkeypatch.setenv("TETHER_WEB_TOKEN", "token-value")
+    monkeypatch.delenv("TETHER_WEB_ALLOW_INSECURE", raising=False)
+    with pytest.raises(ServerError, match="unencrypted"):
+        ServerConfig.from_env()
+    monkeypatch.setenv("TETHER_WEB_ALLOW_INSECURE", "1")
+    config = ServerConfig.from_env()
+    assert config.web_allow_insecure is True
+    assert config.web_bind == "100.64.0.5"
+
+
+def test_unauthenticated_control_socket_rejects_open_permissions(running_server):
+    import dataclasses
+    from types import SimpleNamespace
+
+    from tethergate.server import ServerError, TethergateServer
+
+    config = dataclasses.replace(running_server.config, control_capability=None)
+    fake = SimpleNamespace(config=config)
+    TethergateServer._check_control_socket_permissions(fake)
+    os.chmod(config.socket_path, 0o666)
+    try:
+        with pytest.raises(ServerError, match="accessible to other users"):
+            TethergateServer._check_control_socket_permissions(fake)
+    finally:
+        os.chmod(config.socket_path, 0o600)

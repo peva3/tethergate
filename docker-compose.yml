@@ -1,7 +1,7 @@
 services:
   tethergate:
     build: .
-    image: tethergate:0.6.4
+    image: tethergate:0.6.5
     container_name: tethergate
     restart: unless-stopped
     # Host networking is required so the server can bind the host's Tailscale
@@ -35,6 +35,7 @@ services:
       TETHER_WEB_BIND: ${TETHER_WEB_BIND:-127.0.0.1}
       TETHER_WEB_PORT: ${TETHER_WEB_PORT:-0}
       TETHER_WEB_TOKEN: ${TETHER_WEB_TOKEN:-}
+      TETHER_WEB_ALLOW_INSECURE: ${TETHER_WEB_ALLOW_INSECURE:-0}
       TETHER_AUTO_UPDATE: ${TETHER_AUTO_UPDATE:-on}
       TETHER_AUTO_UPDATE_DELAY_SECONDS: ${TETHER_AUTO_UPDATE_DELAY_SECONDS:-21600}
       TETHER_AUTO_UPDATE_STAGGER_SECONDS: ${TETHER_AUTO_UPDATE_STAGGER_SECONDS:-60}

@@ -106,6 +106,43 @@ pub fn install(
     Ok(())
 }
 
+/// Compare the public key in a certificate with the private key beside it.
+pub fn credentials_match(cert_path: &Path, key_path: &Path) -> Result<bool, String> {
+    let cert = fs::read(cert_path)
+        .map_err(|error| format!("cannot read {}: {error}", cert_path.display()))?;
+    let cert_point = certificate_point(&cert)?;
+    let key_pem = fs::read_to_string(key_path)
+        .map_err(|error| format!("cannot read {}: {error}", key_path.display()))?;
+    let key = KeyPair::from_pem(&key_pem)
+        .map_err(|error| format!("cannot parse {}: {error}", key_path.display()))?;
+    Ok(cert_point == key.public_key_raw())
+}
+
+/// Validate the live certificate/key pair at startup. When the pair is broken
+/// by a crash between the two writes, restore the `.prev` backups if they match.
+pub fn ensure_credentials(cert_path: &Path, key_path: &Path) -> Result<(), String> {
+    if credentials_match(cert_path, key_path)? {
+        return Ok(());
+    }
+    let cert_backup = backup_path(cert_path);
+    let key_backup = backup_path(key_path);
+    if cert_backup.is_file()
+        && key_backup.is_file()
+        && credentials_match(&cert_backup, &key_backup)?
+    {
+        let cert_data = fs::read(&cert_backup)
+            .map_err(|error| format!("cannot read {}: {error}", cert_backup.display()))?;
+        let key_data = fs::read(&key_backup)
+            .map_err(|error| format!("cannot read {}: {error}", key_backup.display()))?;
+        atomic_write(cert_path, &cert_data, 0o644)?;
+        atomic_write(key_path, &key_data, 0o600)?;
+        if credentials_match(cert_path, key_path)? {
+            return Ok(());
+        }
+    }
+    Err("certificate and private key do not match and no usable backup exists".to_string())
+}
+
 pub fn restore(path: &Path) -> Result<(), String> {
     let backup = backup_path(path);
     if !backup.is_file() {
@@ -221,6 +258,24 @@ mod tests {
         let path = dir.join("client.crt");
         fs::write(&path, cert_pem).expect("write");
         assert!(!needs_renewal(&path).expect("check"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn restores_matching_credentials_from_backup() {
+        let dir = temp_dir("restore");
+        let (cert_pem, key_pem) = self_signed((2099, 1, 1));
+        let (_, other_key) = self_signed((2099, 1, 1));
+        let cert_path = dir.join("client.crt");
+        let key_path = dir.join("client.key");
+        fs::write(&cert_path, &cert_pem).expect("cert");
+        fs::write(&key_path, &key_pem).expect("key");
+        fs::write(backup_path(&cert_path), &cert_pem).expect("cert backup");
+        fs::write(backup_path(&key_path), &key_pem).expect("key backup");
+        fs::write(&key_path, other_key.as_bytes()).expect("broken key");
+        assert!(!credentials_match(&cert_path, &key_path).expect("match check"));
+        ensure_credentials(&cert_path, &key_path).expect("restore");
+        assert!(credentials_match(&cert_path, &key_path).expect("restored match"));
         fs::remove_dir_all(&dir).ok();
     }
 

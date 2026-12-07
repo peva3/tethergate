@@ -29,7 +29,8 @@ Add this to a project `opencode.json` or to `~/.config/opencode/opencode.json`:
 The plugin is required for administration. It adds a TUI `/tethergate` panel and a
 server-side `/tethergate` slash command for the web and desktop clients. Every access
 change goes through OpenCode's native permission prompt; the model cannot approve it.
-There is no supported "grant from the terminal" workflow.
+Operators can also grant from the terminal with `tethergate session grant` when the
+OpenCode UI is unavailable; every grant is audited.
 
 Important:
 
@@ -94,7 +95,10 @@ such as freeze, labels, and audit search use `/tethergate` arguments. Every gran
 enrollment, node revoke, quarantine reset, and default change forces a native OpenCode
 permission prompt. The plugin sets the permission effect to **ask** for `tethergate.*` actions even
 if the agent's normal rules would auto-allow them; the model cannot answer the prompt.
-The plugin also rejects model shell calls to the admin CLI or `docker exec`.
+The plugin does not intercept arbitrary shell calls: the local shell hooks were
+removed in 0.4.2 because they gave a false sense of isolation. Keep the model away
+from the admin CLI and `docker exec` through OpenCode permissions and the
+deployment guidance in `SECURITY.md`.
 
 Shells, interpreters, `git`, `docker`, and build tools are allowed on nodes. A local
 tripwire scans their payloads for destructive operations. If it fires, the command is
@@ -210,7 +214,7 @@ Use the OpenCode UI:
 Node enrollment, revocation, and quarantine reset force an OpenCode permission prompt
 as well. The local
 CLI remains for tests and break-glass recovery, but it is not the documented operator
-path and the plugin blocks model shell attempts to invoke it.
+path; keep model shell access away from it with OpenCode permissions.
 
 ## Suggested agent workflow
 

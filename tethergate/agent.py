@@ -67,12 +67,28 @@ FILE_ROOTS = (
     "/opt",
     "/etc",
 )
+# Writes are narrower than reads: system configuration, application binaries,
+# root dotfiles, and logs are never writable through file transfer.
+FILE_WRITE_ROOTS = (
+    "/tmp",
+    "/var/tmp",
+    "/home",
+    "/srv",
+)
 FILE_DENY_PREFIXES = (
     "/etc/tethergate-agent",
     "/etc/shadow",
+    "/etc/shadow-",
     "/etc/gshadow",
+    "/etc/gshadow-",
     "/etc/passwd",
+    "/etc/passwd-",
     "/etc/group",
+    "/etc/group-",
+    "/etc/security",
+    "/etc/pam.d",
+    "/etc/apt/auth.conf",
+    "/etc/apt/auth.conf.d",
     "/etc/sudoers",
     "/etc/sudoers.d",
     "/etc/ssh",
@@ -83,6 +99,11 @@ FILE_DENY_PREFIXES = (
     "/etc/fstab",
     "/etc/crypttab",
     "/etc/ld.so.preload",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/ld.so.cache",
+    "/etc/kvmd",
+    "/etc/dropbear",
     "/etc/cron.d",
     "/etc/cron.daily",
     "/etc/cron.hourly",
@@ -106,6 +127,20 @@ FILE_DENY_PREFIXES = (
     "/etc/rcS.d",
     "/root/.ssh",
     "/root/.gnupg",
+)
+# Shell startup files are executed by the next login; writes are refused even
+# inside an allowed write root.
+SHELL_STARTUP_FILES = (
+    ".bashrc",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".profile",
+    ".zshrc",
+    ".zprofile",
+    ".kshrc",
+    ".cshrc",
+    ".tcshrc",
 )
 UPDATE_MEMBERS = {
     "tethergate/__init__.py",
@@ -153,7 +188,7 @@ def _facts() -> dict[str, Any]:
     return facts
 
 
-def _safe_transfer_path(raw: str) -> Path:
+def _safe_transfer_path(raw: str, *, write: bool = False) -> Path:
     if not raw or "\x00" in raw:
         raise ValueError("invalid path")
     path = Path(raw)
@@ -165,6 +200,12 @@ def _safe_transfer_path(raw: str) -> Path:
         raise ValueError("path is outside the file-transfer allowlist")
     if any(text == prefix or text.startswith(prefix + "/") for prefix in FILE_DENY_PREFIXES):
         raise ValueError("path is protected")
+    if write and not any(
+        text == root or text.startswith(root + "/") for root in FILE_WRITE_ROOTS
+    ):
+        raise ValueError("path is outside the file-write allowlist")
+    if write and resolved.name in SHELL_STARTUP_FILES:
+        raise ValueError("path is a shell startup file")
     secret_dirs = {
         ".ssh",
         ".gnupg",
@@ -215,7 +256,7 @@ def _read_file(path_text: str) -> dict[str, Any]:
 def _write_file(
     path_text: str, content_b64: str, sha256: str, mode: int
 ) -> dict[str, Any]:
-    path = _safe_transfer_path(path_text)
+    path = _safe_transfer_path(path_text, write=True)
     if path.is_symlink():
         raise ValueError("refusing to write through a symlink")
     try:

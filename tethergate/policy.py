@@ -236,6 +236,12 @@ DENY_EXECUTABLES = frozenset(
         "nandwrite",
         "opkg",
         "uci",
+        "setarch",
+        "linux32",
+        "linux64",
+        "time",
+        "unbuffer",
+        "dbus-run-session",
     }
 )
 

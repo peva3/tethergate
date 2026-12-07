@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
+import functools
 import hashlib
 import hmac
 import http.server
+import ipaddress
 import json
 import logging
 import os
@@ -77,6 +79,17 @@ from .store import Store, StoreError
 from .web import WebUiError, WebUiServer
 
 LOG = logging.getLogger("tethergate.server")
+
+
+def _serialized(method):
+    """Run an access-control mutation under the dispatch lock."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._dispatch_lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 MAX_ENROLL_BODY = 32 * 1024
 MAX_CONTROL_LINE = 1024 * 1024
 AUDIT_OUTPUT_LIMIT = 8192
@@ -103,6 +116,7 @@ class ServerConfig:
     control_capability: str | None = None
     audit_retention_days: int = 0
     web_bind: str = "127.0.0.1"
+    web_allow_insecure: bool = False
     web_port: int = 0
     web_token: str | None = None
     auto_update: bool = True
@@ -170,11 +184,23 @@ class ServerConfig:
         except (AddressPolicyError, ValueError) as exc:
             raise ServerError(str(exc)) from exc
         web_token = os.environ.get("TETHER_WEB_TOKEN", "").strip() or None
+        web_allow_insecure = os.environ.get("TETHER_WEB_ALLOW_INSECURE", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
         if web_port and web_port in (http_port, control_port):
             raise ServerError("web UI port must differ from HTTPS and control ports")
         if web_port and not web_token:
             raise ServerError(
                 "TETHER_WEB_TOKEN is required when the web UI is enabled"
+            )
+        if web_port and not web_allow_insecure and not ipaddress.ip_address(web_bind).is_loopback:
+            raise ServerError(
+                "the web UI sends its bearer token unencrypted over plain HTTP; "
+                "bind it to 127.0.0.1 behind a TLS reverse proxy, or set "
+                "TETHER_WEB_ALLOW_INSECURE=1 to accept the risk on a trusted network"
             )
         audit_sink_url = os.environ.get("TETHER_AUDIT_SINK_URL", "").strip() or None
         if audit_sink_url:
@@ -226,6 +252,7 @@ class ServerConfig:
             ),
             audit_retention_days=max(0, min(retention, 3650)),
             web_bind=web_bind,
+            web_allow_insecure=web_allow_insecure,
             web_port=web_port,
             web_token=web_token,
             auto_update=auto_update,
@@ -327,10 +354,12 @@ class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             except OSError:
                 pass
             return
+        self.app._request_started()
         try:
             super().process_request(request, client_address)
         except Exception:
             self._slots.release()
+            self.app._request_finished()
             raise
 
     def process_request_thread(self, request, client_address) -> None:
@@ -338,6 +367,7 @@ class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+            self.app._request_finished()
 
     def finish_request(self, request, client_address) -> None:
         wrapped = None
@@ -379,10 +409,12 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             except OSError:
                 pass
             return
+        self.app._request_started()
         try:
             super().process_request(request, client_address)
         except Exception:
             self._slots.release()
+            self.app._request_finished()
             raise
 
     def process_request_thread(self, request, client_address) -> None:
@@ -390,6 +422,7 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+            self.app._request_finished()
 
     def finish_request(self, request, client_address) -> None:
         wrapped = None
@@ -429,10 +462,12 @@ class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
             except OSError:
                 pass
             return
+        self.app._request_started()
         try:
             super().process_request(request, client_address)
         except Exception:
             self._slots.release()
+            self.app._request_finished()
             raise
 
     def process_request_thread(self, request, client_address) -> None:
@@ -440,6 +475,7 @@ class _ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamS
             super().process_request_thread(request, client_address)
         finally:
             self._slots.release()
+            self.app._request_finished()
 
     def handle_error(self, request, client_address) -> None:
         LOG.debug("control socket connection error")
@@ -940,6 +976,9 @@ class TethergateServer:
         self._nodes_lock = threading.Lock()
         self._pending: dict[str, dict[str, Any]] = {}
         self._pending_lock = threading.Lock()
+        self._dispatch_lock = threading.Lock()
+        self._request_condition = threading.Condition()
+        self._active_requests = 0
         self.started_at = time.time()
 
         self.http_server: _ThreadingHTTPServer | None = None
@@ -955,6 +994,33 @@ class TethergateServer:
         self.web_port = config.web_port
 
     # --------------------------------------------------------------- startup
+
+    def _check_control_socket_permissions(self) -> None:
+        """Refuse an unauthenticated admin socket that other users can reach.
+
+        When TETHER_CONTROL_CAPABILITY is set the socket is authenticated by
+        the shared secret. Without it, filesystem permissions are the only
+        boundary, so the socket must not be group- or world-accessible and
+        must live in a directory that is not group- or world-writable.
+        """
+        if self.config.control_capability:
+            return
+        for path in (self.config.socket_path, self.config.mcp_socket_path):
+            try:
+                mode = os.stat(path).st_mode
+                parent = os.stat(path.parent).st_mode
+            except OSError as exc:
+                raise ServerError(f"cannot inspect control socket {path}: {exc}") from exc
+            if mode & 0o077:
+                raise ServerError(
+                    f"control socket {path} is accessible to other users; "
+                    "set TETHER_CONTROL_CAPABILITY or restrict its permissions"
+                )
+            if parent & 0o022:
+                raise ServerError(
+                    f"control socket directory {path.parent} is group/world writable; "
+                    "set TETHER_CONTROL_CAPABILITY or tighten its permissions"
+                )
 
     def _prepare_unix_socket(self, path: Path) -> None:
         try:
@@ -1020,6 +1086,7 @@ class TethergateServer:
                 os.chmod(self.config.mcp_socket_path, 0o600)
             except OSError:
                 pass
+            self._check_control_socket_permissions()
 
             for server, name in (
                 (self.http_server, "https"),
@@ -1036,6 +1103,14 @@ class TethergateServer:
                 self._threads.append(thread)
                 self._started_servers.append((server, thread))
             if self.config.web_port:
+                if self.config.web_allow_insecure and not ipaddress.ip_address(
+                    self.config.web_bind
+                ).is_loopback:
+                    LOG.warning(
+                        "web UI is serving plain HTTP on %s with TETHER_WEB_ALLOW_INSECURE set; "
+                        "its bearer token can be read by anyone on the path",
+                        self.config.web_bind,
+                    )
                 try:
                     self.web_server = WebUiServer(
                         self.config.web_bind,
@@ -1074,6 +1149,26 @@ class TethergateServer:
         except Exception:
             self.stop()
             raise
+
+    def _request_started(self) -> None:
+        with self._request_condition:
+            self._active_requests += 1
+
+    def _request_finished(self) -> None:
+        with self._request_condition:
+            self._active_requests -= 1
+            if self._active_requests <= 0:
+                self._request_condition.notify_all()
+
+    def _drain_requests(self, timeout: float = 5.0) -> int:
+        deadline = time.monotonic() + timeout
+        with self._request_condition:
+            while self._active_requests > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._request_condition.wait(remaining)
+            return self._active_requests
 
     def stop(self) -> None:
         self.stopping.set()
@@ -1124,10 +1219,17 @@ class TethergateServer:
                 socket_path.unlink(missing_ok=True)
             except OSError:
                 pass
-        try:
-            self.store.close()
-        except Exception:  # noqa: BLE001 - close is best-effort
-            pass
+        remaining = self._drain_requests()
+        if remaining:
+            LOG.warning(
+                "shutdown left %s request handler(s) running; leaving the store open",
+                remaining,
+            )
+        else:
+            try:
+                self.store.close()
+            except Exception:  # noqa: BLE001 - close is best-effort
+                pass
         self._started.clear()
 
     def _audit_retention_loop(self) -> None:
@@ -1214,6 +1316,47 @@ class TethergateServer:
         if connection is None or connection.closed.is_set():
             return None
         return connection
+
+    def _dispatch_block(
+        self,
+        node: dict[str, Any],
+        actor: str,
+        session_id: str | None,
+        *,
+        file_transfer: bool = False,
+    ) -> tuple[str, str] | None:
+        """Re-check access and state immediately before sending to a node.
+
+        Callers hold ``_dispatch_lock`` so a freeze or revoke that returns
+        first cannot be overtaken by a command already past its early checks.
+        """
+        current = self.store.get_node(node["id"])
+        if current is None:
+            return ("node no longer exists", "node-missing")
+        if actor == "mcp":
+            grant = self._require_session_grant(session_id, "remote access")
+            if not grant["all_nodes"] and current["id"] not in grant["node_ids"]:
+                return ("session access was revoked", "session-access")
+            if file_transfer and not self.store.session_can_file(
+                session_id or "", current["id"]
+            ):
+                return (
+                    f"file transfer is not enabled for node {current['name']}; "
+                    "enable it on the Sessions page",
+                    "file-access",
+                )
+        if current["status"] == "quarantined":
+            return (
+                f"node {current['name']} is quarantined by a safety tripwire",
+                "node-quarantined",
+            )
+        if current["status"] != "active":
+            return (f"node {current['name']} is revoked", "node-revoked")
+        freeze = self.store.get_freeze()
+        if freeze.get("frozen"):
+            reason = freeze.get("reason") or "remote execution is frozen by the operator"
+            return (reason, "global-freeze")
+        return None
 
     # -------------------------------------------------------------- audit/API
 
@@ -1557,6 +1700,7 @@ class TethergateServer:
         )
         return node
 
+    @_serialized
     def retire_node(self, identifier: str) -> dict[str, Any]:
         planned = self.store.get_node(identifier)
         if planned is None:
@@ -1583,6 +1727,7 @@ class TethergateServer:
         )
         return node
 
+    @_serialized
     def delete_node(self, identifier: str) -> dict[str, Any]:
         planned = self.store.get_node(identifier)
         if planned is None:
@@ -1930,6 +2075,7 @@ class TethergateServer:
         )
         return node
 
+    @_serialized
     def set_freeze_control(self, frozen: bool, reason: str = "") -> dict[str, Any]:
         action = "freeze" if frozen else "unfreeze"
         self.audit(
@@ -2078,29 +2224,53 @@ class TethergateServer:
         connection = self._connection_for(node)
         if connection is None:
             raise StoreError(f"node {node['name']} is offline")
-        if not connection.exec_lock.acquire(blocking=False):
-            raise StoreError(f"node {node['name']} is busy")
         request_id = str(uuid.uuid4())
         result_queue: queue.Queue = queue.Queue(maxsize=1)
-        with self._pending_lock:
-            self._pending[request_id] = {
-                "queue": result_queue,
-                "node_id": node["id"],
-                "created_at": time.time(),
-            }
-        try:
-            self.audit(
-                actor=actor,
-                node_id=node["id"],
-                action=action,
-                outcome="started",
-                payload={
-                    "session_id": session_id,
-                    "request_id": request_id,
-                    "path": message.get("path"),
-                },
+        with self._dispatch_lock:
+            blocked = self._dispatch_block(
+                node, actor, session_id, file_transfer=True
             )
-            connection.send({**message, "request_id": request_id})
+            if blocked is not None:
+                reason, rule = blocked
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action=action,
+                    outcome="denied",
+                    payload={
+                        "session_id": session_id,
+                        "reason": reason,
+                        "rule": rule,
+                    },
+                )
+                raise StoreError(reason)
+            if not connection.exec_lock.acquire(blocking=False):
+                raise StoreError(f"node {node['name']} is busy")
+            try:
+                with self._pending_lock:
+                    self._pending[request_id] = {
+                        "queue": result_queue,
+                        "node_id": node["id"],
+                        "created_at": time.time(),
+                    }
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action=action,
+                    outcome="started",
+                    payload={
+                        "session_id": session_id,
+                        "request_id": request_id,
+                        "path": message.get("path"),
+                    },
+                )
+                connection.send({**message, "request_id": request_id})
+            except BaseException:
+                with self._pending_lock:
+                    self._pending.pop(request_id, None)
+                connection.exec_lock.release()
+                raise
+        try:
             try:
                 result = result_queue.get(timeout=timeout_seconds)
             except queue.Empty:
@@ -2422,41 +2592,68 @@ class TethergateServer:
                 "reason": decision.reason,
                 "rule": decision.rule,
             }
-        if not connection.exec_lock.acquire(blocking=False):
-            raise StoreError(f"node {node['name']} is busy with another command")
         request_id = str(uuid.uuid4())
-        try:
-            self.audit(
-                actor=actor,
-                node_id=node["id"],
-                action="exec",
-                outcome="started",
-                payload={
-                    "command": command,
-                    "session_id": session_id,
-                    "request_id": request_id,
-                    "timeout": timeout_seconds,
-                },
-            )
-        except BaseException:
-            connection.exec_lock.release()
-            raise
         result_queue: queue.Queue = queue.Queue(maxsize=1)
-        with self._pending_lock:
-            self._pending[request_id] = {
-                "queue": result_queue,
-                "node_id": node["id"],
-                "created_at": time.time(),
-            }
-        try:
-            connection.send(
-                {
-                    "type": "exec",
-                    "request_id": request_id,
-                    "command": command,
-                    "timeout": timeout_seconds,
+        with self._dispatch_lock:
+            blocked = self._dispatch_block(node, actor, session_id)
+            if blocked is not None:
+                reason, rule = blocked
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action="exec",
+                    outcome="denied",
+                    payload={
+                        "command": command,
+                        "session_id": session_id,
+                        "reason": reason,
+                        "rule": rule,
+                    },
+                )
+                self.metrics.inc(
+                    "tethergate_denials_total", labels={"reason": "dispatch"}
+                )
+                return {
+                    "allowed": False,
+                    "node": node["name"],
+                    "reason": reason,
+                    "rule": rule,
                 }
-            )
+            if not connection.exec_lock.acquire(blocking=False):
+                raise StoreError(f"node {node['name']} is busy with another command")
+            try:
+                self.audit(
+                    actor=actor,
+                    node_id=node["id"],
+                    action="exec",
+                    outcome="started",
+                    payload={
+                        "command": command,
+                        "session_id": session_id,
+                        "request_id": request_id,
+                        "timeout": timeout_seconds,
+                    },
+                )
+                with self._pending_lock:
+                    self._pending[request_id] = {
+                        "queue": result_queue,
+                        "node_id": node["id"],
+                        "created_at": time.time(),
+                    }
+                connection.send(
+                    {
+                        "type": "exec",
+                        "request_id": request_id,
+                        "command": command,
+                        "timeout": timeout_seconds,
+                    }
+                )
+            except BaseException:
+                with self._pending_lock:
+                    self._pending.pop(request_id, None)
+                connection.exec_lock.release()
+                raise
+        try:
             try:
                 result = result_queue.get(timeout=timeout_seconds + 10)
             except queue.Empty:
@@ -2481,6 +2678,8 @@ class TethergateServer:
                         f"{timeout_seconds + 10}s"
                     ),
                     "timed_out": True,
+                    "exit_code": None,
+                    "indeterminate": True,
                 }
             if result.get("tripwire"):
                 return self._tripwire_quarantine(
@@ -2843,6 +3042,7 @@ class TethergateServer:
         )
         return {**grant, "node_names": names, "file_node_names": file_names}
 
+    @_serialized
     def revoke_session_control(self, session_id: str) -> dict[str, Any]:
         if self.store.get_default_access() == "all":
             raise StoreError(
@@ -3109,16 +3309,17 @@ class TethergateServer:
                     command_hash=command_hash,
                 )
                 if reservation["state"] == "replay":
+                    current = self.store.get_node(node_name)
                     if actor == "mcp":
                         grant = self._require_session_grant(session_id, "exec")
-                        if node_obj is None or (
+                        if current is None or (
                             not grant["all_nodes"]
-                            and node_obj["id"] not in grant["node_ids"]
+                            and current["id"] not in grant["node_ids"]
                         ):
                             raise StoreError(
                                 "this OpenCode session is not granted access to that node"
                             )
-                    if node_obj is None or node_obj.get("status") != "active":
+                    if current is None or current.get("status") != "active":
                         raise StoreError("node is no longer active")
                     freeze = self.store.get_freeze()
                     if freeze.get("frozen"):

@@ -311,6 +311,8 @@ def _cmd_audit_export(args: argparse.Namespace) -> int:
         remaining -= len(page)
         if len(page) < batch:
             break
+    # Pages arrive newest-first; re-sort so multi-page exports stay chronological.
+    entries.sort(key=lambda entry: (int(entry.get("id") or 0), int(entry.get("ts") or 0)))
     if args.format == "json":
         sys.stdout.write(json.dumps(entries, indent=2, sort_keys=True, default=str))
         sys.stdout.write("\n")
@@ -369,6 +371,10 @@ def _cmd_session_grant(args: argparse.Namespace) -> int:
             print("error: --label-selector must be key=value", file=sys.stderr)
             return 2
         key, value = item.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if not key:
+            print("error: --label-selector must be key=value", file=sys.stderr)
+            return 2
         selectors[key] = value
     if args.all_nodes and (args.node or selectors):
         print("error: choose --all or node/label selectors, not both", file=sys.stderr)

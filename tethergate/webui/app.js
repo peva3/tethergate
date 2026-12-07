@@ -128,6 +128,8 @@ function renderAutoUpdate() {
       class: "small danger",
       text: "Run now",
       "data-action": "auto_update.run",
+      disabled: data.enabled !== true,
+      title: data.enabled === true ? "" : "automatic updates are disabled",
     }),
   );
 }
@@ -330,7 +332,7 @@ function openSessionModal(sessionId) {
   $("#session-id-label").textContent = grant ? grant.session_id : "";
   $("#session-picker-field").hidden = Boolean(grant);
   $("#session-picker-hint").hidden = Boolean(grant);
-  $("#session-revoke").hidden = !grant;
+  $("#session-revoke").hidden = !grant || state.data?.access?.default === "all";
   $("#modal-all-nodes").checked = Boolean(grant?.all_nodes);
   const remaining = grant?.expires_at
     ? Math.max(0, Math.round(grant.expires_at - Date.now() / 1000))
@@ -379,6 +381,8 @@ function openSessionModal(sessionId) {
   }
   $("#session-modal-hint").textContent =
     "File transfer is per node and covers both upload and download.";
+  const focusable = form.querySelector("select, input:not([type=checkbox]), button:not(#session-close)");
+  if (focusable) focusable.focus();
 }
 
 function readLabelSelector(value) {
@@ -421,13 +425,15 @@ function renderSessions() {
   for (const grant of sessions) {
     const names = grant.node_names || grant.nodes || grant.node_ids || [];
     const fileNames = grant.file_node_names || [];
-    const revoke = el("button", {
-      class: "small danger",
-      text: "Revoke",
-      "data-action": "session.revoke",
-      "data-session": grant.session_id,
-    });
-    revoke.addEventListener("click", (event) => event.stopPropagation());
+    const revoke = state.data?.access?.default === "all"
+      ? null
+      : el("button", {
+        class: "small danger",
+        text: "Revoke",
+        "data-action": "session.revoke",
+        "data-session": grant.session_id,
+      });
+    if (revoke) revoke.addEventListener("click", (event) => event.stopPropagation());
     const row = el("tr", {
       class: "clickable",
       tabindex: "0",
@@ -438,9 +444,10 @@ function renderSessions() {
       el("td", { text: grant.all_nodes ? "*" : names.join(", ") }),
       el("td", { text: fileNames.length ? fileNames.join(", ") : "off" }),
       el("td", { text: grant.expires_at ? time(grant.expires_at) : "never" }),
-      el("td", { class: "actions" }, revoke));
+      el("td", { class: "actions" }, revoke || el("span", { class: "muted", text: "default open" })));
     row.addEventListener("click", () => openSessionModal(grant.session_id));
     row.addEventListener("keydown", (event) => {
+      if (event.target !== event.currentTarget) return;
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         openSessionModal(grant.session_id);
@@ -516,6 +523,16 @@ async function run(action, payload, confirmation, target = "command-output") {
   }
 }
 
+async function withSubmitGuard(form, action) {
+  const button = form.querySelector("button[type=submit]") || form.querySelector("button");
+  if (button) button.disabled = true;
+  try {
+    return await action();
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function wire() {
   $("#tabs").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-tab]");
@@ -528,13 +545,15 @@ function wire() {
   $("#fleet-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    run("fleet.add", {
-      label: form.label.value.trim(),
-      max_uses: Number(form.max_uses.value) || 50,
-      ttl_seconds: 3600,
+    withSubmitGuard(form, async () => {
+      await run("fleet.add", {
+        label: form.label.value.trim(),
+        max_uses: Number(form.max_uses.value) || 50,
+        ttl_seconds: 3600,
+      });
+      form.reset();
+      form.max_uses.value = 50;
     });
-    form.reset();
-    form.max_uses.value = 50;
   });
 
   $("#node-form").addEventListener("submit", (event) => {
@@ -547,6 +566,10 @@ function wire() {
   $("#bulk-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    withSubmitGuard(form, () => bulkExec(form));
+  });
+
+  async function bulkExec(form) {
     const labels = {};
     for (const item of form.labels.value.split(",").map((value) => value.trim()).filter(Boolean)) {
       const index = item.indexOf("=");
@@ -578,7 +601,7 @@ function wire() {
       }
       refresh();
     }).catch((error) => message(error.message, true));
-  });
+  }
 
   $("#file-form").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -690,6 +713,28 @@ function wire() {
 
   $("#session-cancel").addEventListener("click", closeSessionModal);
   $("#session-close").addEventListener("click", closeSessionModal);
+  $("#session-modal").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeSessionModal();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = [...$("#session-modal").querySelectorAll(
+      "button, input, select, textarea, a[href]",
+    )].filter((item) => !item.disabled && !item.hidden && item.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
+
   $("#session-modal").addEventListener("click", (event) => {
     if (event.target === event.currentTarget) closeSessionModal();
   });

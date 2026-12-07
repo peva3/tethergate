@@ -180,8 +180,8 @@ valid. The CA itself is not reissued.
 - Server down during enrollment: installer fails before enabling the service; rerun
   with a fresh token.
 - Command timeout: process group is killed; server returns `timed_out: true`.
-- Audit write failure: execution is refused before dispatch; results still return but
-  audit failure is logged.
+- Audit write failure: execution is refused and the caller receives an error; a
+  command is never dispatched without its audit entry.
 - Agent crash: systemd `Restart=always`, `RestartSec=5`.
 
 ## Scaling and non-goals

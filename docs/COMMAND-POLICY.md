@@ -12,9 +12,10 @@ into two layers:
    closes the connection.
 
 Direct execution of container runtimes, build toolchains, package managers, and
-privilege or namespace wrappers (`docker`, `podman`, `kubectl`, `make`, `gcc`, `go`,
+privilege or namespace wrappers (`docker`, `podman`, `make`, `gcc`, `go`,
 `npm`, `pip`, `sudo`, `env`, `xargs`, `systemd-run`, `unshare`, and similar) is denied
-by the hard floor. Run those through an allowed shell or interpreter only when the
+by the hard floor. `kubectl` is not denied by name; it is only usable where a
+trusted copy is installed, and it is not a boundary on its own. Run those through an allowed shell or interpreter only when the
 tripwire accepts the full payload.
 
 The policy is enforced twice: a server precheck and an authoritative agent check. If
@@ -41,8 +42,8 @@ These trees are read-only to file-mutating commands (`rm`, `mv`, `cp` destinatio
 
 ```text
 /bin  /boot  /dev  /etc  /home  /lib  /lib32  /lib64  /media  /mnt
-/opt/tethergate-agent  /proc  /root  /sbin  /srv  /sys  /usr
-/var/lib  /var/log
+/opt  /opt/tethergate-agent  /proc  /root  /run  /sbin  /srv  /sys  /usr
+/var/lib  /var/log  /var/spool  /userdata
 ```
 
 A target that is an ancestor of a protected tree is also protected. `rm -rf /` is
@@ -77,7 +78,7 @@ These are allowed and expected to be used:
 - `ssh`, `scp`, `rsync`, `curl`, `wget`
 - process wrappers such as `timeout`, `nice`, `find -exec`
 
-Direct `docker`/`podman`/`nerdctl`/`kubectl`, build toolchains (`make`, `gcc`, `go`,
+Direct `docker`/`podman`/`nerdctl`, build toolchains (`make`, `gcc`, `go`,
 `cargo`, ...), package managers (`npm`, `pip`, ...), and privilege/namespace wrappers
 (`sudo`, `doas`, `env`, `xargs`, `chroot`, `unshare`, `systemd-run`, ...) are denied as
 executables. They may appear inside a permitted shell or interpreter command, where
@@ -156,7 +157,7 @@ Allowed:
 bash -c 'echo hello'
 python3 -c 'print(1)'
 git status
-bash -c 'docker ps'
+docker ps
 systemctl status nginx
 tar -xzf /tmp/backup.tar.gz
 gzip /tmp/report.txt
@@ -171,6 +172,7 @@ Tripwire (not executed, node quarantined):
 ```text
 bash -c 'rm -rf /'
 python3 -c 'import shutil; shutil.rmtree("/")'
+bash -c 'docker ps'
 docker run -v /:/host alpine sh
 sudo rm -rf /etc
 find / -exec rm -rf {} +

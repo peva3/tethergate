@@ -6,7 +6,7 @@
 
 ## Context
 
-The Python agent works on Debian-family hosts and, since 0.6.3, on the GL.iNet
+The Python agent works on Debian-family hosts and, since 0.6.1, on the GL.iNet
 RM1 through a BusyBox supervisor. It still assumes a Python 3.10 runtime and, for
 updates and service management, either systemd or a vendor-specific hook. Router
 firmware such as OpenWrt may ship neither Python nor bash, and firmware updates

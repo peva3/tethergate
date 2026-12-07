@@ -396,8 +396,11 @@ def _call_tool(
                 timeout=min(3600, max(120, len(nodes or [None] * 20) * (timeout + 15))),
             )
             results = data.get("results", []) if isinstance(data, dict) else []
-            failed = bool(results) and all(
-                row.get("allowed") is False or row.get("error") for row in results
+            failed = bool(results) and any(
+                row.get("allowed") is False
+                or row.get("error")
+                or row.get("exit_code") not in (0, None)
+                for row in results
             )
             return _json_text(data, error=failed)
         if name in ("remote_get_file", "remote_put_file"):
@@ -423,7 +426,7 @@ def _call_tool(
                 )
             content = arguments.get("content_base64")
             checksum = arguments.get("sha256")
-            if not isinstance(content, str) or not content:
+            if not isinstance(content, str):
                 return _tool_error("content_base64 is required")
             if not isinstance(checksum, str) or len(checksum) != 64:
                 return _tool_error("sha256 must be a 64-character hex digest")

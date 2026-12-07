@@ -25,13 +25,17 @@ impl Platform {
 }
 
 pub fn detect() -> Platform {
-    if let Ok(value) = std::env::var("TETHER_PLATFORM") {
-        match value.trim() {
-            "debian" => return Platform::Debian,
-            "openwrt" => return Platform::OpenWrt,
-            "buildroot-kvm" => return Platform::BuildrootKvm,
-            "unknown" => return Platform::Unknown,
-            _ => {}
+    // The override exists for tests and local development. A release binary
+    // must not let an environment variable weaken the detected profile.
+    if cfg!(debug_assertions) {
+        if let Ok(value) = std::env::var("TETHER_PLATFORM") {
+            match value.trim() {
+                "debian" => return Platform::Debian,
+                "openwrt" => return Platform::OpenWrt,
+                "buildroot-kvm" => return Platform::BuildrootKvm,
+                "unknown" => return Platform::Unknown,
+                _ => {}
+            }
         }
     }
     let init = Path::new("/etc/init.d/rcS").exists();
@@ -77,6 +81,16 @@ pub fn denied_on(platform: Platform, command: &str) -> Option<&'static str> {
             if lower.contains("/userdata/tethergate/run") {
                 return Some("the agent supervisor is protected on this node");
             }
+            // Quotes and escapes can hide a token from the raw substring check
+            // (`pkill kv"md"`), so inspect the parsed argv as well.
+            if let Ok(argv) = shell_words::split(command) {
+                for token in argv {
+                    let token = token.to_ascii_lowercase();
+                    if token.contains("kvmd") || token.contains("/userdata/tethergate/run") {
+                        return Some("the kvmd management plane is protected on this node");
+                    }
+                }
+            }
         }
         Platform::Debian | Platform::Unknown => {}
     }
@@ -99,5 +113,8 @@ mod tests {
         assert!(denied_on(Platform::BuildrootKvm, "killall kvmd").is_some());
         assert!(denied_on(Platform::OpenWrt, "uci set network.lan=lan").is_some());
         assert!(denied_on(Platform::Debian, "systemctl status nginx").is_none());
+        assert!(denied_on(Platform::BuildrootKvm, "pkill kv\"md\"").is_some());
+        assert!(denied_on(Platform::BuildrootKvm, "kill -9 $(cat /etc/kvmd/pid)").is_some());
+        assert!(denied_on(Platform::BuildrootKvm, "echo healthy").is_none());
     }
 }

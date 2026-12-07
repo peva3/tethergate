@@ -14,9 +14,10 @@
 enrolled LAN/Tailscale devices, without SSH setup or inbound ports on the nodes. The MCP
 server is local; each node runs a systemd agent and dials the server over mutual TLS.
 
-Non-goals: Docker image management, container updates, backup/restore, S3 storage, or
-generic infrastructure orchestration. Those features were removed to keep the surface
-small and aligned with remote command access.
+Non-goals: Docker image management, container updates, S3 storage, or generic
+infrastructure orchestration. Backup and restore remain supported through the
+`backup`/`restore` commands and `scripts/backup.sh`/`scripts/restore.sh`; scheduled
+backups are a host concern documented in `docs/FLEET.md`.
 
 ## Current Sprint
 
@@ -479,7 +480,7 @@ Goal: close every remaining gap between the working pilot and fleet deployment.
   their current 365-day certificates until the final 30 days, then renew with key
   rotation; new enrollments get 180-day certificates. Commit: `a736e41`.
 
-## Scheduled Backup Scope — not started
+## Scheduled Backup Scope — host-side, not automated in-app
 
 - Goal: once a week, archive the Tethergate config/state and node inventory to
   `opencode-plugin/backups/`, keep the newest 6, and delete the oldest first.
@@ -749,7 +750,7 @@ page, and turn the Sessions page into a click-to-edit popup.
 - `opencode-tethergate@0.6.0` is published and verified as npm `latest`; a clean
   registry install smoke test passed.
 
-## Rust Agent Rewrite — planned (not started)
+## Rust Agent Rewrite — implemented and released (0.6.4)
 
 Goal: run on non-Debian appliances (OpenWrt routers, Buildroot images) from a
 single static binary with no Python, libc, package-manager, or `openssl` CLI
@@ -1111,8 +1112,8 @@ Lifecycle and packaging evidence (2026-12-07):
 - `proto/tests/robustness.rs` feeds 20,000 deterministic random lines and 2,000
   arbitrary chunk streams through the codec; all tests pass.
 - `rust/packaging/build-release.sh` builds stripped musl binaries for x86_64,
-  aarch64, and armv7 and writes `SHA256SUMS-<version>`. Signature and SBOM
-  generation remain open (R28, R29); release assets are published (R31).
+  aarch64, and armv7, signs each binary with Ed25519, emits a CycloneDX SBOM, and
+  writes `SHA256SUMS-<version>`. Release assets are published (R31).
 
 ### Phase R4 — Packaging and supply chain
 
@@ -1154,3 +1155,58 @@ Release assets (2026-12-07):
 - Flint 3 survives reboot and a firmware upgrade with a documented reinstall step.
 - No install path assumes systemd, Python, a package manager, or an `openssl` CLI.
 - Signed, reproducible artifacts with an SBOM; unsigned binaries are refused.
+
+## Hardening Sweep — 2026-12-07
+
+Five independent read-only sweeps (security/server, security/Rust, logic/concurrency,
+bugs/regressions, typos/docs) reviewed the 0.6.4 tree. Confirmed findings were fixed
+and covered by tests.
+
+### Security and correctness
+
+- **Dispatch race**: a process-wide dispatch lock now serializes grant, status, and
+  freeze revalidation with the send, and freeze/revoke/retire/delete take the same
+  lock, so a mutation that returns cannot be overtaken by an already-authorized send.
+  File transfer uses the same recheck with the per-node file permission.
+- **Audit integrity**: schema-version downgrade is refused once `audit_hardened` is
+  set, backfill only signs rows with an empty HMAC and refuses a tampered state HMAC,
+  long session ids are normalized consistently into the column and the HMAC, `ts` is
+  monotonic, and the prune cutoff is read under the write lock.
+- **Tripwire/policy bypasses**: quoted redirects (`> "/etc/passwd"`, `&>`), transparent
+  wrappers (`setarch`, `linux64`, `time`, `unbuffer`, `dbus-run-session`, `linux32`),
+  interpreter in-place edits (`perl -pi`, `gawk -i inplace`), and router flash commands
+  are all denied; Rust tripwire now reads script files and resolves symlinked ancestors.
+- **File transfer scope**: writes are limited to `/tmp`, `/var/tmp`, `/home`, and
+  `/srv`, shell startup files are refused, and `/etc/kvmd`, `/etc/ld.so.conf*`,
+  `/etc/dropbear`, `/etc/pam.d`, `/etc/security`, and backup account stores are denied
+  on both Python and Rust agents.
+- **Admin surface**: a non-loopback web bind on plain HTTP now refuses to start unless
+  `TETHER_WEB_ALLOW_INSECURE=1` is set (the container sets it explicitly), an
+  unauthenticated control socket must be `0600` in a private directory, and the Rust
+  agent refuses legacy unsigned `update_agent` messages, applies `setrlimit`, stages
+  updates in a private `0700` directory with `O_NOFOLLOW`, validates certificate/key
+  pairs at startup, and runs systemd uninstall in a transient unit.
+- **Idempotency**: a timed-out dispatch stores an indeterminate result instead of
+  abandoning the key, and replay re-reads the node before honoring a stored result.
+- **Shutdown**: request handlers are drained before the store closes; if handlers
+  remain, the store stays open instead of closing under them.
+
+### Operations and UI
+
+- Restore runs through `docker compose run`, so it targets the real project volume.
+- The plugin runner allows 150 s for `node update|rollback|uninstall` instead of 20 s.
+- Audit export sorts across pages; label selectors are trimmed in CLI, plugin, and store.
+- Zero-byte uploads are accepted by MCP and the web API.
+- Editing a grant in the web UI preserves an existing operator label.
+- The web UI guards double submits, hides Revoke under default-all, ignores row keydowns
+  that target a button, manages modal focus and Escape, disables "Run now" when
+  auto-update is off, and announces alerts.
+- The installer resolves `python3` with `command -v` instead of assuming `/usr/bin/python3`.
+
+### Documentation
+
+- Corrected the SECURITY version table, the backup-is-not-encrypted statement, the
+  installer pin location, removed plugin shell-guard claims, the ADR BusyBox version,
+  `kubectl` / `bash -c 'docker ps'` examples, the protected-tree list, audit-failure
+  wording, `/artifacts` volume, SESSION-GATING grants table, and stale TODO scope.
+- Freeze wording now says it blocks new commands and that in-flight commands finish.

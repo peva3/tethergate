@@ -134,3 +134,46 @@ def test_session_grant_sends_file_nodes_only_when_requested(monkeypatch, capsys)
 
     assert cli._cmd_session_grant(Namespace(**base, no_file_transfer=True)) == 0
     assert seen[-1]["file_nodes"] == []
+
+
+def test_audit_export_sorts_across_pages(monkeypatch, capsys):
+    def entry(ident):
+        return {
+            "id": ident,
+            "ts": ident,
+            "actor": "mcp",
+            "node_id": "n",
+            "session_id": "",
+            "action": "exec",
+            "outcome": "ok",
+            "payload": {},
+        }
+
+    pages = [
+        [entry(value) for value in range(2000, 1800, -1)],
+        [entry(1800), entry(1799), entry(1798)],
+    ]
+    calls = []
+
+    def control(payload, **_kwargs):
+        calls.append(payload["offset"])
+        page = pages[len(calls) - 1] if len(calls) <= len(pages) else []
+        return {"entries": page}
+
+    monkeypatch.setattr(cli, "control_data", control)
+    args = Namespace(
+        format="json",
+        limit=400,
+        node=None,
+        session_id=None,
+        actor=None,
+        action=None,
+        outcome=None,
+        since=None,
+        until=None,
+        socket=None,
+    )
+    assert cli._cmd_audit_export(args) == 0
+    out = capsys.readouterr().out
+    assert out.index('"id": 1798') < out.index('"id": 1800') < out.index('"id": 1801')
+    assert calls == [0, 200]

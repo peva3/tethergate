@@ -37,9 +37,17 @@ impl RenewalState {
 }
 
 pub fn run(config: &Config) {
+    match renewal::ensure_credentials(&config.cert_file, &config.key_file) {
+        Ok(()) => logging::info("certificate and private key match"),
+        Err(error) => {
+            logging::error(format!("credential check failed: {error}"));
+            return;
+        }
+    }
     let mut backoff = 1.0f64;
+    let busy = Arc::new(AtomicBool::new(false));
     while !sys::stop_requested() {
-        match run_session(config) {
+        match run_session(config, &busy) {
             Ok(()) => {
                 logging::info("session ended");
                 backoff = 1.0;
@@ -60,7 +68,7 @@ pub fn run(config: &Config) {
     logging::info("shutting down");
 }
 
-fn run_session(config: &Config) -> Result<(), String> {
+fn run_session(config: &Config, busy: &Arc<AtomicBool>) -> Result<(), String> {
     logging::info(format!(
         "connecting to {}:{}",
         config.server_host, config.server_port
@@ -137,7 +145,6 @@ fn run_session(config: &Config) -> Result<(), String> {
     ));
 
     let connection = Arc::new(Mutex::new(connection));
-    let busy = Arc::new(AtomicBool::new(false));
     let heartbeat = Duration::from_secs(config.heartbeat_seconds);
     let mut next_heartbeat = Instant::now() + heartbeat;
     let mut renewal_state = RenewalState::new();
@@ -157,7 +164,7 @@ fn run_session(config: &Config) -> Result<(), String> {
             if handle_message(
                 config,
                 &connection,
-                &busy,
+                busy,
                 &mut renewal_state,
                 &mut update_state,
                 message,
@@ -168,7 +175,9 @@ fn run_session(config: &Config) -> Result<(), String> {
         if sys::stop_requested() {
             return Ok(());
         }
-        renewal_tick(config, &connection, &mut renewal_state)?;
+        if update_state.is_none() {
+            renewal_tick(config, &connection, &mut renewal_state)?;
+        }
         if Instant::now() >= next_heartbeat {
             let beat = json!({
                 "type": "heartbeat",
@@ -197,6 +206,19 @@ fn handle_message(
         "exec" => handle_exec(connection, busy, message)?,
         "file_get" | "file_put" => handle_file(connection, message)?,
         "update_begin" => {
+            if busy.load(Ordering::SeqCst) {
+                logging::warn("refusing agent update because the node is busy");
+                send(
+                    connection,
+                    &json!({
+                        "type": "update_result",
+                        "request_id": string_field(&message, "request_id"),
+                        "update_ok": false,
+                        "error": "node is busy with a command",
+                    }),
+                )?;
+                return Ok(false);
+            }
             if let Some(receiver) = update_state.take() {
                 receiver.discard();
             }
@@ -316,49 +338,34 @@ fn handle_message(
         }
         "update_agent" => {
             let request_id = string_field(&message, "request_id");
-            let version = string_field(&message, "version");
-            let sha = message
-                .get("sha256")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let bundle = message
-                .get("bundle")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            match update::install(&bundle, &sha) {
-                Ok(()) => {
-                    logging::info(format!("agent update installed: {version}"));
-                    send(
-                        connection,
-                        &json!({
-                            "type": "update_result",
-                            "request_id": request_id,
-                            "update_ok": true,
-                            "version": version,
-                        }),
-                    )?;
-                    sys::request_stop();
-                }
-                Err(error) => {
-                    logging::warn(format!("agent update failed: {error}"));
-                    send(
-                        connection,
-                        &json!({
-                            "type": "update_result",
-                            "request_id": request_id,
-                            "update_ok": false,
-                            "error": error,
-                        }),
-                    )?;
-                }
-            }
+            logging::warn("refusing single-message update; use the chunked update path");
+            send(
+                connection,
+                &json!({
+                    "type": "update_result",
+                    "request_id": request_id,
+                    "update_ok": false,
+                    "error": "single-message agent updates are not supported; use the chunked update path",
+                }),
+            )?;
         }
         "rollback_agent" => {
             let request_id = string_field(&message, "request_id");
+            if busy.load(Ordering::SeqCst) {
+                logging::warn("refusing agent rollback because the node is busy");
+                send(
+                    connection,
+                    &json!({
+                        "type": "update_result",
+                        "request_id": request_id,
+                        "update_ok": false,
+                        "error": "node is busy with a command",
+                    }),
+                )?;
+                return Ok(false);
+            }
             match update::rollback() {
-                Ok(()) => {
+                Ok(version) => {
                     logging::info("agent rollback installed");
                     send(
                         connection,
@@ -366,7 +373,7 @@ fn handle_message(
                             "type": "update_result",
                             "request_id": request_id,
                             "update_ok": true,
-                            "version": env!("CARGO_PKG_VERSION"),
+                            "version": version,
                         }),
                     )?;
                     sys::request_stop();
@@ -387,6 +394,19 @@ fn handle_message(
         }
         "uninstall" => {
             let request_id = string_field(&message, "request_id");
+            if busy.load(Ordering::SeqCst) {
+                logging::warn("refusing uninstall because the node is busy");
+                send(
+                    connection,
+                    &json!({
+                        "type": "uninstall_result",
+                        "request_id": request_id,
+                        "uninstall_ok": false,
+                        "error": "node is busy with a command",
+                    }),
+                )?;
+                return Ok(false);
+            }
             match update::schedule_uninstall(std::process::id()) {
                 Ok(()) => {
                     logging::info("agent uninstall scheduled");

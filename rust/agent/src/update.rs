@@ -1,20 +1,21 @@
 //! Signed-bundle self-update, rollback, and uninstall scheduling.
 //!
-//! The server sends a gzip tarball whose `tethergate-agent` member is the new
-//! binary. The bundle SHA-256 is verified before extraction and the installed
-//! binary is replaced atomically. The supervisor (systemd or the BusyBox loop)
-//! restarts the agent after it exits.
+//! The server streams the new binary in verified chunks (`update_begin`,
+//! `update_chunk`, `update_end`). The size, SHA-256, and optional Ed25519
+//! signature are checked before the installed binary is replaced atomically.
+//! The supervisor (systemd or the BusyBox loop) restarts the agent afterwards.
 
 use std::fs;
+#[cfg(test)]
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
 
-const BUNDLE_LIMIT: u64 = 64 * 1024 * 1024;
+const BUNDLE_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// Root of the agent installation. Matches the Python layout:
 /// `/opt/tethergate-agent` on systemd hosts, `/userdata/tethergate` on RM1.
@@ -40,6 +41,15 @@ pub fn binary_path() -> PathBuf {
     binary_path_in(&home())
 }
 
+fn staging_dir(root: &Path) -> Result<PathBuf, String> {
+    let path = root.join("staging");
+    fs::create_dir_all(&path)
+        .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("cannot set staging permissions: {error}"))?;
+    Ok(path)
+}
+
 fn binary_path_in(root: &Path) -> PathBuf {
     root.join("bin").join("tethergate-agent")
 }
@@ -54,6 +64,8 @@ fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
+/// Legacy gzip bundle staging, retained for the compatibility tests only.
+#[cfg(test)]
 fn stage_in(root: &Path, bundle_base64: &str, expected_sha: &str) -> Result<PathBuf, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bundle_base64)
@@ -102,11 +114,18 @@ fn stage_in(root: &Path, bundle_base64: &str, expected_sha: &str) -> Result<Path
         return Err("update bundle agent binary is implausibly small".to_string());
     }
 
-    let bin_dir = root.join("bin");
-    fs::create_dir_all(&bin_dir)
-        .map_err(|error| format!("cannot create {}: {error}", bin_dir.display()))?;
-    let staged = bin_dir.join(format!(".tethergate-agent-new-{}", std::process::id()));
-    fs::write(&staged, &binary).map_err(|error| format!("cannot write staged binary: {error}"))?;
+    let staging = staging_dir(root)?;
+    let staged = staging.join(format!(".tethergate-agent-new-{}", std::process::id()));
+    let mut handle = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&staged)
+        .map_err(|error| format!("cannot create staged binary: {error}"))?;
+    std::io::Write::write_all(&mut handle, &binary)
+        .map_err(|error| format!("cannot write staged binary: {error}"))?;
+    drop(handle);
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
         .map_err(|error| format!("cannot set staged permissions: {error}"))?;
     if let Ok(file) = fs::File::open(&staged) {
@@ -125,10 +144,7 @@ fn swap(staged: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(bundle_base64: &str, expected_sha: &str) -> Result<(), String> {
-    install_in(&home(), bundle_base64, expected_sha)
-}
-
+#[cfg(test)]
 fn install_in(root: &Path, bundle_base64: &str, expected_sha: &str) -> Result<(), String> {
     let staged = stage_in(root, bundle_base64, expected_sha)?;
     let result = swap(&staged, &binary_path_in(root));
@@ -152,6 +168,7 @@ pub struct UpdateReceiver {
     staged: PathBuf,
     file: Option<fs::File>,
     signature: Option<Vec<u8>>,
+    keep: bool,
 }
 
 impl UpdateReceiver {
@@ -211,18 +228,17 @@ impl UpdateReceiver {
             }
             None => None,
         };
-        let bin_dir = root.join("bin");
-        fs::create_dir_all(&bin_dir)
-            .map_err(|error| format!("cannot create {}: {error}", bin_dir.display()))?;
-        let staged = bin_dir.join(format!(
+        let staging = staging_dir(root)?;
+        let staged = staging.join(format!(
             ".tethergate-agent-part-{}-{}",
             std::process::id(),
             request_id.replace(|c: char| !c.is_ascii_alphanumeric(), "")
         ));
         let file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .write(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&staged)
             .map_err(|error| format!("cannot create staged binary: {error}"))?;
         Ok(Self {
@@ -236,6 +252,7 @@ impl UpdateReceiver {
             staged,
             file: Some(file),
             signature,
+            keep: false,
         })
     }
 
@@ -327,6 +344,7 @@ impl UpdateReceiver {
         }
         fs::set_permissions(&self.staged, fs::Permissions::from_mode(0o755))
             .map_err(|error| format!("cannot set update permissions: {error}"))?;
+        self.keep = true;
         Ok(self.staged.clone())
     }
 
@@ -337,6 +355,14 @@ impl UpdateReceiver {
 
     pub fn discard(mut self) {
         self.cleanup();
+    }
+}
+
+impl Drop for UpdateReceiver {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.cleanup();
+        }
     }
 }
 
@@ -389,11 +415,11 @@ pub fn install_staged_in(root: &Path, staged: &Path) -> Result<(), String> {
     swap(staged, &binary_path_in(root))
 }
 
-pub fn rollback() -> Result<(), String> {
+pub fn rollback() -> Result<String, String> {
     rollback_in(&home())
 }
 
-fn rollback_in(root: &Path) -> Result<(), String> {
+fn rollback_in(root: &Path) -> Result<String, String> {
     let target = binary_path_in(root);
     let previous = target.with_extension("prev");
     if !previous.is_file() {
@@ -404,7 +430,23 @@ fn rollback_in(root: &Path) -> Result<(), String> {
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
         .map_err(|error| format!("cannot set rollback permissions: {error}"))?;
     fs::rename(&staged, &target).map_err(|error| format!("cannot install rollback: {error}"))?;
-    Ok(())
+    Ok(binary_version(&target).unwrap_or_else(|| "unknown".to_string()))
+}
+
+/// Read the version reported by an installed binary, if it can run.
+fn binary_version(path: &Path) -> Option<String> {
+    let output = Command::new(path).arg("version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text.lines().next()?.trim();
+    let version = line.strip_prefix("tethergate-agent ").unwrap_or(line);
+    if version.is_empty() {
+        None
+    } else {
+        Some(version.to_string())
+    }
 }
 
 fn systemd_running() -> bool {
@@ -416,7 +458,7 @@ pub fn uninstall_script(pid: u32) -> String {
     let home = home();
     if systemd_running() {
         format!(
-            "sleep 2; kill {pid} 2>/dev/null || true; \
+            "kill {pid} 2>/dev/null || true; \
              systemctl disable --now tethergate-agent.service 2>/dev/null || true; \
              rm -f /etc/systemd/system/tethergate-agent.service; \
              systemctl daemon-reload 2>/dev/null || true; \
@@ -439,10 +481,41 @@ pub fn uninstall_script(pid: u32) -> String {
     }
 }
 
+fn systemd_run_args(pid: u32, script: &str) -> Vec<String> {
+    vec![
+        "--quiet".to_string(),
+        "--collect".to_string(),
+        "--unit".to_string(),
+        format!("tethergate-uninstall-{pid}"),
+        "--on-active=3".to_string(),
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        script.to_string(),
+    ]
+}
+
 pub fn schedule_uninstall(pid: u32) -> Result<(), String> {
+    let script = uninstall_script(pid);
+    // A plain child runs inside the agent's cgroup, so `systemctl disable --now`
+    // would kill it before it can remove the unit and key directory. A transient
+    // unit outlives the agent; BusyBox has no cgroups and uses the plain child.
+    if systemd_running() {
+        match Command::new("systemd-run")
+            .args(systemd_run_args(pid, &script))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                eprintln!("systemd-run failed ({error}); falling back to a detached shell");
+            }
+        }
+    }
     Command::new("/bin/sh")
         .arg("-c")
-        .arg(uninstall_script(pid))
+        .arg(script)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -457,6 +530,18 @@ mod tests {
     use flate2::write::GzEncoder;
     use flate2::Compression;
     use ring::signature::KeyPair;
+
+    #[test]
+    fn uninstall_uses_a_transient_systemd_unit() {
+        let args = systemd_run_args(4242, "rm -rf /opt/tethergate-agent");
+        assert_eq!(args[0], "--quiet");
+        assert!(args.contains(&"--collect".to_string()));
+        assert!(args.contains(&"--on-active=3".to_string()));
+        assert!(args.contains(&"tethergate-uninstall-4242".to_string()));
+        assert_eq!(args[args.len() - 3], "/bin/sh");
+        assert_eq!(args[args.len() - 2], "-c");
+    }
+
     fn temp_root(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "tethergate-update-{tag}-{}-{}",
@@ -510,7 +595,8 @@ mod tests {
         let installed = fs::read(&target).expect("read");
         assert_eq!(installed.len(), 4096);
 
-        rollback_in(&root).expect("rollback");
+        let restored_version = rollback_in(&root).expect("rollback");
+        assert_eq!(restored_version, "unknown");
         let restored = fs::read(&target).expect("read");
         assert_eq!(restored.len(), 2048);
         fs::remove_dir_all(&root).ok();

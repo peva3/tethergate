@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.6.4 \
+  --entrypoint tethergate tethergate:0.6.5 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -279,8 +279,8 @@ and exits. The server record remains; revoke/retire it afterwards.
 - Set `TETHER_AUDIT_SINK_URL` to an append-only HTTPS collector. Delivery is
   asynchronous; the local HMAC chain remains authoritative.
 - Use `tethergate freeze on --reason "..."` for incident containment. It blocks
-  exec, bulk exec, and file transfer until explicitly reopened, and the change is
-  audited.
+  new exec, bulk exec, and file-transfer dispatches until explicitly reopened;
+  commands already running finish. The change is audited.
 - Revoke a compromised node immediately; revocation closes its live channel and removes
   it from session grants.
 - `tripwire` events quarantine a node. Review the audit entry, then `node reset`.

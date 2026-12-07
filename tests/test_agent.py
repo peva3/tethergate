@@ -312,3 +312,30 @@ def test_busybox_uninstall_removes_hook_and_home(tmp_path, monkeypatch):
         }
     ]
     assert agent.stop.is_set()
+
+
+def test_file_writes_are_confined_and_backup_accounts_denied(tmp_path):
+    import base64
+
+    from tethergate.agent import _read_file, _write_file
+
+    payload = base64.b64encode(b"x").decode()
+    digest = hashlib.sha256(b"x").hexdigest()
+    with pytest.raises(ValueError, match="path is protected"):
+        _write_file("/etc/pam.d/common-auth", payload, digest, 0o600)
+    for denied_write in (
+        "/root/.bashrc",
+        "/home/someone/.bashrc",
+        "/home/someone/.profile",
+        "/etc/kvmd/user/scripts/S99tethergate",
+        "/etc/ld.so.conf.d/tethergate.conf",
+        "/etc/dropbear/authorized_keys",
+    ):
+        with pytest.raises(ValueError, match="file-write allowlist|path is protected|shell startup"):
+            _write_file(denied_write, payload, digest, 0o600)
+    allowed = tmp_path / "allowed.txt"
+    _write_file(str(allowed), payload, digest, 0o600)
+    assert allowed.read_bytes() == b"x"
+    for denied in ("/etc/shadow-", "/etc/security/opasswd"):
+        with pytest.raises(ValueError, match="path is protected"):
+            _read_file(denied)

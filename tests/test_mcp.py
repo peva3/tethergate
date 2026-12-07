@@ -182,3 +182,26 @@ def test_file_tools_surface_the_per_node_permission_error(monkeypatch):
         assert "not enabled" in result["content"][0]["text"]
         assert seen["actor"] == "mcp"
         assert seen["session_id"] == "ses_test"
+
+
+def test_put_file_accepts_an_empty_payload(monkeypatch):
+    seen = {}
+
+    def control(payload, timeout):
+        seen.update(payload)
+        return {"ok": True, "size": 0, "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+
+    monkeypatch.setattr(mcp, "_control", control)
+    result = mcp._call_tool(
+        "remote_put_file",
+        {
+            "node": "node-a",
+            "path": "/tmp/empty.txt",
+            "content_base64": "",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "mode": 0o600,
+        },
+        "ses_test",
+    )
+    assert result.get("isError") is not True
+    assert seen["content"] == ""

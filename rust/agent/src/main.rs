@@ -224,6 +224,7 @@ fn run_policy_check(args: &[String]) -> ExitCode {
 }
 
 fn run_agent(args: &[String]) -> ExitCode {
+    sys::apply_resource_limits();
     let mut config_path = PathBuf::from(config::DEFAULT_CONFIG_PATH);
     let mut verbose = false;
     let mut index = 0;

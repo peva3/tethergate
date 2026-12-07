@@ -454,6 +454,7 @@ def test_schema_v4_audit_rows_are_upgraded_with_hmacs(tmp_path):
     with sqlite3.connect(path) as db:
         db.execute("ALTER TABLE audit DROP COLUMN entry_hmac")
         db.execute("DELETE FROM meta WHERE key='audit_state_hmac'")
+        db.execute("DELETE FROM meta WHERE key='audit_hardened'")
         db.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
         db.commit()
     upgraded = Store(path, master)
@@ -468,6 +469,65 @@ def test_schema_v4_audit_rows_are_upgraded_with_hmacs(tmp_path):
         assert row["entry_hmac"]
     finally:
         upgraded.close()
+
+
+def test_schema_downgrade_is_refused_after_hardening(tmp_path):
+    master = load_master_key(tmp_path)
+    path = tmp_path / "state.db"
+    first = Store(path, master)
+    first.append_audit(
+        actor="test",
+        node_id=None,
+        action="sealed",
+        outcome="ok",
+        payload={},
+    )
+    first.close()
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE meta SET value='6' WHERE key='schema_version'")
+        db.commit()
+    with pytest.raises(StoreError, match="downgraded"):
+        Store(path, master)
+
+
+def test_backfill_refuses_a_tampered_audit_state(store):
+    for index in range(3):
+        store.append_audit(
+            actor="test",
+            node_id=None,
+            action=f"entry-{index}",
+            outcome="ok",
+            payload={},
+        )
+    with store._lock:
+        store._db.execute(
+            "UPDATE meta SET value=? WHERE key='audit_state_hmac'", ("0" * 64,)
+        )
+        store._db.commit()
+    with pytest.raises(StoreError, match="audit state failed verification"):
+        store._backfill_audit_hmac()
+
+
+def test_backfill_only_signs_rows_without_an_hmac(store):
+    for index in range(2):
+        store.append_audit(
+            actor="test",
+            node_id=None,
+            action=f"entry-{index}",
+            outcome="ok",
+            payload={},
+        )
+    forger = "f" * 64
+    with store._lock:
+        store._db.execute("UPDATE audit SET entry_hmac=? WHERE id=2", (forger,))
+        store._db.commit()
+    store._backfill_audit_hmac()
+    with store._lock:
+        rows = store._db.execute(
+            "SELECT entry_hmac FROM audit ORDER BY id"
+        ).fetchall()
+    assert rows[1]["entry_hmac"] == forger
+    assert store.verify_audit_chain()["valid"] is False
 
 
 def test_audit_retention_tamper_is_detected(store):
@@ -709,3 +769,60 @@ def test_schema_v7_grants_gain_fail_closed_file_permissions(tmp_path):
         assert grant["file_node_ids"] == [node["id"]]
     finally:
         upgraded.close()
+
+
+def test_audit_long_session_id_is_truncated_consistently(store):
+    long_session = "ses_" + "a" * 200
+    store.append_audit(
+        actor="mcp",
+        node_id=None,
+        action="exec",
+        outcome="denied",
+        payload={"session_id": long_session, "command": "id"},
+    )
+    assert store.verify_audit_chain()["valid"] is True
+    with store._lock:
+        row = store._db.execute(
+            "SELECT session_id FROM audit ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    assert row["session_id"] == long_session[:160]
+
+
+def test_audit_timestamps_are_monotonic(store):
+    for _ in range(3):
+        store.append_audit(
+            actor="operator:local",
+            node_id=None,
+            action="freeze",
+            outcome="ok",
+            payload={"reason": "clock"},
+        )
+    with store._lock:
+        rows = store._db.execute(
+            "SELECT ts FROM audit ORDER BY id DESC LIMIT 3"
+        ).fetchall()
+    stamps = [int(row["ts"]) for row in rows]
+    assert stamps == sorted(stamps, reverse=True)
+    assert len(set(stamps)) == 3
+
+
+def test_grant_session_drops_inactive_node_ids(store, monkeypatch):
+    node = _node(store, "gone-node", "99999999-9999-4999-8999-999999999999")
+    with store._lock:
+        store._db.execute("DELETE FROM nodes WHERE id=?", (node["id"],))
+    original = store.get_node
+    monkeypatch.setattr(
+        store,
+        "get_node",
+        lambda identifier: node if identifier == node["id"] else original(identifier),
+    )
+    grant = store.grant_session("ses_inactive", node_ids=[node["id"]])
+    assert grant["node_ids"] == []
+
+
+def test_label_selectors_are_trimmed(store):
+    node = _node(store, "trim-node", "66666666-6666-4666-8666-666666666666")
+    store.set_node_labels(node["id"], {"role": "web"})
+    assert [item["name"] for item in store.select_nodes({" role ": " web "})] == [
+        "trim-node"
+    ]
