@@ -31,5 +31,25 @@ build armv7-unknown-linux-musleabihf \
   CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=/opt/musl-cross/bin/armv7l-linux-musleabihf-gcc \
   AR_armv7_unknown_linux_musleabihf=/opt/musl-cross/bin/armv7l-linux-musleabihf-ar
 
+SIGN_KEY=${TETHER_ARTIFACT_SIGNING_KEY:-}
+if [ -n "$SIGN_KEY" ]; then
+  if [ ! -s "$SIGN_KEY" ]; then
+    echo "[error] TETHER_ARTIFACT_SIGNING_KEY does not exist: $SIGN_KEY" >&2
+    exit 1
+  fi
+  for artifact in "$DIST"/tethergate-agent-"$VERSION"-*; do
+    case "$artifact" in *.sig) continue ;; esac
+    openssl pkeyutl -sign -rawin -inkey "$SIGN_KEY" -in "$artifact" -out "$artifact.sig.bin"
+    base64 -w0 "$artifact.sig.bin" > "$artifact.sig"
+    rm -f "$artifact.sig.bin"
+    echo "[sign] $(basename "$artifact")"
+  done
+fi
+
+python3 "$ROOT/../scripts/gen_sbom.py" \
+  --manifest "$ROOT/Cargo.toml" \
+  --cargo "$CARGO" \
+  --output "$DIST/sbom-$VERSION.cdx.json"
+
 (cd "$DIST" && sha256sum tethergate-agent-* > "SHA256SUMS-$VERSION")
 echo "[done] $DIST/SHA256SUMS-$VERSION"

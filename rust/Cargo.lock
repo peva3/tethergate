@@ -621,6 +621,7 @@ dependencies = [
  "flate2",
  "libc",
  "rcgen",
+ "ring",
  "rustls",
  "rustls-pemfile",
  "serde_json",

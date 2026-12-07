@@ -69,6 +69,26 @@ restores `.prev`.
 It sends `update_begin`, 512 KiB `update_chunk` messages, and `update_end`; the
 Rust agent checks the declared size and SHA-256, then installs atomically.
 
+### Signing and SBOM
+
+`build-release.sh` signs every artifact when `TETHER_ARTIFACT_SIGNING_KEY` points
+at an Ed25519 private key (PEM):
+
+```
+openssl genpkey -algorithm ED25519 -out update-signing.pem
+openssl pkey -in update-signing.pem -pubout -out update-signing.pub
+TETHER_ARTIFACT_SIGNING_KEY=update-signing.pem packaging/build-release.sh
+```
+
+It writes `<artifact>.sig` (base64) next to each binary and
+`sbom-<version>.cdx.json` (CycloneDX) for the dependency graph. Copy
+`update-signing.pub` to the node, for example
+`/userdata/tethergate/etc/update.pub`, and add `"update_public_key":
+"update.pub"` to `agent.json`. The agent then rejects unsigned updates and
+signatures that do not match the artifact. A node without
+`update_public_key` still verifies SHA-256, so pin the key before trusting
+remote updates for integrity beyond transport.
+
 Rust nodes identify themselves with `"runtime": "rust"` in `hello`, so the server
 keeps sending the Python bundle to Python nodes. The first move from a Python
 agent to Rust still uses the installer; later updates use the control channel.

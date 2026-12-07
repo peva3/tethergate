@@ -151,6 +151,7 @@ pub struct UpdateReceiver {
     written: u64,
     staged: PathBuf,
     file: Option<fs::File>,
+    signature: Option<Vec<u8>>,
 }
 
 impl UpdateReceiver {
@@ -198,6 +199,18 @@ impl UpdateReceiver {
         if expected_chunks == 0 || expected_chunks > 4096 {
             return Err("update chunk count is outside the allowed range".to_string());
         }
+        let signature = match message.get("signature").and_then(serde_json::Value::as_str) {
+            Some(value) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(value)
+                    .map_err(|error| format!("update signature is not valid base64: {error}"))?;
+                if bytes.len() != 64 {
+                    return Err("update signature must be 64 bytes".to_string());
+                }
+                Some(bytes)
+            }
+            None => None,
+        };
         let bin_dir = root.join("bin");
         fs::create_dir_all(&bin_dir)
             .map_err(|error| format!("cannot create {}: {error}", bin_dir.display()))?;
@@ -222,11 +235,16 @@ impl UpdateReceiver {
             written: 0,
             staged,
             file: Some(file),
+            signature,
         })
     }
 
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    pub fn signature(&self) -> Option<&[u8]> {
+        self.signature.as_deref()
     }
 
     pub fn chunk(&mut self, message: &serde_json::Value) -> Result<(), String> {
@@ -322,6 +340,47 @@ impl UpdateReceiver {
     }
 }
 
+/// Verify an Ed25519 signature over the staged artifact.
+///
+/// The configured public key may be a PEM SubjectPublicKeyInfo file, a raw
+/// 32-byte DER file, or a base64 blob of either.
+pub fn verify_signature(path: &Path, signature: &[u8], key_path: &Path) -> Result<(), String> {
+    let raw =
+        fs::read(key_path).map_err(|error| format!("cannot read update public key: {error}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let key = parse_public_key(text.trim(), &raw)?;
+    let data = fs::read(path).map_err(|error| format!("cannot read update: {error}"))?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key.as_slice())
+        .verify(&data, signature)
+        .map_err(|_| "update signature does not match".to_string())
+}
+
+fn parse_public_key(text: &str, raw: &[u8]) -> Result<Vec<u8>, String> {
+    let der = if text.starts_with("-----BEGIN") {
+        let body: String = text
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .map_err(|error| format!("update public key PEM is invalid: {error}"))?
+    } else if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(text) {
+        decoded
+    } else {
+        raw.to_vec()
+    };
+    if der.len() == 32 {
+        return Ok(der);
+    }
+    const ED25519_SPKI_PREFIX: [u8; 12] = [
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    if der.len() == 44 && der.starts_with(&ED25519_SPKI_PREFIX) {
+        return Ok(der[12..].to_vec());
+    }
+    Err("update public key must be an Ed25519 PEM or 32-byte key".to_string())
+}
+
 pub fn install_staged(staged: &Path) -> Result<(), String> {
     install_staged_in(&home(), staged)
 }
@@ -397,6 +456,7 @@ mod tests {
     use super::*;
     use flate2::write::GzEncoder;
     use flate2::Compression;
+    use ring::signature::KeyPair;
     fn temp_root(tag: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "tethergate-update-{tag}-{}-{}",
@@ -474,6 +534,36 @@ mod tests {
             "seq": seq,
             "data": base64::engine::general_purpose::STANDARD.encode(payload),
         })
+    }
+
+    fn signed_keypair() -> (ring::signature::Ed25519KeyPair, Vec<u8>) {
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let mut spki = vec![
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ];
+        spki.extend_from_slice(pair.public_key().as_ref());
+        let body = base64::engine::general_purpose::STANDARD.encode(&spki);
+        let pem = format!("-----BEGIN PUBLIC KEY-----\n{body}\n-----END PUBLIC KEY-----\n");
+        (pair, pem.into_bytes())
+    }
+
+    #[test]
+    fn verifies_and_rejects_update_signatures() {
+        let dir = temp_root("signature");
+        fs::create_dir_all(&dir).unwrap();
+        let artifact = dir.join("agent");
+        fs::write(&artifact, b"signed payload").unwrap();
+        let key_file = dir.join("update.pub");
+        let (pair, pem) = signed_keypair();
+        fs::write(&key_file, &pem).unwrap();
+        let signature = pair.sign(b"signed payload");
+        verify_signature(&artifact, signature.as_ref(), &key_file).unwrap();
+        assert!(verify_signature(&artifact, &[0u8; 64], &key_file).is_err());
+        fs::write(&artifact, b"tampered payload").unwrap();
+        assert!(verify_signature(&artifact, signature.as_ref(), &key_file).is_err());
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -333,6 +333,11 @@ rust/packaging/build-release.sh
 rust/packaging/sync-artifacts.sh
 ```
 
+Sign artifacts before serving them: `build-release.sh` signs with
+`TETHER_ARTIFACT_SIGNING_KEY` and writes `<artifact>.sig` plus
+`sbom-<version>.cdx.json`. Nodes that set `update_public_key` in `agent.json`
+reject unsigned or mismatched updates; nodes without it still verify SHA-256.
+
 A host bind mount is deliberately not used: when the Docker daemon runs outside the
 workspace, a host path such as `rust/dist` resolves to an empty directory inside the
 container.

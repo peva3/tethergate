@@ -21,6 +21,7 @@ pub struct Config {
     pub key_file: PathBuf,
     pub ca_file: PathBuf,
     pub heartbeat_seconds: u64,
+    pub update_public_key: Option<PathBuf>,
 }
 
 pub fn load(path: &Path) -> Result<Config, String> {
@@ -42,11 +43,24 @@ pub fn load(path: &Path) -> Result<Config, String> {
 
     let server_port = parse_port(object.get("server_port"))?;
     let heartbeat_seconds = parse_heartbeat(object.get("heartbeat_seconds"))?;
-
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let cert_file = resolve_relative(base, &cert_rel);
     let key_file = resolve_relative(base, &key_rel);
     let ca_file = resolve_relative(base, &ca_rel);
+    let update_public_key = object
+        .get("update_public_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| resolve_relative(base, value));
+    if let Some(key) = &update_public_key {
+        if !key.is_file() {
+            return Err(format!(
+                "update_public_key does not exist: {}",
+                key.display()
+            ));
+        }
+    }
 
     for (label, file) in [
         ("cert_file", &cert_file),
@@ -71,6 +85,7 @@ pub fn load(path: &Path) -> Result<Config, String> {
         key_file,
         ca_file,
         heartbeat_seconds,
+        update_public_key,
     })
 }
 

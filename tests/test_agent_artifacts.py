@@ -13,6 +13,7 @@ from tethergate.agent_artifacts import (
     artifact_for,
     iter_update_messages,
     normalize_arch,
+    signature_for,
 )
 from tethergate.server import ServerError, TethergateServer
 
@@ -64,6 +65,22 @@ def test_iter_update_messages_chunks_within_the_protocol_line_cap(tmp_path):
     for message in messages:
         wire = json.dumps(message, separators=(",", ":")).encode("utf-8")
         assert len(wire) < 2 * 1024 * 1024
+
+
+def test_signature_is_detected_and_forwarded(tmp_path):
+    payload = b"\x7fELF" + b"\2" * 4096
+    path = _write_artifact(tmp_path, payload)
+    signature = bytes(range(64))
+    assert signature_for(path) is None
+    path.with_name(path.name + ".sig").write_bytes(
+        base64.b64encode(signature)
+    )
+    assert signature_for(path) == signature
+    begin = next(iter(iter_update_messages("req-s", __version__, path, signature=signature)))
+    assert base64.b64decode(begin["signature"]) == signature
+    path.with_name(path.name + ".sig").write_bytes(b"short")
+    with pytest.raises(ArtifactError, match="must be 64 bytes"):
+        signature_for(path)
 
 
 def test_rust_update_sends_chunks_for_the_node_architecture(tmp_path):

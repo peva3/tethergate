@@ -247,6 +247,7 @@ fn handle_message(
             };
             let request_id = string_field(&message, "request_id");
             let version = receiver.version().to_string();
+            let signature = receiver.signature().map(<[u8]>::to_vec);
             let staged = match receiver.finish() {
                 Ok(staged) => staged,
                 Err(error) => {
@@ -262,6 +263,28 @@ fn handle_message(
                     return Ok(false);
                 }
             };
+            if let Some(key) = &config.update_public_key {
+                let verdict = match signature.as_deref() {
+                    Some(signature) => update::verify_signature(&staged, signature, key),
+                    None => {
+                        Err("update is not signed but this node pins a signing key".to_string())
+                    }
+                };
+                if let Err(error) = verdict {
+                    let _ = std::fs::remove_file(&staged);
+                    logging::warn(format!("agent update rejected: {error}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": false,
+                            "error": error,
+                        }),
+                    )?;
+                    return Ok(false);
+                }
+            }
             match update::install_staged(&staged) {
                 Ok(()) => {
                     logging::info(format!("agent update installed: {version}"));

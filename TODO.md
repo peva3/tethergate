@@ -1047,6 +1047,22 @@ Per-architecture Rust update delivery (2026-12-07):
   chunk reassembly, wire size, and server dispatch; three new Rust receiver tests
   cover install, ordering/short transfers, and tamper rejection.
 
+### Signed artifacts and SBOM (2026-12-07)
+
+- `packaging/build-release.sh` signs each binary with Ed25519 when
+  `TETHER_ARTIFACT_SIGNING_KEY` is set, writes `<artifact>.sig` (base64), and
+  generates `sbom-<version>.cdx.json` from `cargo metadata`.
+- The server forwards the signature in `update_begin`. The agent verifies it with
+  `ring` when `update_public_key` is pinned in `agent.json`; it rejects unsigned
+  updates, invalid signatures, short transfers, and checksum mismatches before
+  replacing anything.
+- Live check on rm1: a signed update installed; a tampered signature produced
+  `update signature does not match`; removing the signature produced `update is
+  not signed but this node pins a signing key`. The agent kept running in both
+  rejection cases.
+- Unit coverage: Rust `verifies_and_rejects_update_signatures`, Python
+  signature detection/forwarding tests, and the existing chunk validation tests.
+
 Lifecycle and packaging evidence (2026-12-07):
 
 - `rust/agent/src/update.rs` verifies the bundle SHA-256, extracts the
@@ -1072,8 +1088,8 @@ Lifecycle and packaging evidence (2026-12-07):
 | ID | Status | Task |
 | --- | --- | --- |
 | R27 | ✅ | Reproducible static builds, stripped, with per-arch checksums |
-| R28 | ⬜ | Signature and manifest; refuse unsigned installs and updates |
-| R29 | ⬜ | SBOM (`cargo-cyclonedx`) and license audit |
+| R28 | ✅ | Signature and manifest; refuse unsigned installs and updates |
+| R29 | ✅ | SBOM (`cargo-cyclonedx`) and license audit |
 | R30 | ⬜ | QEMU rigs for OpenWrt aarch64 and Buildroot aarch64; boot + enroll smoke tests |
 | R31 | ⬜ | Release assets and per-platform install docs (no GitHub Actions without explicit approval) |
 

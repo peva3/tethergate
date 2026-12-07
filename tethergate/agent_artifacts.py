@@ -62,12 +62,30 @@ def artifact_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def signature_for(path: Path) -> bytes | None:
+    """Return the detached Ed25519 signature for an artifact, if one exists."""
+    signature_path = path.with_name(path.name + ".sig")
+    if not signature_path.is_file():
+        return None
+    raw = signature_path.read_bytes().strip()
+    try:
+        decoded = base64.b64decode(raw, validate=True)
+    except (ValueError, base64.binascii.Error):
+        decoded = raw
+    if len(decoded) != 64:
+        raise ArtifactError(
+            f"signature for {path.name} must be 64 bytes of Ed25519 data"
+        )
+    return decoded
+
+
 def iter_update_messages(
     request_id: str,
     version: str,
     path: Path,
     *,
     chunk_bytes: int = CHUNK_BYTES,
+    signature: bytes | None = None,
 ) -> Iterator[dict[str, object]]:
     """Yield ``update_begin``, ``update_chunk``, and ``update_end`` messages."""
     if chunk_bytes <= 0 or chunk_bytes * 4 // 3 + 1024 > 2 * 1024 * 1024:
@@ -77,7 +95,7 @@ def iter_update_messages(
     total = len(data)
     if total <= 0 or total > MAX_ARTIFACT_BYTES:
         raise ArtifactError(f"agent artifact size {total} is outside the allowed range")
-    yield {
+    begin: dict[str, object] = {
         "type": "update_begin",
         "request_id": request_id,
         "version": version,
@@ -85,6 +103,9 @@ def iter_update_messages(
         "size": total,
         "chunks": (total + chunk_bytes - 1) // chunk_bytes,
     }
+    if signature is not None:
+        begin["signature"] = base64.b64encode(signature).decode("ascii")
+    yield begin
     for seq in range(0, total, chunk_bytes):
         yield {
             "type": "update_chunk",

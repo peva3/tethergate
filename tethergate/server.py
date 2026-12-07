@@ -1678,7 +1678,12 @@ class TethergateServer:
     def _send_rust_update(
         self, connection: NodeConnection, request_id: str, node: dict[str, Any]
     ) -> None:
-        from .agent_artifacts import ArtifactError, artifact_for, iter_update_messages
+        from .agent_artifacts import (
+            ArtifactError,
+            artifact_for,
+            iter_update_messages,
+            signature_for,
+        )
 
         directory = self.config.agent_artifacts
         if directory is None:
@@ -1689,7 +1694,10 @@ class TethergateServer:
         arch = str(facts.get("arch", "")) if isinstance(facts, dict) else ""
         try:
             path = artifact_for(directory, __version__, arch)
-            for message in iter_update_messages(request_id, __version__, path):
+            signature = signature_for(path)
+            for message in iter_update_messages(
+                request_id, __version__, path, signature=signature
+            ):
                 connection.send(message)
         except ArtifactError as exc:
             raise ServerError(str(exc)) from exc

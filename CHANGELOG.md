@@ -13,6 +13,10 @@ All notable changes to Tethergate are documented here. The format follows
   512 KiB control-channel chunks with a declared size and SHA-256. The agent
   rejects out-of-order, short, oversized, or mismatched transfers and installs
   atomically with rollback retained.
+- Optional Ed25519 artifact signatures: `build-release.sh` signs every binary
+  when `TETHER_ARTIFACT_SIGNING_KEY` is set, and the agent verifies the signature
+  when `update_public_key` is pinned in `agent.json`.
+- `build-release.sh` writes a CycloneDX SBOM alongside the binaries.
 
 ## [0.6.3] - 2026-12-07
 
