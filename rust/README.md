@@ -106,7 +106,25 @@ cargo test --workspace
 `proto` runs a deterministic 20,000-input robustness pass over the codec;
 `tripwire/tests/parity.rs` replays the 265-case Python policy corpus.
 
+## Verifying a release
+
+Each GitHub release ships the three static binaries, a base64 Ed25519 `.sig` for
+each, `SHA256SUMS-<version>`, `sbom-<version>.cdx.json`, and the
+`update-signing.pub` used for signing.
+
+```bash
+sha256sum -c SHA256SUMS-0.6.4
+base64 -d tethergate-agent-0.6.4-armv7.sig > agent.sig
+openssl pkeyutl -verify -pubin -inkey update-signing.pub -rawin \
+  -in tethergate-agent-0.6.4-armv7 -sigfile agent.sig
+```
+
+A node with `update_public_key` pinned performs the same check before it
+installs a server-delivered update.
+
 ## Status
 
-Working on rm1 (armv7l, Buildroot) for exec, file transfer, and policy denial.
-systemd deployment and the 72-hour soak are tracked in `TODO.md` (R32-R35).
+Validated on rm1 (armv7l, Buildroot, BusyBox supervisor) and aptai2 (x86_64,
+Ubuntu 26.04, systemd) for enrollment, exec, file transfer, signed updates, and
+reboot. Policy parity, QEMU smoke, and the soak remain tracked in `TODO.md`
+(R32-R34).
