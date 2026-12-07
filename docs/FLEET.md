@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.6.1 \
+  --entrypoint tethergate tethergate:0.6.2 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -321,5 +321,15 @@ The installer detects a systemd host or a BusyBox host. On BusyBox it:
 firmware updates that replace the rootfs and overlay. A major update that formats the
 overlay removes the hook; re-run the installer to restore it. Factory resets
 (`wipe_userdata`) remove everything. `armv7l` is supported; other router targets are
-untested. Self-update from the server is not supported on BusyBox: re-run the
-installer.
+untested.
+
+Server-driven updates work from 0.6.2 onward (`tethergate node update <node>`). The
+first upgrade from 0.6.1 must come from the installer, because the old agent still
+looks for the systemd layout:
+
+```sh
+curl -fsSLk https://<server>:8787/install/<token> | TETHER_INSTALL_UPGRADE=1 bash
+```
+
+`TETHER_INSTALL_UPGRADE=1` stages the new bundle and swaps `current` while keeping the
+node identity; run it with `bash`, since the installer uses bash arrays.

@@ -476,8 +476,19 @@ def _release_version(release: Path) -> str:
     return match.group(1) if match else release.name
 
 
+def _agent_home() -> Path:
+    override = os.environ.get("TETHER_AGENT_HOME")
+    if override:
+        return Path(override)
+    path = Path(__file__).resolve()
+    for parent in path.parents:
+        if parent.name == "releases":
+            return parent.parent
+    return Path("/opt/tethergate-agent")
+
+
 def _current_bundle_sha(home: Path | None = None) -> str:
-    home = home or Path("/opt/tethergate-agent")
+    home = home or _agent_home()
     try:
         value = (home / "current" / BUNDLE_MARKER).read_text(encoding="ascii")
     except OSError:
@@ -494,7 +505,7 @@ def _extract_update(
 ) -> Path:
     if not re.match(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$", version):
         raise ValueError("invalid agent version")
-    home = home or Path("/opt/tethergate-agent")
+    home = home or _agent_home()
     if not (home / "current").is_symlink():
         raise ValueError(
             "legacy agent layout; reinstall with a current installer before updates"
@@ -555,7 +566,7 @@ def _install_update(
         raise ValueError("agent bundle is too large")
     if hashlib.sha256(data).hexdigest() != sha256:
         raise ValueError("agent bundle checksum mismatch")
-    home = home or Path("/opt/tethergate-agent")
+    home = home or _agent_home()
     release = _extract_update(
         data, version, home, release_name=f"{version}-{sha256[:8]}"
     )
@@ -566,24 +577,25 @@ def _install_update(
     old_target = Path(os.readlink(current))
     _swap_symlink(previous, old_target)
     _swap_symlink(current, release)
-    service_source = release / "tethergate-agent.service"
-    target = service_target or Path("/etc/systemd/system/tethergate-agent.service")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(service_source.read_bytes())
-    os.chmod(target, 0o644)
-    subprocess.run(
-        ["systemctl", "daemon-reload"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    if service_target is not None or Path("/run/systemd/system").is_dir():
+        service_source = release / "tethergate-agent.service"
+        target = service_target or Path("/etc/systemd/system/tethergate-agent.service")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(service_source.read_bytes())
+        os.chmod(target, 0o644)
+        subprocess.run(
+            ["systemctl", "daemon-reload"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     return version
 
 
 def _rollback_update(
     home: Path | None = None, service_target: Path | None = None
 ) -> str:
-    home = home or Path("/opt/tethergate-agent")
+    home = home or _agent_home()
     current = home / "current"
     previous = home / "previous"
     if not current.is_symlink() or not previous.is_symlink():
@@ -594,18 +606,21 @@ def _rollback_update(
         raise ValueError("previous agent release is missing")
     _swap_symlink(current, rollback_target)
     _swap_symlink(previous, old_target)
-    service_source = rollback_target / "tethergate-agent.service"
-    if service_source.is_file():
-        target = service_target or Path("/etc/systemd/system/tethergate-agent.service")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(service_source.read_bytes())
-        os.chmod(target, 0o644)
-    subprocess.run(
-        ["systemctl", "daemon-reload"],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    if service_target is not None or Path("/run/systemd/system").is_dir():
+        service_source = rollback_target / "tethergate-agent.service"
+        if service_source.is_file():
+            target = service_target or Path(
+                "/etc/systemd/system/tethergate-agent.service"
+            )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(service_source.read_bytes())
+            os.chmod(target, 0o644)
+        subprocess.run(
+            ["systemctl", "daemon-reload"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
     return _release_version(rollback_target)
 
 
@@ -1230,7 +1245,6 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
             "timed_out": False,
             "truncated": False,
         }
-    argv[0] = executable
 
     cwd = tempfile.mkdtemp(prefix="tethergate-exec-")
     os.chmod(cwd, 0o700)
@@ -1251,6 +1265,7 @@ def execute_command(command: str, timeout_seconds: int = 30) -> dict[str, Any]:
     try:
         process = subprocess.Popen(
             argv,
+            executable=executable,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

@@ -107,7 +107,9 @@ log "installing on ${PRETTY_NAME:-unknown Linux} ($(uname -m), $INIT)"
 
 # Re-running the one-liner after a successful enrollment is an idempotent
 # restart. It must happen before downloads because the token is single-use.
-if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ] \
+# TETHER_INSTALL_UPGRADE=1 forces a fresh bundle and release swap while keeping
+# the existing node identity, for moving an older install onto this layout.
+if [ "${TETHER_INSTALL_UPGRADE:-0}" != "1" ] && [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ] \
    && [ -s "$CURRENT/tethergate/__init__.py" ] \
    && [ -s "$CURRENT/tethergate/agent.py" ] \
    && [ -s "$CURRENT/tethergate/policy.py" ] \
@@ -301,8 +303,12 @@ start() {
 
 stop() {
   if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
-  for pid in $(ps w 2>/dev/null | grep '[t]ethergate[.]agent' | awk '{print $1}'); do
-    kill "$pid" 2>/dev/null || true
+  for proc in /proc/[0-9]*; do
+    [ -r "$proc/cmdline" ] || continue
+    cmdline=$(tr '\0' ' ' < "$proc/cmdline" 2>/dev/null) || continue
+    case "$cmdline" in
+      *tethergate.agent*) kill "${proc#/proc/}" 2>/dev/null || true ;;
+    esac
   done
   rm -f "$PIDFILE"
   echo "tethergate-agent: stopped"

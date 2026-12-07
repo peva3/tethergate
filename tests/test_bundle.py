@@ -69,3 +69,5 @@ def test_installer_supports_busybox_router_nodes():
     assert 'ln -sfn "$AGENT_HOME/run.sh" "$SERVICE"' in installer
     assert "/etc/systemd/system/tethergate-agent.service" in installer
     assert "TETHER_INSTALL_DRY_RUN" in installer
+    assert "TETHER_INSTALL_UPGRADE" in installer
+    assert "/proc/[0-9]*" in installer

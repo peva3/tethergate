@@ -786,7 +786,7 @@ Locked decisions:
 | R1a | ✅ | Capture the RM1 probe: firmware, arch, init, mounts, clock, tooling |
 | R1b | ⬜ | Capture the same probe on a Flint 3 (or confirm the equivalents from firmware docs) |
 | R1c | ✅ | Recovery flash wrote parameter/uboot/boot/rootfs/oem only and skipped `userdata`, so `/userdata` and the overlay survived; overlay-formatting updates still need `doctor`/reinstall |
-| R1d | ⬜ | Optional RM1 pilot: run the Python agent under an `S99` script to validate exec, files, and renewal before the Rust port |
+| R1d | ✅ | RM1 pilot: 0.6.1 installed under `S99`, rebooted, file transfer verified, then upgraded to 0.6.2 via installer and server update |
 | R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
 | R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
 | R4 | ⬜ | Write the ADR: Rust, static musl, platform profiles, fail-closed unknown, dual-run migration |
@@ -924,6 +924,25 @@ Implementation progress (2026-12-07):
 - Live RM1 install, reboot autostart, and file transfer remain to be verified
   (R1d, R33).
 
+### Live RM1 verification (2026-12-07)
+
+- Installed `0.6.1` on a GL.iNet RM1 (`armv7l`, Buildroot 2018.02-rc3, BusyBox) from
+  the served `/install/<token>` one-liner. The node came online with facts (4 CPU,
+  1 GB RAM, kernel 4.19.111) under `/userdata/tethergate` and the
+  `/etc/kvmd/user/scripts/S99tethergate` hook.
+- Rebooted the device: SSH returned after 65 s and the supervisor restarted the
+  agent as PID 1's child. The release, config, cert, and hook survived.
+- File transfer through the MCP bridge: `remote_put_file` and `remote_get_file`
+  reported size 21 and the same SHA-256; `remote_node_exec rm -f` cleaned up with
+  exit 0.
+- Fixed two BusyBox defects found here: multicall binaries lost their invoked name
+  (`argv[0]`), and `run.sh stop` used `ps w`, which hides agents on this BusyBox.
+- Upgraded `0.6.1 -> 0.6.2` with
+  `curl .../install/<token> | TETHER_INSTALL_UPGRADE=1 bash`; afterwards
+  `tethergate node update rm1` reported `Updated rm1 to 0.6.2` and left one agent.
+- Not covered: the 72 h soak (R34), factory reset, and a major OTA that reformats
+  the overlay.
+
 ### Phase R1 — Core runtime
 
 | ID | Status | Task |
@@ -975,7 +994,7 @@ Implementation progress (2026-12-07):
 | ID | Status | Task |
 | --- | --- | --- |
 | R32 | ⬜ | Flint 3: procd integration, `sysupgrade` persistence, reboot and firmware-upgrade tests |
-| R33 | ⬜ | RM1: experimental armv7 install using the `/userdata` + `/etc/kvmd/user/scripts` layout, supervisor loop, reinstall after `wipe_userdata` or an OTA that drops the hook |
+| R33 | ✅ | RM1 experimental armv7 install using the `/userdata` + `/etc/kvmd/user/scripts` layout, supervisor loop, reboot and server update verified 2026-12-07 |
 | R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal |
 | R35 | ⬜ | Parity sign-off: switch the Debian default only after corpus and soak pass |
 

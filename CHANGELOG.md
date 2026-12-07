@@ -4,6 +4,15 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.2] - 2026-12-07
+
+### Fixed
+
+- Preserve the invoked program name when executing a validated binary, so
+  multicall userspace (`coreutils` on Buildroot) dispatches the correct applet.
+  `rm`, `cp`, `ls`, and similar commands now receive their arguments correctly
+  on BusyBox/RM1 nodes.
+
 ## [0.6.1] - 2026-12-07
 
 ### Added

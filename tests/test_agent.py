@@ -220,3 +220,52 @@ def test_facts_are_bounded_and_useful():
     assert facts["os"]
     assert facts["kernel"]
     assert all(isinstance(key, str) for key in facts)
+
+
+def test_execute_command_preserves_applet_name_for_multicall(monkeypatch):
+    from tethergate import agent as agent_module
+
+    calls: dict[str, object] = {}
+
+    class FakeProcess:
+        pid = 4242
+        returncode = 0
+
+        def __init__(self) -> None:
+            self.stdout = io.BytesIO(b"")
+            self.stderr = io.BytesIO(b"")
+
+        def wait(self, timeout=None) -> int:
+            return 0
+
+    def fake_resolve(name: str):
+        assert name == "rm"
+        return "/usr/bin/coreutils", None
+
+    def fake_popen(argv, **kwargs):
+        calls["argv"] = list(argv)
+        calls["executable"] = kwargs.get("executable")
+        return FakeProcess()
+
+    monkeypatch.setattr(agent_module, "resolve_trusted_executable", fake_resolve)
+    monkeypatch.setattr(agent_module.subprocess, "Popen", fake_popen)
+
+    result = agent_module.execute_command("rm -f /tmp/tethergate-multicall", 5)
+
+    assert result["allowed"] is True
+    assert calls["argv"][0] == "rm"
+    assert calls["executable"] == "/usr/bin/coreutils"
+
+
+def test_agent_home_detects_release_layout(monkeypatch, tmp_path):
+    import tethergate.agent as agent_module
+
+    home = tmp_path / "home"
+    release = home / "releases" / "1.0" / "tethergate" / "agent.py"
+    release.parent.mkdir(parents=True)
+    release.write_text("")
+    monkeypatch.delenv("TETHER_AGENT_HOME", raising=False)
+    monkeypatch.setattr(agent_module, "__file__", str(release))
+    assert agent_module._agent_home() == home
+    monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "override"))
+    assert agent_module._agent_home() == tmp_path / "override"
