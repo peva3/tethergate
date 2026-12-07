@@ -4,6 +4,7 @@ import io
 import os
 import stat
 import tarfile
+import threading
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
+import tethergate.agent as agent_module
 from tethergate.agent import (
     MAX_OUTPUT_BYTES,
     Agent,
@@ -269,3 +271,44 @@ def test_agent_home_detects_release_layout(monkeypatch, tmp_path):
     assert agent_module._agent_home() == home
     monkeypatch.setenv("TETHER_AGENT_HOME", str(tmp_path / "override"))
     assert agent_module._agent_home() == tmp_path / "override"
+
+
+def test_busybox_uninstall_removes_hook_and_home(tmp_path, monkeypatch):
+    home = tmp_path / "tethergate"
+    sent = []
+
+    agent = object.__new__(agent_module.Agent)
+    agent.exec_thread = None
+    agent.stop = threading.Event()
+    agent._send = sent.append
+
+    monkeypatch.setattr(agent_module, "_is_systemd", lambda: False)
+    monkeypatch.setattr(agent_module, "_agent_home", lambda: home)
+
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+
+    monkeypatch.setattr(agent_module.subprocess, "Popen", FakePopen)
+
+    agent._handle_uninstall({"request_id": "req-1"})
+
+    assert captured["args"][0] == "/bin/sh"
+    assert captured["args"][1] == "-c"
+    script = captured["args"][2]
+    assert "/etc/kvmd/user/scripts/S99tethergate" in script
+    assert str(home) in script
+    assert script.count("kill ") >= 2
+    assert "systemctl" not in script
+    assert captured["kwargs"]["start_new_session"] is True
+    assert sent == [
+        {
+            "type": "uninstall_result",
+            "request_id": "req-1",
+            "uninstall_ok": True,
+        }
+    ]
+    assert agent.stop.is_set()

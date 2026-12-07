@@ -943,6 +943,15 @@ Implementation progress (2026-12-07):
 - Not covered: the 72 h soak (R34), factory reset, and a major OTA that reformats
   the overlay.
 
+### BusyBox hardening (2026-12-07)
+
+- `_is_systemd()` centralizes platform detection; update install and rollback skip
+  systemd wiring on BusyBox.
+- Agent-initiated uninstall on BusyBox kills the agent and supervisor, removes the
+  kvmd hook, then removes the release directory. Covered by
+  `test_busybox_uninstall_removes_hook_and_home`.
+- README documents the `bash` requirement for the installer.
+
 ### Phase R1 — Core runtime
 
 | ID | Status | Task |

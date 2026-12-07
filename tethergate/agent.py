@@ -1,6 +1,7 @@
 """Node agent.
 
-Runs as root under systemd. Connects outbound to the server over mutual TLS,
+Runs as root under systemd or a BusyBox supervisor. Connects outbound to the
+server over mutual TLS,
 sends heartbeats, and executes commands only after the local hard-floor policy
 allows them. Commands are executed as an argv vector, without a shell.
 """
@@ -476,6 +477,10 @@ def _release_version(release: Path) -> str:
     return match.group(1) if match else release.name
 
 
+def _is_systemd() -> bool:
+    return Path("/run/systemd/system").is_dir()
+
+
 def _agent_home() -> Path:
     override = os.environ.get("TETHER_AGENT_HOME")
     if override:
@@ -577,7 +582,7 @@ def _install_update(
     old_target = Path(os.readlink(current))
     _swap_symlink(previous, old_target)
     _swap_symlink(current, release)
-    if service_target is not None or Path("/run/systemd/system").is_dir():
+    if service_target is not None or _is_systemd():
         service_source = release / "tethergate-agent.service"
         target = service_target or Path("/etc/systemd/system/tethergate-agent.service")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -606,7 +611,7 @@ def _rollback_update(
         raise ValueError("previous agent release is missing")
     _swap_symlink(current, rollback_target)
     _swap_symlink(previous, old_target)
-    if service_target is not None or Path("/run/systemd/system").is_dir():
+    if service_target is not None or _is_systemd():
         service_source = rollback_target / "tethergate-agent.service"
         if service_source.is_file():
             target = service_target or Path(
@@ -1020,35 +1025,55 @@ class Agent:
                 }
             )
             return
-        unit = f"tethergate-uninstall-{os.urandom(4).hex()}"
-        script = (
-            "sleep 2; systemctl disable --now tethergate-agent.service; "
-            "rm -f /etc/systemd/system/tethergate-agent.service; "
-            "systemctl daemon-reload; "
-            "rm -rf /opt/tethergate-agent /etc/tethergate-agent"
-        )
         try:
-            completed = subprocess.run(
-                [
-                    "systemd-run",
-                    "--quiet",
-                    "--collect",
-                    "--unit",
-                    unit,
-                    "--on-active=3",
-                    "/bin/sh",
-                    "-c",
-                    script,
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                timeout=15,
-                check=False,
-            )
-            if completed.returncode != 0:
-                detail = completed.stderr.decode("utf-8", errors="replace")[:500]
-                raise RuntimeError(detail or "systemd-run failed")
+            if _is_systemd():
+                unit = f"tethergate-uninstall-{os.urandom(4).hex()}"
+                script = (
+                    "sleep 2; systemctl disable --now tethergate-agent.service; "
+                    "rm -f /etc/systemd/system/tethergate-agent.service; "
+                    "systemctl daemon-reload; "
+                    "rm -rf /opt/tethergate-agent /etc/tethergate-agent"
+                )
+                completed = subprocess.run(
+                    [
+                        "systemd-run",
+                        "--quiet",
+                        "--collect",
+                        "--unit",
+                        unit,
+                        "--on-active=3",
+                        "/bin/sh",
+                        "-c",
+                        script,
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=15,
+                    check=False,
+                )
+                if completed.returncode != 0:
+                    detail = completed.stderr.decode("utf-8", errors="replace")[:500]
+                    raise RuntimeError(detail or "systemd-run failed")
+            else:
+                pidfile = Path("/run/tethergate-agent.pid")
+                if not pidfile.parent.is_dir():
+                    pidfile = Path("/var/run/tethergate-agent.pid")
+                home = _agent_home()
+                script = (
+                    f"sleep 2; kill {os.getpid()} 2>/dev/null || true; "
+                    f"kill \"$(cat {pidfile})\" 2>/dev/null || true; "
+                    "rm -f /etc/kvmd/user/scripts/S99tethergate; "
+                    f"rm -rf {home} /etc/tethergate-agent"
+                )
+                subprocess.Popen(
+                    ["/bin/sh", "-c", script],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    close_fds=True,
+                )
         except Exception as exc:  # noqa: BLE001 - report uninstall failure
             LOG.exception("agent uninstall could not be scheduled")
             self._send(

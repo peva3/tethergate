@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.6.2 \
+  --entrypoint tethergate tethergate:0.6.3 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -323,7 +323,7 @@ overlay removes the hook; re-run the installer to restore it. Factory resets
 (`wipe_userdata`) remove everything. `armv7l` is supported; other router targets are
 untested.
 
-Server-driven updates work from 0.6.2 onward (`tethergate node update <node>`). The
+Server-driven updates work from 0.6.3 onward (`tethergate node update <node>`). The
 first upgrade from 0.6.1 must come from the installer, because the old agent still
 looks for the systemd layout:
 

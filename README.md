@@ -178,6 +178,9 @@ target machine. The installer:
 3. Writes `/etc/tethergate-agent/agent.json` with mode `0600`.
 4. Enrolls the node and starts `tethergate-agent.service`.
 
+Run the installer with `bash` (it uses bash arrays); BusyBox nodes must have `bash`
+available.
+
 On a BusyBox/Buildroot device (for example the GL.iNet RM1, `armv7l`) the same
 one-liner detects `/etc/init.d/rcS` and installs under `/userdata/tethergate` with an
 `/etc/kvmd/user/scripts/S99tethergate` hook instead of a systemd unit. `/userdata` is

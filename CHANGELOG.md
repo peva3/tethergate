@@ -4,6 +4,14 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.3] - 2026-12-07
+
+### Fixed
+
+- BusyBox uninstall now stops the agent process and its supervisor before removing
+  the hook and release directory, so an uninstalled node cannot reconnect.
+- Documented that the installer must be run with `bash` on BusyBox nodes.
+
 ## [0.6.2] - 2026-12-07
 
 ### Fixed
