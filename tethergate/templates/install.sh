@@ -15,42 +15,95 @@ NODE_NAME="${NODE_NAME:-$(hostname -s)}"
 ENROLL_PATH=@@ENROLL_PATH@@
 AGENT_VERSION=@@AGENT_VERSION@@
 
-CONFIG=/etc/tethergate-agent/agent.json
-CERT=/etc/tethergate-agent/client.crt
-KEY=/etc/tethergate-agent/client.key
-CA=/etc/tethergate-agent/ca.crt
-AGENT_HOME=/opt/tethergate-agent
-CURRENT="$AGENT_HOME/current"
-SERVICE=/etc/systemd/system/tethergate-agent.service
-
 log() { printf '[tethergate] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+# Two supported platforms. Debian-family nodes run systemd and keep state under
+# /opt and /etc. GL.iNet KVM appliances run BusyBox init (Buildroot); the overlay
+# may be reformatted on major updates, so /userdata is the durable location and a
+# kvmd user script restarts the agent at boot.
+if [ -d /run/systemd/system ]; then
+  INIT=systemd
+elif [ -f /etc/init.d/rcS ] && [ -d /etc/kvmd ]; then
+  INIT=busybox
+else
+  die "unsupported init system: need systemd, or Buildroot with /etc/kvmd"
+fi
+
+if [ "$INIT" = systemd ]; then
+  CONFIG=/etc/tethergate-agent/agent.json
+  CERT=/etc/tethergate-agent/client.crt
+  KEY=/etc/tethergate-agent/client.key
+  CA=/etc/tethergate-agent/ca.crt
+  AGENT_HOME=/opt/tethergate-agent
+  SERVICE=/etc/systemd/system/tethergate-agent.service
+else
+  AGENT_HOME=/userdata/tethergate
+  CONFIG=$AGENT_HOME/etc/agent.json
+  CERT=$AGENT_HOME/etc/client.crt
+  KEY=$AGENT_HOME/etc/client.key
+  CA=$AGENT_HOME/etc/ca.crt
+  HOOK_DIR=/etc/kvmd/user/scripts
+  SERVICE=$HOOK_DIR/S99tethergate
+fi
+CURRENT="$AGENT_HOME/current"
+
+if [ "${TETHER_INSTALL_DRY_RUN:-0}" = "1" ]; then
+  log "dry run: init=$INIT agent_home=$AGENT_HOME config=$CONFIG service=$SERVICE"
+  exit 0
+fi
+
+service_installed() { [ -e "$SERVICE" ] || [ -L "$SERVICE" ]; }
+service_restart() {
+  if [ "$INIT" = systemd ]; then
+    systemctl daemon-reload
+    systemctl restart tethergate-agent.service
+  else
+    "$SERVICE" restart
+  fi
+}
+service_active() {
+  if [ "$INIT" = systemd ]; then
+    systemctl is-active --quiet tethergate-agent.service
+  else
+    "$SERVICE" status >/dev/null 2>&1
+  fi
+}
+
 if [ "${1:-}" = "--uninstall" ]; then
   [ "$(id -u)" -eq 0 ] || die "run as root"
-  log "uninstalling tethergate agent"
-  systemctl disable --now tethergate-agent.service >/dev/null 2>&1 || true
-  rm -f "$SERVICE"
-  systemctl daemon-reload >/dev/null 2>&1 || true
-  rm -rf "$AGENT_HOME" /etc/tethergate-agent
+  log "uninstalling tethergate agent ($INIT)"
+  if [ "$INIT" = systemd ]; then
+    systemctl disable --now tethergate-agent.service >/dev/null 2>&1 || true
+    rm -f "$SERVICE"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    rm -rf "$AGENT_HOME" /etc/tethergate-agent
+  else
+    "$SERVICE" stop >/dev/null 2>&1 || true
+    rm -f "$SERVICE"
+    rm -rf "$AGENT_HOME"
+  fi
   log "tethergate agent removed; the server-side node record is unchanged"
   exit 0
 fi
 
 [ "$(id -u)" -eq 0 ] || die "run as root: curl ... | sudo bash"
-[ -d /run/systemd/system ] || die "systemd is required"
-for bin in curl python3 openssl sha256sum tar systemctl install hostname; do
+for bin in curl python3 openssl sha256sum tar install hostname; do
   command -v "$bin" >/dev/null 2>&1 || die "missing required command: $bin"
 done
+if [ "$INIT" = systemd ]; then
+  command -v systemctl >/dev/null 2>&1 || die "missing required command: systemctl"
+fi
 python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)' \
   || die "Python 3.10 or newer is required"
 case "$(uname -m)" in
-  x86_64|aarch64|arm64) ;;
+  x86_64|aarch64|arm64|armv7l|armv7) ;;
   *) die "unsupported architecture: $(uname -m)" ;;
 esac
-[ -r /etc/os-release ] || die "/etc/os-release is required"
-. /etc/os-release
-log "installing on ${PRETTY_NAME:-unknown Linux} ($(uname -m))"
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+fi
+log "installing on ${PRETTY_NAME:-unknown Linux} ($(uname -m), $INIT)"
 
 # Re-running the one-liner after a successful enrollment is an idempotent
 # restart. It must happen before downloads because the token is single-use.
@@ -60,7 +113,7 @@ if [ -s "$CONFIG" ] && [ -s "$CERT" ] && [ -s "$KEY" ] \
    && [ -s "$CURRENT/tethergate/policy.py" ] \
    && [ -s "$CURRENT/tethergate/protocol.py" ] \
    && [ -s "$CURRENT/tethergate/tripwire.py" ] \
-   && [ -s "$SERVICE" ]; then
+   && service_installed; then
   python3 - "$CONFIG" "$SERVER_HOST" "$CONTROL_PORT" <<'PY' \
     || die "existing install targets a different server; remove it explicitly first"
 import json, sys
@@ -70,11 +123,9 @@ if data.get("server_host") != host or int(data.get("server_port")) != int(port):
     raise SystemExit(1)
 PY
   log "existing enrollment found; restarting agent"
-  systemctl daemon-reload
-  systemctl restart tethergate-agent.service
+  service_restart
   sleep 1
-  systemctl is-active --quiet tethergate-agent.service \
-    || die "existing agent failed to restart"
+  service_active || die "existing agent failed to restart"
   log "node is already installed"
   exit 0
 fi
@@ -93,7 +144,7 @@ printf '%s  %s\n' "$CA_SHA" "$TMP/ca.crt" | sha256sum -c - >/dev/null \
   || die "CA checksum mismatch"
 
 install -d -m 0755 "$AGENT_HOME" "$AGENT_HOME/releases"
-install -d -m 0700 /etc/tethergate-agent
+install -d -m 0700 "$(dirname "$CONFIG")"
 STAGE="$(mktemp -d "$AGENT_HOME/releases/.staging-XXXXXX")"
 trap 'rm -rf "$TMP" "$STAGE"' EXIT
 tar -xzf "$TMP/agent.tar.gz" -C "$STAGE"
@@ -204,15 +255,80 @@ with open(config, "w", encoding="utf-8") as handle:
 PY
 chmod 0600 "$CONFIG"
 
-install -m 0644 "$CURRENT/tethergate-agent.service" \
-  /etc/systemd/system/tethergate-agent.service
-systemctl daemon-reload
-systemctl enable tethergate-agent.service >/dev/null 2>&1 \
-  || die "failed to enable tethergate-agent.service"
-systemctl restart tethergate-agent.service
-sleep 2
-if ! systemctl is-active --quiet tethergate-agent.service; then
-  journalctl -u tethergate-agent.service -n 30 --no-pager >&2 || true
-  die "tethergate-agent failed to start"
+if [ "$INIT" = systemd ]; then
+  install -m 0644 "$CURRENT/tethergate-agent.service" "$SERVICE"
+  systemctl daemon-reload
+  systemctl enable tethergate-agent.service >/dev/null 2>&1 \
+    || die "failed to enable tethergate-agent.service"
+  systemctl restart tethergate-agent.service
+  sleep 2
+  if ! service_active; then
+    journalctl -u tethergate-agent.service -n 30 --no-pager >&2 || true
+    die "tethergate-agent failed to start"
+  fi
+else
+  mkdir -p "$HOOK_DIR"
+  chmod 0755 "$HOOK_DIR"
+  cat > "$AGENT_HOME/run.sh" <<'RUN'
+#!/bin/sh
+# Generated by the tethergate installer. Removed by install.sh --uninstall.
+set -u
+AGENT_HOME=/userdata/tethergate
+CONFIG=$AGENT_HOME/etc/agent.json
+LOG=$AGENT_HOME/agent.log
+PIDFILE=/run/tethergate-agent.pid
+[ -d /run ] || PIDFILE=/var/run/tethergate-agent.pid
+
+running() {
+  [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null
+}
+
+start() {
+  if running; then echo "tethergate-agent: running"; return 0; fi
+  if [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 1048576 ]; then
+    : > "$LOG"
+  fi
+  (
+    while :; do
+      cd "$AGENT_HOME/current" 2>/dev/null || { sleep 5; continue; }
+      python3 -m tethergate.agent --config "$CONFIG" >>"$LOG" 2>&1
+      sleep 5
+    done
+  ) &
+  echo $! > "$PIDFILE"
+  echo "tethergate-agent: started"
+}
+
+stop() {
+  if running; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
+  for pid in $(ps w 2>/dev/null | grep '[t]ethergate[.]agent' | awk '{print $1}'); do
+    kill "$pid" 2>/dev/null || true
+  done
+  rm -f "$PIDFILE"
+  echo "tethergate-agent: stopped"
+}
+
+status() {
+  if running; then echo "tethergate-agent: running"; return 0; fi
+  echo "tethergate-agent: not running"
+  return 1
+}
+
+case "${1:-}" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) status ;;
+  *) echo "usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac
+RUN
+  chmod 0755 "$AGENT_HOME/run.sh"
+  ln -sfn "$AGENT_HOME/run.sh" "$SERVICE"
+  service_restart >/dev/null 2>&1 || die "failed to start tethergate-agent"
+  sleep 2
+  if ! service_active; then
+    tail -n 30 "$AGENT_HOME/agent.log" >&2 || true
+    die "tethergate-agent failed to start"
+  fi
 fi
-log "node '$NODE_NAME' is installed and the agent is running"
+log "node '$NODE_NAME' is installed and the agent is running ($INIT)"

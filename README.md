@@ -5,7 +5,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-compatible-6f42c1.svg)](https://modelcontextprotocol.io)
 
-Tethergate is an OpenCode MCP server plus a systemd node agent for running allow-listed
+Tethergate is an OpenCode MCP server plus a node agent (systemd on servers, BusyBox on
+routers) for running allow-listed
 root commands on enrolled LAN or Tailscale machines over mutual TLS. Nodes connect
 outbound to the server, so there is no SSH daemon, inbound node port, or shared VPN
 credential to manage.
@@ -176,6 +177,13 @@ target machine. The installer:
 2. Installs the agent under `/opt/tethergate-agent/releases/<version>`.
 3. Writes `/etc/tethergate-agent/agent.json` with mode `0600`.
 4. Enrolls the node and starts `tethergate-agent.service`.
+
+On a BusyBox/Buildroot device (for example the GL.iNet RM1, `armv7l`) the same
+one-liner detects `/etc/init.d/rcS` and installs under `/userdata/tethergate` with an
+`/etc/kvmd/user/scripts/S99tethergate` hook instead of a systemd unit. `/userdata` is
+the durable partition, so the agent and its identity survive rootfs updates; re-run
+the installer after a major firmware update that reformats the overlay. RM1 support
+is experimental.
 
 For a reusable fleet installer:
 

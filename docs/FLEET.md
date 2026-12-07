@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.6.0 \
+  --entrypoint tethergate tethergate:0.6.1 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -306,3 +306,20 @@ at a time and a 300-second command timeout. Bulk execution is capped at 20 nodes
 Still not implemented: HA, multi-tenant isolation, a remote admin API, and shell/TTY
 sessions. For hundreds of nodes, move state to PostgreSQL and add pagination before
 scaling.
+
+## 14. BusyBox nodes (GL.iNet RM1, experimental)
+
+The installer detects a systemd host or a BusyBox host. On BusyBox it:
+
+- installs releases under `/userdata/tethergate/releases/<version>`, keeping config,
+  certificates, and logs in `/userdata/tethergate`
+- writes `/userdata/tethergate/run.sh`, a POSIX sh supervisor that restarts the agent
+  every 5 seconds and caps `agent.log` at 1 MiB
+- links it as `/etc/kvmd/user/scripts/S99tethergate`, which `S99custom` runs at boot
+
+`/userdata` is a separate persistent partition, so the agent and its identity survive
+firmware updates that replace the rootfs and overlay. A major update that formats the
+overlay removes the hook; re-run the installer to restore it. Factory resets
+(`wipe_userdata`) remove everything. `armv7l` is supported; other router targets are
+untested. Self-update from the server is not supported on BusyBox: re-run the
+installer.

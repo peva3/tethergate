@@ -295,3 +295,30 @@ def test_mount_hardlink_and_writer_bypasses():
 )
 def test_security_regression_payloads_are_denied(command):
     assert not evaluate(command).allowed, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sysupgrade -n",
+        "mtd write /tmp/fw.bin /dev/mtd0",
+        "firstboot -y",
+        "jffs2reset -y",
+        "fw_setenv bootcmd 'run bootcmd'",
+        "flash_erase /dev/mtd0 0 1",
+        "flash_eraseall /dev/mtd0",
+        "ubiformat /dev/mtd1",
+        "nandwrite -p /dev/mtd0 /tmp/fw.bin",
+        "opkg install tcpdump",
+        "uci set network.lan.ipaddr=10.0.0.1",
+        "rm -rf /userdata",
+        "dd if=/dev/zero of=/dev/mtd0",
+    ],
+)
+def test_router_flash_and_reset_commands_are_denied(command):
+    denied(command)
+
+
+def test_router_read_only_diagnostics_still_allowed():
+    allowed("df -h")
+    allowed("cat /etc/config/network")

@@ -52,3 +52,20 @@ def test_fresh_installer_records_the_bundle_marker():
     marker = '> "$RELEASE/.tethergate-bundle"'
     assert marker in installer
     assert installer.index(marker) < installer.index('ln -sfn "$RELEASE" "$CURRENT"')
+
+
+def test_installer_supports_busybox_router_nodes():
+    installer = (
+        Path(__file__).resolve().parents[1]
+        / "tethergate"
+        / "templates"
+        / "install.sh"
+    ).read_text()
+    assert "INIT=busybox" in installer
+    assert "/userdata/tethergate" in installer
+    assert "/etc/kvmd/user/scripts" in installer
+    assert "S99tethergate" in installer
+    assert "armv7l" in installer
+    assert 'ln -sfn "$AGENT_HOME/run.sh" "$SERVICE"' in installer
+    assert "/etc/systemd/system/tethergate-agent.service" in installer
+    assert "TETHER_INSTALL_DRY_RUN" in installer

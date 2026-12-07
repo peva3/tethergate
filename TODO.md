@@ -912,6 +912,18 @@ Fifth probe (2026-12-07):
   survive it. An update that formats the overlay, or `--misc=wipe_userdata`,
   still removes them; keep `doctor`/reinstall as the fallback.
 
+Implementation progress (2026-12-07):
+
+- `templates/install.sh` detects systemd vs BusyBox and installs the Python agent on
+  the RM1 layout (`/userdata/tethergate`, `/etc/kvmd/user/scripts/S99tethergate`,
+  POSIX supervisor, `/run` PID fallback). `TETHER_INSTALL_DRY_RUN=1` prints the plan.
+- `tethergate/policy.py` now denies `sysupgrade`, `mtd`, `firstboot`, `jffs2reset`,
+  `fw_setenv`, `flash_erase`, `flash_eraseall`, `ubiformat`, `nandwrite`, `opkg`, and
+  `uci`, protects `/userdata`, and blocks `/dev/mtd` redirects.
+- Tests: 161 policy tests, BusyBox installer markers, full Python suite green.
+- Live RM1 install, reboot autostart, and file transfer remain to be verified
+  (R1d, R33).
+
 ### Phase R1 — Core runtime
 
 | ID | Status | Task |
@@ -941,8 +953,8 @@ Fifth probe (2026-12-07):
 
 | ID | Status | Task |
 | --- | --- | --- |
-| R21 | ⬜ | Init detection: systemd unit, procd script, BusyBox `S99`, none; choose respawn supervision (inittab or wrapper) and print a dry-run plan |
-| R22 | ⬜ | `install`: per-platform layout and service (RM1: `/userdata/tethergate` + kvmd user-script symlink), permissions, enrollment, idempotent re-run |
+| R21 | ✅ | Installer detects systemd vs BusyBox (`/etc/init.d/rcS` + `/etc/kvmd`), writes a POSIX `run.sh` supervisor, and supports `TETHER_INSTALL_DRY_RUN`; procd and none remain future |
+| R22 | ✅ | Installer handles systemd and BusyBox layouts, shared enrollment, and idempotent re-run via `service_installed`/`service_active` |
 | R23 | ⬜ | `uninstall`: stop, disable, remove service, optional key retention |
 | R24 | ⬜ | Self-update: signature check, atomic replace, re-exec, rollback to previous |
 | R25 | ⬜ | Logging to stderr/syslog/file with rotation; no journald assumption |

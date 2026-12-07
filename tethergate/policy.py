@@ -75,6 +75,7 @@ PROTECTED_TREES = (
     "/var/log",
     "/var/spool",
     "/run",
+    "/userdata",
 )
 
 # Tripwire mode: shells, interpreters, git, and remote shells are allowed, with
@@ -224,12 +225,23 @@ DENY_EXECUTABLES = frozenset(
         "systemd-sysusers",
         "iptables-restore",
         "ip6tables-restore",
+        "fw_setenv",
+        "sysupgrade",
+        "firstboot",
+        "jffs2reset",
+        "mtd",
+        "flash_erase",
+        "flash_eraseall",
+        "ubiformat",
+        "nandwrite",
+        "opkg",
+        "uci",
     }
 )
 
 _FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:", re.IGNORECASE)
 _BLOCK_DEVICE_REDIRECT = re.compile(
-    r">\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|mapper|md|loop|nbd|dm-)",
+    r">\s*/dev/(?:sd|hd|vd|xvd|nvme|mmcblk|disk|mapper|md|loop|nbd|mtd|dm-)",
     re.IGNORECASE,
 )
 SHELL_BUILTINS = frozenset(

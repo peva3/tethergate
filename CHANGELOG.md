@@ -4,6 +4,22 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-07
+
+### Added
+
+- BusyBox/Buildroot node support in the installer: detects `/etc/init.d/rcS`, accepts
+  `armv7l`, installs under `/userdata/tethergate`, and starts through an
+  `/etc/kvmd/user/scripts/S99tethergate` hook with a POSIX supervisor. Targeted at the
+  GL.iNet RM1 (experimental).
+
+### Security
+
+- The command policy now denies router flash/reset tooling (`sysupgrade`, `mtd`,
+  `firstboot`, `jffs2reset`, `fw_setenv`, `flash_erase`, `flash_eraseall`,
+  `ubiformat`, `nandwrite`) and `opkg`/`uci`, treats `/userdata` as a protected tree,
+  and blocks redirects to `/dev/mtd`.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added
