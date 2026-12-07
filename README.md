@@ -184,7 +184,8 @@ Run the installer with `bash` (it uses bash arrays); BusyBox nodes must have `ba
 available. The installer downloads an arch-matched binary over pinned HTTPS,
 checks its SHA-256, keeps the previous binary for rollback, and pins the update
 signing key when the server publishes one. Set `TETHER_INSTALL_RUNTIME=python` to
-keep the Python agent instead.
+keep the Python agent instead. An existing Python node can be converted later
+without SSH: `tethergate node update <node> --runtime rust`.
 
 On a BusyBox/Buildroot device (for example the GL.iNet RM1, `armv7l`) the same
 one-liner detects `/etc/init.d/rcS` and installs under `/userdata/tethergate` with an

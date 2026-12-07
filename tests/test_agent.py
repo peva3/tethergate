@@ -339,3 +339,101 @@ def test_file_writes_are_confined_and_backup_accounts_denied(tmp_path):
     for denied in ("/etc/shadow-", "/etc/security/opasswd"):
         with pytest.raises(ValueError, match="path is protected"):
             _read_file(denied)
+
+
+def test_chunked_binary_update_installs_the_static_agent(tmp_path, monkeypatch):
+    import base64
+    import threading
+
+    import tethergate.agent as agent_module
+
+    payload = b"\x7fELF" + b"\0" * 4096
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(agent_module, "_agent_home", lambda: tmp_path)
+    seen = {}
+    monkeypatch.setattr(
+        agent_module,
+        "_write_runtime_service",
+        lambda home, config: seen.update(home=home, config=config),
+    )
+
+    agent = object.__new__(agent_module.Agent)
+    agent.stop = threading.Event()
+    agent.exec_thread = None
+    agent.binary_update = None
+    sent = []
+    agent._send = sent.append
+
+    agent._handle_binary_update(
+        {
+            "type": "update_begin",
+            "request_id": "req-1",
+            "version": "9.9.9",
+            "sha256": digest,
+            "size": len(payload),
+            "chunks": 2,
+        }
+    )
+    half = len(payload) // 2
+    for seq, part in enumerate((payload[:half], payload[half:])):
+        agent._handle_binary_update(
+            {
+                "type": "update_chunk",
+                "request_id": "req-1",
+                "seq": seq,
+                "data": base64.b64encode(part).decode(),
+            }
+        )
+    agent._handle_binary_update(
+        {"type": "update_end", "request_id": "req-1"}
+    )
+
+    installed = tmp_path / "bin" / "tethergate-agent"
+    assert installed.read_bytes() == payload
+    assert installed.stat().st_mode & 0o777 == 0o755
+    assert sent[-1]["update_ok"] is True
+    assert sent[-1]["version"] == "9.9.9"
+    assert seen["home"] == tmp_path
+    assert agent.stop.is_set()
+    assert not list((tmp_path / "staging").glob(".binary-*"))
+
+
+def test_chunked_binary_update_rejects_a_bad_digest(tmp_path, monkeypatch):
+    import base64
+    import threading
+
+    import tethergate.agent as agent_module
+
+    monkeypatch.setattr(agent_module, "_agent_home", lambda: tmp_path)
+    agent = object.__new__(agent_module.Agent)
+    agent.stop = threading.Event()
+    agent.exec_thread = None
+    agent.binary_update = None
+    sent = []
+    agent._send = sent.append
+    payload = b"\0" * 2048
+
+    agent._handle_binary_update(
+        {
+            "type": "update_begin",
+            "request_id": "req-2",
+            "version": "9.9.9",
+            "sha256": "0" * 64,
+            "size": len(payload),
+            "chunks": 1,
+        }
+    )
+    agent._handle_binary_update(
+        {
+            "type": "update_chunk",
+            "request_id": "req-2",
+            "seq": 0,
+            "data": base64.b64encode(payload).decode(),
+        }
+    )
+    agent._handle_binary_update({"type": "update_end", "request_id": "req-2"})
+
+    assert sent[-1]["update_ok"] is False
+    assert "checksum" in sent[-1]["error"]
+    assert not (tmp_path / "bin" / "tethergate-agent").exists()
+    assert agent.binary_update is None

@@ -1268,3 +1268,25 @@ and covered by tests.
 
 - 368 Python tests, 62 Node tests, ruff, compileall, `bash -n` (installer,
   scripts, packaging), `node --check`, and `git diff --check` clean.
+
+### Agent-driven runtime migration (0.7.1)
+
+- Python agents accept `update_begin` / `update_chunk` / `update_end` and install a
+  static binary to `bin/tethergate-agent`, keeping `.prev` and rewriting the
+  supervisor, so a node moves to Rust through Tethergate with no SSH.
+- `tethergate node update <node> --runtime rust` performs the switch; a downgrade
+  to Python is refused and still needs the installer.
+- Debian/Proxmox detection no longer fails closed just because `/etc/init.d/rcS`
+  exists, and `/etc/debian_version` is now a fallback when `/etc/os-release` is
+  unreadable. pvemedia (Proxmox, Debian 12) was the case that exposed it.
+
+### Evidence (2026-12-07)
+
+- All eight nodes are on the Rust agent: `bin/tethergate-agent` is present on
+  apt-iot, apt-nas, brac-backup, patflix-new, pve-wv-camper, pvemedia, plus the
+  earlier rm1 and aptai2 conversions; the fleet reports 0.7.1 with 8/8 online.
+- `pvemedia` initially refused exec with "platform is not recognised"; after the
+  detection fix it reports `x86_64` through `remote_node_exec`.
+- The deploy SSH key was removed from `rm1` and `aptai2` (`authorized_keys` now
+  empty) and the local key pair deleted, so node management no longer depends on
+  SSH. The six other hosts never accepted the key.

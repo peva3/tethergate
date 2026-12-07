@@ -38,15 +38,17 @@ pub fn detect() -> Platform {
             }
         }
     }
-    let init = Path::new("/etc/init.d/rcS").exists();
-    if init {
+    // BusyBox/Buildroot and OpenWrt carry their own markers. A host with an
+    // `rcS` script but neither marker is not automatically unknown: some Debian
+    // and Proxmox hosts ship sysvinit compatibility files, so fall through to
+    // the Debian checks below instead of failing closed too early.
+    if Path::new("/etc/init.d/rcS").exists() {
         if Path::new("/etc/kvmd").is_dir() {
             return Platform::BuildrootKvm;
         }
         if Path::new("/etc/rc.common").exists() || Path::new("/etc/openwrt_release").exists() {
             return Platform::OpenWrt;
         }
-        return Platform::Unknown;
     }
     if let Ok(os_release) = std::fs::read_to_string("/etc/os-release") {
         let lower = os_release.to_ascii_lowercase();
@@ -58,6 +60,11 @@ pub fn detect() -> Platform {
         {
             return Platform::Debian;
         }
+    }
+    // `/etc/debian_version` is present on Debian and its derivatives even when
+    // `/etc/os-release` is a symlink the agent cannot follow or is missing.
+    if Path::new("/etc/debian_version").exists() {
+        return Platform::Debian;
     }
     Platform::Unknown
 }

@@ -4,6 +4,21 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-07
+
+### Added
+
+- Python agents can receive a static agent binary in verified chunks
+  (`update_begin` / `update_chunk` / `update_end`). The binary is written to
+  `<agent-home>/staging` with `O_EXCL|O_NOFOLLOW`, checked against the declared
+  size and SHA-256, installed to `<agent-home>/bin/tethergate-agent` with the
+  previous binary kept as `tethergate-agent.prev`, and the supervisor is
+  rewritten to run it. This lets a node move from the Python agent to the Rust
+  agent through Tethergate itself, with no SSH access.
+- `tethergate node update <node> --runtime rust` performs that conversion.
+  `--runtime python` is refused for a node already running the Rust agent:
+  downgrading needs the installer.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added

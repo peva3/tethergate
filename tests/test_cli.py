@@ -177,3 +177,22 @@ def test_audit_export_sorts_across_pages(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.index('"id": 1798') < out.index('"id": 1800') < out.index('"id": 1801')
     assert calls == [0, 200]
+
+
+def test_node_update_sends_the_requested_runtime(monkeypatch, capsys):
+    seen = {}
+
+    def control(payload, **_kwargs):
+        seen.update(payload)
+        return {"ok": True, "node": payload["node"], "version": "9.9.9"}
+
+    monkeypatch.setattr(cli, "control_data", control)
+    args = Namespace(node="node-a", rollback=False, runtime="rust", socket=None)
+    assert cli._cmd_node_update(args) == 0
+    assert seen["cmd"] == "nodes.update"
+    assert seen["runtime"] == "rust"
+
+    seen.clear()
+    args = Namespace(node="node-a", rollback=False, runtime=None, socket=None)
+    assert cli._cmd_node_update(args) == 0
+    assert "runtime" not in seen

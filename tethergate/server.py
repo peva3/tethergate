@@ -1856,7 +1856,9 @@ class TethergateServer:
         except ArtifactError as exc:
             raise ServerError(str(exc)) from exc
 
-    def update_agent(self, identifier: str, *, rollback: bool = False) -> dict[str, Any]:
+    def update_agent(
+        self, identifier: str, *, rollback: bool = False, runtime: str | None = None
+    ) -> dict[str, Any]:
         node = self.store.get_node(identifier)
         if node is None:
             raise StoreError(f"node {identifier!r} not found")
@@ -1871,8 +1873,12 @@ class TethergateServer:
             node_id=node["id"],
             action=action,
             outcome="requested",
-            payload={"version": __version__, "rollback": rollback},
+            payload={"version": __version__, "rollback": rollback, "runtime": runtime or ""},
         )
+        if runtime == "python" and connection.runtime == "rust":
+            raise StoreError(
+                "downgrading a Rust node to the Python agent requires the installer"
+            )
         if not connection.exec_lock.acquire(blocking=False):
             raise StoreError(f"node {node['name']} is busy with another command")
         request_id = str(uuid.uuid4())
@@ -1888,7 +1894,7 @@ class TethergateServer:
                 connection.send(
                     {"type": "rollback_agent", "request_id": request_id}
                 )
-            elif connection.runtime == "rust":
+            elif connection.runtime == "rust" or runtime == "rust":
                 self._send_rust_update(connection, request_id, node)
             else:
                 if len(self.bundle) > 1_400_000:
@@ -3267,9 +3273,14 @@ class TethergateServer:
             }
         if command == "nodes.update":
             self._require_control_capability(message)
+            runtime = str(message.get("runtime", "")).strip().lower() or None
+            if runtime not in (None, "rust", "python"):
+                raise StoreError("runtime must be 'rust' or 'python'")
             return {
                 "ok": True,
-                "data": self.update_agent(str(message.get("node", ""))),
+                "data": self.update_agent(
+                    str(message.get("node", "")), runtime=runtime
+                ),
             }
         if command == "nodes.rollback":
             self._require_control_capability(message)

@@ -197,8 +197,11 @@ def _cmd_node_retire(args: argparse.Namespace) -> int:
 
 def _cmd_node_update(args: argparse.Namespace) -> int:
     command = "nodes.rollback" if args.rollback else "nodes.update"
+    payload: dict[str, Any] = {"cmd": command, "node": args.node}
+    if getattr(args, "runtime", None):
+        payload["runtime"] = args.runtime
     data = control_data(
-        {"cmd": command, "node": args.node}, socket_path=args.socket, timeout=100
+        payload, socket_path=args.socket, timeout=100
     )
     if not data.get("ok"):
         print(f"update failed: {data.get('error', 'unknown error')}", file=sys.stderr)
@@ -684,6 +687,11 @@ def build_parser() -> argparse.ArgumentParser:
     node_update.add_argument("node")
     node_update.add_argument(
         "--rollback", action="store_true", help="restore the previous release"
+    )
+    node_update.add_argument(
+        "--runtime",
+        choices=("rust", "python"),
+        help="switch the node onto the static Rust agent (or back to Python)",
     )
     node_update.add_argument("--socket")
     node_update.set_defaults(func=_cmd_node_update)

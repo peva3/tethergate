@@ -670,6 +670,131 @@ def _rollback_update(
     return _release_version(rollback_target)
 
 
+MAX_AGENT_BINARY_BYTES = 64 * 1024 * 1024
+MAX_AGENT_CHUNKS = 4096
+
+_RUST_UNIT = """[Unit]
+Description=Tethergate node agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={binary} run --config {config}
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+TasksMax=1024
+MemoryMax=4G
+CPUQuota=400%
+LimitNOFILE=1024
+LimitNPROC=512
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+_BUSYBOX_SUPERVISOR = """#!/bin/sh
+set -u
+AGENT_HOME={home}
+CONFIG={config}
+BIN=$AGENT_HOME/bin/tethergate-agent
+LOG=$AGENT_HOME/agent.log
+PIDFILE=/run/tethergate-agent.pid
+[ -d /run ] || PIDFILE=/var/run/tethergate-agent.pid
+running() {{ [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }}
+start() {{
+  if running; then echo "tethergate-agent: running"; return 0; fi
+  if [ -s "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 1048576 ]; then : > "$LOG"; fi
+  setsid sh -c 'echo $$ > "$1"; while :; do "$2" run --config "$3" >>"$4" 2>&1; sleep 5; done' \
+    sh "$PIDFILE" "$BIN" "$CONFIG" "$LOG" </dev/null >/dev/null 2>&1 &
+  echo "tethergate-agent: started"
+}}
+stop() {{
+  if [ -s "$PIDFILE" ]; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; fi
+  for proc in /proc/[0-9]*; do
+    pid=${{proc#/proc/}}
+    exe=$(readlink "$proc/exe" 2>/dev/null) || continue
+    case "$exe" in
+      "$BIN"|"$BIN (deleted)") kill "$pid" 2>/dev/null || true ;;
+    esac
+  done
+  rm -f "$PIDFILE"
+  echo "tethergate-agent: stopped"
+}}
+status() {{ if running; then echo "tethergate-agent: running"; else echo "tethergate-agent: not running"; return 1; fi; }}
+case "${{1:-start}}" in
+  start) start ;; stop) stop ;; restart) stop; sleep 1; start ;;
+  status) status ;; *) echo "usage: $0 {{start|stop|restart|status}}" >&2; exit 2 ;;
+esac
+"""
+
+
+def _agent_bin_path(home: Path | None = None) -> Path:
+    return (home or _agent_home()) / "bin" / "tethergate-agent"
+
+
+def _write_runtime_service(home: Path, config_path: Path) -> None:
+    """Point the supervisor at the static binary that was just installed."""
+    if Path("/run/systemd/system").is_dir():
+        service = Path("/etc/systemd/system/tethergate-agent.service")
+        service.write_text(
+            _RUST_UNIT.format(binary=_agent_bin_path(home), config=config_path),
+            encoding="utf-8",
+        )
+        os.chmod(service, 0o644)
+        subprocess.run(
+            ["systemctl", "daemon-reload"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return
+    supervisor = home / "run.sh"
+    supervisor.write_text(
+        _BUSYBOX_SUPERVISOR.format(home=home, config=config_path), encoding="utf-8"
+    )
+    os.chmod(supervisor, 0o755)
+
+
+def _install_agent_binary(data: bytes, version: str, home: Path | None = None) -> str:
+    """Install a static agent binary and switch the supervisor to it."""
+    home = home or _agent_home()
+    bin_dir = home / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
+    target = bin_dir / "tethergate-agent"
+    staged = bin_dir / f".tethergate-agent-new-{os.getpid()}"
+    try:
+        staged.unlink()
+    except FileNotFoundError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(staged, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(staged, 0o755)
+        if target.exists():
+            shutil.copy2(target, bin_dir / "tethergate-agent.prev")
+        os.replace(staged, target)
+    finally:
+        try:
+            staged.unlink()
+        except FileNotFoundError:
+            pass
+    config_path = (
+        home / "etc" / "agent.json"
+        if (home / "etc").is_dir()
+        else Path("/etc/tethergate-agent/agent.json")
+    )
+    _write_runtime_service(home, config_path)
+    return version
+
+
 class Agent:
     def __init__(self, config: dict[str, Any]) -> None:
         self.config = config
@@ -683,6 +808,7 @@ class Agent:
         self.renewal_temp: Path | None = None
         self.renewal_key: Path | None = None
         self.next_cert_check = 0.0
+        self.binary_update: dict[str, Any] | None = None
 
     def _send(self, message: dict[str, Any]) -> None:
         sock = self.sock
@@ -936,6 +1062,9 @@ class Agent:
         if kind in ("update_agent", "rollback_agent"):
             self._handle_update(message, rollback=(kind == "rollback_agent"))
             return
+        if kind in ("update_begin", "update_chunk", "update_end"):
+            self._handle_binary_update(message)
+            return
         if kind == "uninstall":
             self._handle_uninstall(message)
             return
@@ -1002,6 +1131,128 @@ class Agent:
             self._send_result(result)
         except (OSError, ConnectionClosed, ProtocolError) as exc:
             LOG.warning("could not send file result for %s: %s", request_id, exc)
+
+    def _discard_binary_update(self) -> None:
+        state = self.binary_update
+        self.binary_update = None
+        if not state:
+            return
+        handle = state.get("file")
+        try:
+            if handle is not None and not handle.closed:
+                handle.close()
+        except OSError:
+            pass
+        try:
+            state["path"].unlink()
+        except (KeyError, OSError):
+            pass
+
+    def _fail_binary_update(self, request_id: str, error: str) -> None:
+        self._discard_binary_update()
+        LOG.warning("agent binary update rejected: %s", error)
+        self._send(
+            {
+                "type": "update_result",
+                "request_id": request_id,
+                "update_ok": False,
+                "error": error,
+            }
+        )
+
+    def _handle_binary_update(self, message: dict[str, Any]) -> None:
+        """Receive a chunked static-agent binary and switch the supervisor to it."""
+        kind = message.get("type")
+        request_id = str(message.get("request_id", ""))
+        if not request_id:
+            return
+        if self.exec_thread is not None and self.exec_thread.is_alive():
+            self._fail_binary_update(request_id, "node is busy with a command")
+            return
+        if kind == "update_begin":
+            self._discard_binary_update()
+            try:
+                version = str(message.get("version", ""))
+                if not re.match(r"^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$", version):
+                    raise ValueError("invalid agent version")
+                digest = str(message.get("sha256", "")).lower()
+                if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                    raise ValueError("invalid update digest")
+                size = int(message.get("size", 0))
+                chunks = int(message.get("chunks", 0))
+                if size < 1024 or size > MAX_AGENT_BINARY_BYTES:
+                    raise ValueError("update size is out of range")
+                if chunks < 1 or chunks > MAX_AGENT_CHUNKS:
+                    raise ValueError("update chunk count is out of range")
+                staging = _agent_home() / "staging"
+                staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+                path = staging / f".binary-{os.getpid()}-{request_id[:40]}"
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(
+                    os, "O_NOFOLLOW", 0
+                )
+                fd = os.open(path, flags, 0o600)
+                self.binary_update = {
+                    "request_id": request_id,
+                    "version": version,
+                    "sha256": digest,
+                    "size": size,
+                    "chunks": chunks,
+                    "received": 0,
+                    "written": 0,
+                    "path": path,
+                    "file": os.fdopen(fd, "wb"),
+                }
+            except (OSError, ValueError) as exc:
+                self._fail_binary_update(request_id, str(exc))
+            return
+        state = self.binary_update
+        if state is None or state["request_id"] != request_id:
+            self._fail_binary_update(request_id, "no update is in progress")
+            return
+        if kind == "update_chunk":
+            try:
+                seq = int(message.get("seq", -1))
+                if seq != state["received"]:
+                    raise ValueError(
+                        f"update chunk out of order: expected {state['received']}, got {seq}"
+                    )
+                data = base64.b64decode(str(message.get("data", "")), validate=True)
+                if state["written"] + len(data) > state["size"]:
+                    raise ValueError("update exceeds the declared size")
+                state["file"].write(data)
+                state["written"] += len(data)
+                state["received"] += 1
+            except (OSError, TypeError, ValueError) as exc:
+                self._fail_binary_update(request_id, str(exc))
+            return
+        try:
+            if state["received"] != state["chunks"]:
+                raise ValueError(
+                    f"update ended after {state['received']} of {state['chunks']} chunks"
+                )
+            state["file"].flush()
+            os.fsync(state["file"].fileno())
+            state["file"].close()
+            data = state["path"].read_bytes()
+            if len(data) != state["size"]:
+                raise ValueError("update size mismatch")
+            if hashlib.sha256(data).hexdigest() != state["sha256"]:
+                raise ValueError("update checksum mismatch")
+            version = _install_agent_binary(data, state["version"])
+        except (OSError, ValueError) as exc:
+            self._fail_binary_update(request_id, str(exc))
+            return
+        self._discard_binary_update()
+        self._send(
+            {
+                "type": "update_result",
+                "request_id": request_id,
+                "update_ok": True,
+                "version": version,
+            }
+        )
+        LOG.info("agent binary installed: %s", version)
+        self.stop.set()
 
     def _handle_update(self, message: dict[str, Any], rollback: bool) -> None:
         request_id = str(message.get("request_id", ""))
