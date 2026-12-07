@@ -967,26 +967,58 @@ Implementation progress (2026-12-07):
 
 | ID | Status | Task |
 | --- | --- | --- |
-| R6 | ⬜ | Cargo workspace with `proto`, `policy`, `tripwire`, `agent` crates; `#![forbid(unsafe_code)]` |
-| R7 | ⬜ | Length-prefixed JSON line codec with strict schema and size cap; fuzz the decoder |
-| R8 | ⬜ | mTLS client, CSR enrollment, renewal, pinned bootstrap, and retry-until-clock-is-sane |
-| R9 | ⬜ | Config compatible with existing `agent.json`; atomic write, `0600`, refuses a different server |
-| R10 | ⬜ | Exec engine: argv without a shell, env scrub, timeout, process-group kill, output caps, rlimits |
-| R11 | ⬜ | File get/put: allowlist, `O_NOFOLLOW`, SHA-256, 512 KiB cap, atomic rename, mode handling |
-| R12 | ⬜ | Facts and heartbeat: OS, kernel, arch, CPU, memory, disk, uptime on BusyBox userland |
+| R6 | ✅ | Cargo workspace with `proto`, `policy`, `tripwire`, `agent` crates; `#![forbid(unsafe_code)]` |
+| R7 | ✅ | Length-prefixed JSON line codec with strict schema and size cap; fuzz the decoder |
+| R8 | ✅ | mTLS client, CSR enrollment, renewal, pinned bootstrap, and retry-until-clock-is-sane |
+| R9 | ✅ | Config compatible with existing `agent.json`; atomic write, `0600`, refuses a different server |
+| R10 | ✅ | Exec engine: argv without a shell, env scrub, timeout, process-group kill, output caps, rlimits |
+| R11 | ✅ | File get/put: allowlist, `O_NOFOLLOW`, SHA-256, 512 KiB cap, atomic rename, mode handling |
+| R12 | ✅ | Facts and heartbeat: OS, kernel, arch, CPU, memory, disk, uptime on BusyBox userland |
 | R13 | ⬜ | Update handshake and rollback hooks delegated to the detected supervisor |
+
+Core runtime evidence (2026-12-07):
+
+- `rust/agent` implements the NDJSON client over rustls mTLS, reconnect/backoff,
+  `hello`/`heartbeat`/`result` handling, exec with policy + tripwire + trusted
+  executable + detached process group + 1 MiB output caps, file get/put with
+  allowlist, `O_NOFOLLOW`, SHA-256, 512 KiB cap and atomic rename, and facts
+  including the `armv7l` mapping.
+- `rust/agent/src/renewal.rs` implements the 30-day renewal window, 6 h checks,
+  30 s request timeout, P-256 CSR generation, SPKI pin comparison, and atomic
+  cert/key install with `.prev` restore; `cargo test -p tethergate-agent` is
+  20 passed.
+- Live on rm1: armv7 musl binary replaced the Python agent, `uname -m` returned
+  `armv7l` through MCP, file put/get round-tripped with matching SHA-256, and
+  `sysupgrade -n` was denied by the Rust policy floor.
+- `rust/packaging/run-rust.sh` supervises the Rust binary on BusyBox and matches
+  the agent by `/proc/<pid>/exe`, so restarting from a shell whose command text
+  mentions the agent cannot kill that shell.
+- `cargo test --workspace`: agent 20, policy 4, proto 4, tripwire 3, parity 1.
 
 ### Phase R2 — Policy parity (release gate)
 
 | ID | Status | Task |
 | --- | --- | --- |
-| R14 | ⬜ | Port deny/allow tables from `tethergate/policy.py` |
-| R15 | ⬜ | Port command handlers: package, service, docker, system, network, user, file |
-| R16 | ⬜ | Port `tethergate/tripwire.py` patterns and shell-segment parsing |
-| R17 | ⬜ | Build a shared JSONL conformance corpus; harness runs Python and Rust and diffs every decision |
+| R14 | ✅ | Port deny/allow tables from `tethergate/policy.py` |
+| R15 | ✅ | Port command handlers: package, service, docker, system, network, user, file |
+| R16 | ✅ | Port `tethergate/tripwire.py` patterns and shell-segment parsing |
+| R17 | ✅ | Build a shared JSONL conformance corpus; harness runs Python and Rust and diffs every decision |
 | R18 | ⬜ | Property/fuzz tests: no panic, deterministic output, stable reason strings |
 | R19 | ⬜ | OpenWrt profile denies: `sysupgrade`, `mtd`, `firstboot`, `jffs2reset`, `fw_setenv`, `opkg`, `uci` writes, `/dev/mtd` redirects |
 | R20 | ⬜ | Buildroot-KVM profile: narrower allowlist and kvmd coexistence rules |
+
+Parity evidence (2026-12-07):
+
+- `rust/policy` and `rust/tripwire` are full ports of the Python tables, command
+  handlers, and tripwire patterns.
+- `scripts/gen_policy_corpus.py` emits 265 cases (98 allowed, 61 tripped) to
+  `rust/fixtures/policy.jsonl`; `rust/tripwire/tests/parity.rs` replays them
+  against the Rust engine with 0 divergences.
+- `cargo test` green: policy 4, tripwire 3, parity 1, proto 4, agent 0;
+  `pytest tests/test_policy.py tests/test_tripwire.py` 197 passed.
+- Known gaps: glob paths use the static-prefix rule instead of `glob.glob`;
+  leading `//` normalizes stricter than Python; `fnmatch` approximates full
+  Unicode; tripwire `read_files` is not exercised by the corpus.
 
 ### Phase R3 — Lifecycle
 

@@ -1,0 +1,185 @@
+//! Small Unix helpers. Everything unsafe lives here or in a documented block.
+
+use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_signal(_signum: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+/// Install SIGINT/SIGTERM handlers that request a clean shutdown.
+pub fn install_stop_handlers() {
+    // SAFETY: `handle_signal` only performs an atomic store, which is
+    // async-signal-safe. The handler addresses live for the process lifetime.
+    unsafe {
+        libc::signal(
+            libc::SIGINT,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+pub fn stop_requested() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+pub fn running_as_root() -> bool {
+    // SAFETY: geteuid(2) has no preconditions.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// True when `path` is a mount point. Used before deleting a command's
+/// temporary working directory: a command must not be able to trick the agent
+/// into recursively deleting a filesystem it mounted there.
+pub fn is_mountpoint(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    if let Ok(contents) = std::fs::read_to_string("/proc/self/mountinfo") {
+        let wanted = path.to_string_lossy();
+        for line in contents.lines() {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            // mountinfo: id parent major:minor root mountpoint ...
+            if fields.get(4).copied() == Some(wanted.as_ref()) {
+                return true;
+            }
+        }
+    }
+    let (Ok(metadata), Some(parent)) = (std::fs::metadata(path), path.parent()) else {
+        return false;
+    };
+    let Ok(parent_metadata) = std::fs::metadata(parent) else {
+        return false;
+    };
+    metadata.dev() != parent_metadata.dev()
+}
+
+/// Read the node hostname without invoking a shell or a DNS lookup.
+pub fn hostname() -> Option<String> {
+    let value = std::fs::read_to_string("/proc/sys/kernel/hostname").ok()?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Return (total_bytes, available_bytes) for the filesystem holding `path`.
+pub fn statvfs(path: &str) -> Option<(u64, u64)> {
+    let path = CString::new(path).ok()?;
+    // SAFETY: `stat` is a valid, zero-initialised statvfs buffer and the path
+    // is a valid NUL-terminated C string for the duration of the call.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: see above.
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    let block = stat.f_frsize.max(1) as u64;
+    let total = (stat.f_blocks as u64).saturating_mul(block);
+    let available = (stat.f_bavail as u64).saturating_mul(block);
+    Some((total, available))
+}
+
+/// Send SIGKILL to a whole process group. A negative pid addresses the group.
+pub fn kill_process_group(pid: u32) {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return;
+    }
+    // SAFETY: kill(2) is async-signal-safe and the pid value is range checked.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+
+pub fn kill_pid(pid: u32) {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return;
+    }
+    // SAFETY: kill(2) is async-signal-safe and the pid value is range checked.
+    unsafe {
+        libc::kill(pid as i32, libc::SIGKILL);
+    }
+}
+
+/// Put a file descriptor into non-blocking mode. Used for child output pipes.
+pub fn set_nonblocking(fd: std::os::unix::io::RawFd) -> bool {
+    // SAFETY: fcntl(2) only inspects/modifies flags on a live descriptor.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 {
+            return false;
+        }
+        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    }
+}
+
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Format the current wall clock as `YYYY-MM-DDTHH:MM:SSZ` (UTC) without
+/// pulling in a date/time crate.
+pub fn timestamp_now() -> String {
+    format_timestamp(unix_now())
+}
+
+pub fn format_timestamp(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    let time_of_day = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = time_of_day / 3_600;
+    let minute = (time_of_day % 3_600) / 60;
+    let second = time_of_day % 60;
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+// Howard Hinnant's civil-from-days algorithm, valid for the Gregorian calendar.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    (year, month as u32, day as u32)
+}
+
+/// Nanosecond-ish monotonic-ish entropy used only for jitter and temp names.
+pub fn entropy() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos ^ ((std::process::id() as u64) << 32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_timestamp;
+
+    #[test]
+    fn formats_unix_epoch() {
+        assert_eq!(format_timestamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(format_timestamp(1_796_606_720), "2026-12-07T01:25:20Z");
+    }
+
+    #[test]
+    fn root_is_a_mountpoint() {
+        assert!(super::is_mountpoint(std::path::Path::new("/")));
+    }
+}

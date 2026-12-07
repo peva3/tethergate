@@ -11,5 +11,14 @@ path = "src/main.rs"
 
 [dependencies]
 tethergate-policy = { path = "../policy" }
+tethergate-proto = { path = "../proto" }
 tethergate-tripwire = { path = "../tripwire" }
+base64.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+shell-words = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+libc = "0.2"
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+x509-parser = "0.16"

@@ -4,3 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[dependencies]
+regex = "1"
+shell-words = "1"
+tethergate-policy = { path = "../policy" }
+
+[dev-dependencies]
+serde_json.workspace = true

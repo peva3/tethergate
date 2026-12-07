@@ -47,8 +47,7 @@ pub fn decode_line(line: &[u8]) -> Result<Value, ProtocolError> {
     if line.len() > MAX_LINE_BYTES {
         return Err(ProtocolError::TooLarge);
     }
-    let value: Value =
-        serde_json::from_slice(line).map_err(|_| ProtocolError::InvalidJson)?;
+    let value: Value = serde_json::from_slice(line).map_err(|_| ProtocolError::InvalidJson)?;
     if !value.is_object() {
         return Err(ProtocolError::NotObject);
     }
