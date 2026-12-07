@@ -769,15 +769,15 @@ Locked decisions:
 - The Python agent stays the default on Debian/Ubuntu until policy parity is
   proven by a shared conformance corpus.
 - Flint 3 is the tier-1 router target. RM1 is runtime-capable today (Python 3.12,
-  writable overlay) but firmware-update persistence is unconfirmed.
+  writable overlay) and an observed recovery image flash preserved `/userdata` and
+  the overlay; overlay-formatting updates remain unverified.
 - On BusyBox/Buildroot images, install through an `/etc/init.d/S99` script (or the
   kvmd user-script hook) and never through `/etc/rc.local` or `/etc/crontabs/root`:
   the vendor overlay-cleanup script deletes those paths when its IOC is present.
 - On RM1, keep the binary, config, and certs under `/userdata/tethergate` and
-  autostart through a symlink in `/etc/kvmd/user/scripts` (the only user path the
-  `updateEngine` strings back up; restore is unverified, so install must be
-  re-creatable). `/opt`, `/etc/tethergate-agent`, and `/usr/bin` are wiped by a
-  normal OTA.
+  autostart through a symlink in `/etc/kvmd/user/scripts`. An observed recovery
+  image flash skipped `userdata` and preserved the overlay; an overlay-formatting
+  update would still erase the hook, so `install` must be re-creatable.
 
 ### Phase R0 — Evidence and contracts
 
@@ -785,7 +785,7 @@ Locked decisions:
 | --- | --- | --- |
 | R1a | ✅ | Capture the RM1 probe: firmware, arch, init, mounts, clock, tooling |
 | R1b | ⬜ | Capture the same probe on a Flint 3 (or confirm the equivalents from firmware docs) |
-| R1c | ✅ | OTA wipes `/userdata/overlay` and preserves `/userdata`; the backup exists only in `updateEngine` strings, no backup dir or restore was observed, so autostart is best-effort |
+| R1c | ✅ | Recovery flash wrote parameter/uboot/boot/rootfs/oem only and skipped `userdata`, so `/userdata` and the overlay survived; overlay-formatting updates still need `doctor`/reinstall |
 | R1d | ⬜ | Optional RM1 pilot: run the Python agent under an `S99` script to validate exec, files, and renewal before the Rust port |
 | R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
 | R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
@@ -859,14 +859,15 @@ Third probe (2026-12-07):
 
 - `/etc/kvmd/user/scripts` does not exist yet, but `S99custom` runs
   `/etc/kvmd/user/scripts/S??*` if it does.
-- `updateEngine` backs up a fixed whitelist to `/userdata/backup_config`
-  (`/etc/shadow`, `/etc/kvmd/override.yaml`, `/etc/hostname`, `/root/.ssh`,
-  `/etc/dropbear`, `/etc/glinet`, `/etc/kvmd/user`, `localtime`), then wipes
-  `/userdata/overlay/*` for a normal update and restores the backup.
-- Therefore a normal OTA **preserves `/userdata`** but **erases the overlay**:
-  binaries in `/opt` or `/usr/bin` and config in `/etc/tethergate-agent` are lost;
-  anything under `/userdata/tethergate` survives, and `/etc/kvmd/user` (including a
-  script there) is restored.
+- `updateEngine` contains code that copies a fixed whitelist to
+  `/userdata/backup_config` (`/etc/shadow`, `/etc/kvmd/override.yaml`,
+  `/etc/hostname`, `/root/.ssh`, `/etc/dropbear`, `/etc/glinet`,
+  `/etc/kvmd/user`, `localtime`) and a separate wipe branch
+  (`rm -rf /userdata/overlay/*`). No restore code appears in its strings, and the
+  observed flash preserved the overlay without using either path.
+- A user-initiated OTA that formats the overlay (`-n`, `--nosaveoverlay`) would
+  still lose `/opt`, `/usr/bin`, and `/etc/tethergate-agent`; `/userdata/tethergate`
+  survives, and `/etc/kvmd/user` would need the unverified restore.
 - `--misc=wipe_userdata` formats the data partition and removes everything; treat
   it as a factory reset. `-n` formats the overlay, `--nosaveoverlay` skips saving
   it, and `-k`/`--keep_config` keeps config.
@@ -891,9 +892,25 @@ Fourth probe (2026-12-07):
   risk on power loss.
 - `overlay:/overlay` uses `lowerdir=/`, `upperdir=/userdata/overlay/upper`;
   `/userdata/media` is exfat and must stay outside file-transfer roots.
-- Consequence: the supported RM1 promise is "binary and config survive, autostart
-  may not"; ship `doctor`/`install` re-run over SSH and document a reinstall after
-  firmware updates.
+- Consequence: the supported RM1 promise is "binary, config, and overlay hook
+  survive an image update that does not format the overlay"; ship `doctor`/`install`
+  re-run over SSH for updates that do.
+
+Fifth probe (2026-12-07):
+
+- `last_log` is a **recovery flash** (`Command: "recovery"
+  "--update_package=/userdata/update.img"`), not a user OTA. Its manifest lists
+  parameter, uboot, boot, rootfs, oem, userdata, misc, and a zero-sized
+  `backup` (`RESERVED`).
+- The updater wrote only parameter, uboot, boot, rootfs, and oem; it logged
+  `ingore misc.` and never wrote `/dev/block/by-name/userdata`. `rk ota success.`
+  follows the oem write, so `Image/userdata.img` was skipped and `/userdata`
+  (including the overlay upper directory) survived intact.
+- No `backup_config` was created and no restore ran in this path.
+- Conclusion: a recovery-style full-image update preserves `/userdata` and the
+  overlay, so both `/userdata/tethergate` and an `/etc/kvmd/user/scripts` hook
+  survive it. An update that formats the overlay, or `--misc=wipe_userdata`,
+  still removes them; keep `doctor`/reinstall as the fallback.
 
 ### Phase R1 — Core runtime
 
