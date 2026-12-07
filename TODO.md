@@ -1068,7 +1068,7 @@ Per-architecture Rust update delivery (2026-12-07):
   active on 0.6.4 and the node reconnected online.
 - Soak for R34 is running on both rm1 (from 2026-12-07T02:11Z) and aptai2
   (from 2026-12-07T02:27Z); R34 stays open until 72 h elapse.
-- R32 still needs Flint 3 hardware; R31 release assets await explicit approval.
+- R32 still needs Flint 3 hardware; R31 release assets are published as v0.6.4.
 
 ### QEMU smoke (2026-12-07)
 
@@ -1112,7 +1112,7 @@ Lifecycle and packaging evidence (2026-12-07):
   arbitrary chunk streams through the codec; all tests pass.
 - `rust/packaging/build-release.sh` builds stripped musl binaries for x86_64,
   aarch64, and armv7 and writes `SHA256SUMS-<version>`. Signature and SBOM
-  generation remain open (R28, R29); release assets are not published (R31).
+  generation remain open (R28, R29); release assets are published (R31).
 
 ### Phase R4 — Packaging and supply chain
 
@@ -1122,7 +1122,21 @@ Lifecycle and packaging evidence (2026-12-07):
 | R28 | ✅ | Signature and manifest; refuse unsigned installs and updates |
 | R29 | ✅ | SBOM (`cargo-cyclonedx`) and license audit |
 | R30 | ⬜ | QEMU rigs for OpenWrt aarch64 and Buildroot aarch64; boot + enroll smoke tests |
-| R31 | ⬜ | Release assets and per-platform install docs (no GitHub Actions without explicit approval) |
+| R31 | ✅ | Release assets and per-platform install docs (no GitHub Actions without explicit approval) |
+
+Release assets (2026-12-07):
+
+- GitHub release `v0.6.4` publishes the x86_64, aarch64, and armv7 static
+  binaries, a base64 Ed25519 `.sig` for each, `SHA256SUMS-0.6.4`,
+  `sbom-0.6.4.cdx.json`, and `update-signing.pub`.
+  https://github.com/peva3/tethergate/releases/tag/v0.6.4
+- Downloaded artifacts were re-verified from the release: SHA-256 matched
+  `SHA256SUMS-0.6.4` for armv7 and the SBOM, and the armv7 signature verified
+  with the published key.
+- `build-release.sh` now scopes the checksum file to the current version (plus
+  the SBOM) so older artifacts in `dist/` cannot leak into a release manifest.
+- `rust/README.md` documents the release contents and the `sha256sum` /
+  `openssl pkeyutl` verification commands.
 
 ### Phase R5 — Hardware validation
 
