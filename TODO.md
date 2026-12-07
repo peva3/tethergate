@@ -773,6 +773,10 @@ Locked decisions:
 - On BusyBox/Buildroot images, install through an `/etc/init.d/S99` script (or the
   kvmd user-script hook) and never through `/etc/rc.local` or `/etc/crontabs/root`:
   the vendor overlay-cleanup script deletes those paths when its IOC is present.
+- On RM1, keep the binary, config, and certs under `/userdata/tethergate` and
+  autostart through a symlink in `/etc/kvmd/user/scripts` (the only user path
+  `updateEngine` backs up and restores). `/opt`, `/etc/tethergate-agent`, and
+  `/usr/bin` are wiped by a normal OTA.
 
 ### Phase R0 — Evidence and contracts
 
@@ -780,7 +784,7 @@ Locked decisions:
 | --- | --- | --- |
 | R1a | ✅ | Capture the RM1 probe: firmware, arch, init, mounts, clock, tooling |
 | R1b | ⬜ | Capture the same probe on a Flint 3 (or confirm the equivalents from firmware docs) |
-| R1c | ⬜ | Confirm whether a firmware update preserves `/userdata` (inspect `updateEngine`, `update_rst.txt`, then verify on a real OTA) |
+| R1c | ✅ | Confirmed a normal OTA wipes `/userdata/overlay` but preserves `/userdata` and restores `/etc/kvmd/user`; `wipe_userdata` is a full reset |
 | R1d | ⬜ | Optional RM1 pilot: run the Python agent under an `S99` script to validate exec, files, and renewal before the Rust port |
 | R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
 | R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
@@ -850,6 +854,30 @@ Second probe (2026-12-07):
   `/userdata` overlay is restored at boot. OTA persistence is still the open
   question (R1c).
 
+Third probe (2026-12-07):
+
+- `/etc/kvmd/user/scripts` does not exist yet, but `S99custom` runs
+  `/etc/kvmd/user/scripts/S??*` if it does.
+- `updateEngine` backs up a fixed whitelist to `/userdata/backup_config`
+  (`/etc/shadow`, `/etc/kvmd/override.yaml`, `/etc/hostname`, `/root/.ssh`,
+  `/etc/dropbear`, `/etc/glinet`, `/etc/kvmd/user`, `localtime`), then wipes
+  `/userdata/overlay/*` for a normal update and restores the backup.
+- Therefore a normal OTA **preserves `/userdata`** but **erases the overlay**:
+  binaries in `/opt` or `/usr/bin` and config in `/etc/tethergate-agent` are lost;
+  anything under `/userdata/tethergate` survives, and `/etc/kvmd/user` (including a
+  script there) is restored.
+- `--misc=wipe_userdata` formats the data partition and removes everything; treat
+  it as a factory reset. `-n` formats the overlay, `--nosaveoverlay` skips saving
+  it, and `-k`/`--keep_config` keeps config.
+- OTA targets are recovery, rootfs, oem, misc, and userdata; images are staged at
+  `/userdata/update.img`; the firmware verification key is
+  `/etc/firmware/key/public.raw`.
+- `/oem/RkLunch.sh` is the media pipeline startup, not a generic boot hook.
+- Recommended RM1 layout: `/userdata/tethergate/{bin,etc,log,run.sh}`, autostart via
+  `/etc/kvmd/user/scripts/S99tethergate` -> `/userdata/tethergate/run.sh`. The
+  script must daemonize because `rcS` waits for `S99` scripts to exit, and it
+  should supervise and retry until the network is up.
+
 ### Phase R1 — Core runtime
 
 | ID | Status | Task |
@@ -880,7 +908,7 @@ Second probe (2026-12-07):
 | ID | Status | Task |
 | --- | --- | --- |
 | R21 | ⬜ | Init detection: systemd unit, procd script, BusyBox `S99`, none; choose respawn supervision (inittab or wrapper) and print a dry-run plan |
-| R22 | ⬜ | `install`: directories, permissions, service, enrollment; idempotent re-run |
+| R22 | ⬜ | `install`: per-platform layout and service (RM1: `/userdata/tethergate` + kvmd user-script symlink), permissions, enrollment, idempotent re-run |
 | R23 | ⬜ | `uninstall`: stop, disable, remove service, optional key retention |
 | R24 | ⬜ | Self-update: signature check, atomic replace, re-exec, rollback to previous |
 | R25 | ⬜ | Logging to stderr/syslog/file with rotation; no journald assumption |
@@ -901,7 +929,7 @@ Second probe (2026-12-07):
 | ID | Status | Task |
 | --- | --- | --- |
 | R32 | ⬜ | Flint 3: procd integration, `sysupgrade` persistence, reboot and firmware-upgrade tests |
-| R33 | ⬜ | RM1: experimental armv7 install, confirm firmware-update persistence, ship a reinstall one-liner |
+| R33 | ⬜ | RM1: experimental armv7 install using the `/userdata` + `/etc/kvmd/user/scripts` layout, supervisor loop, reinstall after `wipe_userdata` |
 | R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal |
 | R35 | ⬜ | Parity sign-off: switch the Debian default only after corpus and soak pass |
 
