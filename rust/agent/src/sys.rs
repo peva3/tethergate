@@ -43,7 +43,9 @@ pub fn running_as_root() -> bool {
 /// descriptors and processes. Errors are ignored because the same limits are
 /// also set by the systemd unit or the BusyBox supervisor.
 pub fn apply_resource_limits() {
-    fn limit(resource: u32, value: libc::rlim_t) {
+    // `RLIMIT_*` is `u32` on glibc and `i32` on musl, so take `i64` and cast
+    // back at the call site.
+    fn limit(resource: i64, value: libc::rlim_t) {
         let limits = libc::rlimit {
             rlim_cur: value,
             rlim_max: value,
@@ -53,10 +55,10 @@ pub fn apply_resource_limits() {
             libc::setrlimit(resource as _, &limits);
         }
     }
-    limit(libc::RLIMIT_CORE, 0);
-    limit(libc::RLIMIT_FSIZE, 256 * 1024 * 1024);
-    limit(libc::RLIMIT_NOFILE, 1024);
-    limit(libc::RLIMIT_NPROC, 512);
+    limit(libc::RLIMIT_CORE as i64, 0);
+    limit(libc::RLIMIT_FSIZE as i64, 256 * 1024 * 1024);
+    limit(libc::RLIMIT_NOFILE as i64, 1024);
+    limit(libc::RLIMIT_NPROC as i64, 512);
 }
 
 /// True when `path` is a mount point. Used before deleting a command's
