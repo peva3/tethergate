@@ -748,3 +748,98 @@ page, and turn the Sessions page into a click-to-edit popup.
   old inline grant form.
 - `opencode-tethergate@0.6.0` is published and verified as npm `latest`; a clean
   registry install smoke test passed.
+
+## Rust Agent Rewrite — planned (not started)
+
+Goal: run on non-Debian appliances (OpenWrt routers, Buildroot images) from a
+single static binary with no Python, libc, package-manager, or `openssl` CLI
+dependency. The binary detects the platform, installs an init service, enrolls,
+and phones home. Scope is the **agent only**; the server, web UI, and MCP tools
+stay in Python.
+
+Locked decisions:
+
+- Rust, statically linked against musl: `aarch64-unknown-linux-musl`,
+  `armv7-unknown-linux-musleabihf`, `x86_64-unknown-linux-musl`. Add mips only
+  if a real target appears.
+- Explicit `install` / `uninstall` / `status` / `doctor` subcommands. No silent
+  persistence; `run --foreground` stays available for testing.
+- Platform profiles: `debian`, `openwrt`, `buildroot-kvm`, `unknown`. `unknown`
+  is fail-closed: no exec until an operator sets a profile.
+- The Python agent stays the default on Debian/Ubuntu until policy parity is
+  proven by a shared conformance corpus.
+- Flint 3 is the tier-1 router target. RM1/RM10 is best-effort and documented as
+  wiped by firmware updates.
+
+### Phase R0 — Evidence and contracts
+
+| ID | Status | Task |
+| --- | --- | --- |
+| R1 | ⬜ | Capture RM1/Flint 3 probe output; record firmware, arch, init, mounts, update mechanism, clock behaviour |
+| R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
+| R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
+| R4 | ⬜ | Write the ADR: Rust, static musl, platform profiles, fail-closed unknown, dual-run migration |
+| R5 | ⬜ | Decide cert/key storage per profile, including excluding keys from `sysupgrade` backups |
+
+### Phase R1 — Core runtime
+
+| ID | Status | Task |
+| --- | --- | --- |
+| R6 | ⬜ | Cargo workspace with `proto`, `policy`, `tripwire`, `agent` crates; `#![forbid(unsafe_code)]` |
+| R7 | ⬜ | Length-prefixed JSON line codec with strict schema and size cap; fuzz the decoder |
+| R8 | ⬜ | mTLS client, CSR enrollment, renewal, pinned bootstrap, and retry-until-clock-is-sane |
+| R9 | ⬜ | Config compatible with existing `agent.json`; atomic write, `0600`, refuses a different server |
+| R10 | ⬜ | Exec engine: argv without a shell, env scrub, timeout, process-group kill, output caps, rlimits |
+| R11 | ⬜ | File get/put: allowlist, `O_NOFOLLOW`, SHA-256, 512 KiB cap, atomic rename, mode handling |
+| R12 | ⬜ | Facts and heartbeat: OS, kernel, arch, CPU, memory, disk, uptime on BusyBox userland |
+| R13 | ⬜ | Update handshake and rollback hooks delegated to the detected supervisor |
+
+### Phase R2 — Policy parity (release gate)
+
+| ID | Status | Task |
+| --- | --- | --- |
+| R14 | ⬜ | Port deny/allow tables from `tethergate/policy.py` |
+| R15 | ⬜ | Port command handlers: package, service, docker, system, network, user, file |
+| R16 | ⬜ | Port `tethergate/tripwire.py` patterns and shell-segment parsing |
+| R17 | ⬜ | Build a shared JSONL conformance corpus; harness runs Python and Rust and diffs every decision |
+| R18 | ⬜ | Property/fuzz tests: no panic, deterministic output, stable reason strings |
+| R19 | ⬜ | OpenWrt profile denies: `sysupgrade`, `mtd`, `firstboot`, `jffs2reset`, `fw_setenv`, `opkg`, `uci` writes, `/dev/mtd` redirects |
+| R20 | ⬜ | Buildroot-KVM profile: narrower allowlist and kvmd coexistence rules |
+
+### Phase R3 — Lifecycle
+
+| ID | Status | Task |
+| --- | --- | --- |
+| R21 | ⬜ | Init detection: systemd unit, procd script, BusyBox `S99`, none; print a dry-run plan |
+| R22 | ⬜ | `install`: directories, permissions, service, enrollment; idempotent re-run |
+| R23 | ⬜ | `uninstall`: stop, disable, remove service, optional key retention |
+| R24 | ⬜ | Self-update: signature check, atomic replace, re-exec, rollback to previous |
+| R25 | ⬜ | Logging to stderr/syslog/file with rotation; no journald assumption |
+| R26 | ⬜ | `doctor`: report platform, init, persistence, clock, DNS, and server reachability |
+
+### Phase R4 — Packaging and supply chain
+
+| ID | Status | Task |
+| --- | --- | --- |
+| R27 | ⬜ | Reproducible static builds, stripped, with per-arch checksums |
+| R28 | ⬜ | Signature and manifest; refuse unsigned installs and updates |
+| R29 | ⬜ | SBOM (`cargo-cyclonedx`) and license audit |
+| R30 | ⬜ | QEMU rigs for OpenWrt aarch64 and Buildroot aarch64; boot + enroll smoke tests |
+| R31 | ⬜ | Release assets and per-platform install docs (no GitHub Actions without explicit approval) |
+
+### Phase R5 — Hardware validation
+
+| ID | Status | Task |
+| --- | --- | --- |
+| R32 | ⬜ | Flint 3: procd integration, `sysupgrade` persistence, reboot and firmware-upgrade tests |
+| R33 | ⬜ | RM1: experimental install, document wipe-on-firmware-update, ship a reinstall one-liner |
+| R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal |
+| R35 | ⬜ | Parity sign-off: switch the Debian default only after corpus and soak pass |
+
+### Exit criteria
+
+- Rust and Python agents return identical decisions for every conformance case.
+- `unknown` platform refuses exec and says how to set a profile.
+- Flint 3 survives reboot and a firmware upgrade with a documented reinstall step.
+- No install path assumes systemd, Python, a package manager, or an `openssl` CLI.
+- Signed, reproducible artifacts with an SBOM; unsigned binaries are refused.
