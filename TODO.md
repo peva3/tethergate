@@ -1229,3 +1229,42 @@ and covered by tests.
 - Gates: 365 Python tests, 62 Node tests, `cargo test --workspace`, clippy with
   `-D warnings`, `cargo fmt --check`, ruff, compileall, shell and JS syntax, and
   `git diff --check` clean.
+
+## Rust by default — 0.7.0
+
+### Installer
+
+- `TETHER_INSTALL_RUNTIME` selects the runtime; it defaults to `rust` when the
+  server serves artifacts and to `python` otherwise, so a server without
+  `TETHER_AGENT_ARTIFACTS` keeps working.
+- The installer maps `uname -m` to `x86_64`/`aarch64`/`armv7`, downloads the
+  matching binary over pinned HTTPS with a SHA-256 digest check, keeps
+  `tethergate-agent.prev` for rollback, and writes either a systemd unit
+  (`ExecStart=.../bin/tethergate-agent run --config ...`) or the BusyBox
+  supervisor loop.
+- `TETHER_UPDATE_PUBLIC_KEY` serves `/download/<token>/update.pub`; the installer
+  pins it in `agent.json`, so a converted node requires signed updates from its
+  first restart. `build-release.sh` now publishes the matching public key and
+  includes it in `SHA256SUMS-<version>`.
+- Idempotent re-runs are runtime-aware: an existing Rust install restarts, and a
+  Python install is converted in place when `TETHER_INSTALL_UPGRADE=1` is set,
+  reusing the enrolled identity and certificates.
+
+### Evidence (2026-12-07)
+
+- Server 0.7.0 built and healthy; artifacts synced to `/artifacts`.
+- rm1 re-installed through the served installer with
+  `TETHER_INSTALL_UPGRADE=1`: logged `downloading Rust agent 0.7.0 (armv7)`,
+  kept its existing enrollment, wrote `tethergate-agent.prev`, pinned
+  `update.pub`, and restarted under the supervisor with one agent process.
+- aptai2 moved to 0.7.0 through `tethergate node update` (signed chunked update).
+- Both nodes report `0.7.0`, online, and `remote_node_exec uname -m` succeeds
+  (`armv7l`, `x86_64`).
+- A six-use fleet token was created for the remaining Python nodes and its
+  one-line installer command written to `/root/tethergate-migrate.sh` (0600).
+  Those hosts reject the deploy key, so the command must be run on each host.
+
+### Gates
+
+- 368 Python tests, 62 Node tests, ruff, compileall, `bash -n` (installer,
+  scripts, packaging), `node --check`, and `git diff --check` clean.

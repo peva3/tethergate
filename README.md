@@ -174,12 +174,17 @@ The command prints a complete `curl … | sudo bash` one-liner. Run it as root o
 target machine. The installer:
 
 1. Pins the server public-key fingerprint embedded in the installer URL (not a public CA chain).
-2. Installs the agent under `/opt/tethergate-agent/releases/<version>`.
+2. Installs the agent under `/opt/tethergate-agent` (a `releases/` tree for the
+   Python agent, `bin/` for the static one).
 3. Writes `/etc/tethergate-agent/agent.json` with mode `0600`.
-4. Enrolls the node and starts `tethergate-agent.service`.
+4. Enrolls the node, installs the static Rust agent for its architecture, and
+   starts `tethergate-agent.service`.
 
 Run the installer with `bash` (it uses bash arrays); BusyBox nodes must have `bash`
-available.
+available. The installer downloads an arch-matched binary over pinned HTTPS,
+checks its SHA-256, keeps the previous binary for rollback, and pins the update
+signing key when the server publishes one. Set `TETHER_INSTALL_RUNTIME=python` to
+keep the Python agent instead.
 
 On a BusyBox/Buildroot device (for example the GL.iNet RM1, `armv7l`) the same
 one-liner detects `/etc/init.d/rcS` and installs under `/userdata/tethergate` with an

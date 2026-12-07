@@ -4,6 +4,28 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-07
+
+### Added
+
+- The node installer now installs the static Rust agent by default. It resolves
+  the host architecture, downloads the matching signed binary from the server
+  with a SHA-256 digest check, keeps the previous binary for rollback, and writes
+  a unit or BusyBox supervisor that runs it. `TETHER_INSTALL_RUNTIME=python`
+  keeps the previous behaviour, and `TETHER_INSTALL_RUNTIME=rust` forces the
+  static agent.
+- `TETHER_UPDATE_PUBLIC_KEY` publishes the update signing key at
+  `/download/<token>/update.pub`; the installer pins it in `agent.json`, so
+  converted nodes require signed updates from the first restart.
+- `build-release.sh` copies the signing public key into `dist/` next to the
+  binaries for installers and releases.
+
+### Changed
+
+- New enrollments default to Rust whenever the server serves artifacts for the
+  architecture. Re-running the installer on an existing Python node converts it
+  in place, reusing the enrolled identity and certificates.
+
 ## [0.6.5] - 2026-12-07
 
 Hardening release from five independent security, logic, bug, and documentation

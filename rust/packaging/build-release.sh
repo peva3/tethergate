@@ -44,6 +44,16 @@ if [ -n "$SIGN_KEY" ]; then
     rm -f "$artifact.sig.bin"
     echo "[sign] $(basename "$artifact")"
   done
+  # Publish the matching public key so installers and the server can pin update
+  # signatures. Use an explicit public key file when one exists, otherwise
+  # derive it from the signing key.
+  if [ -s "${SIGN_KEY%.pem}.pub" ]; then
+    install -m 0644 "${SIGN_KEY%.pem}.pub" "$DIST/update-signing.pub"
+  else
+    openssl pkey -in "$SIGN_KEY" -pubout -out "$DIST/update-signing.pub" 2>/dev/null \
+      || echo "[warn] could not derive the update public key" >&2
+  fi
+  [ -s "$DIST/update-signing.pub" ] && echo "[sign] published $DIST/update-signing.pub"
 fi
 
 python3 "$ROOT/../scripts/gen_sbom.py" \

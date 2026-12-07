@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.6.5 \
+  --entrypoint tethergate tethergate:0.7.0 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -308,6 +308,13 @@ sessions. For hundreds of nodes, move state to PostgreSQL and add pagination bef
 scaling.
 
 ## 14. BusyBox nodes (GL.iNet RM1, experimental)
+
+New nodes install the static Rust agent by default (0.7.0 onward). The installer
+reads `uname -m`, fetches the matching binary from the server, verifies its
+SHA-256, pins `update.pub`, and installs a systemd unit that runs the binary. The
+previous Python install is converted in place when the installer is re-run with
+`TETHER_INSTALL_UPGRADE=1`; the enrolled identity and certificates are reused.
+`TETHER_INSTALL_RUNTIME=python` keeps the Python bundle.
 
 The installer detects a systemd host or a BusyBox host. On BusyBox it:
 

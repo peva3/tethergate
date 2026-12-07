@@ -71,3 +71,21 @@ def test_installer_supports_busybox_router_nodes():
     assert "TETHER_INSTALL_DRY_RUN" in installer
     assert "TETHER_INSTALL_UPGRADE" in installer
     assert "/proc/[0-9]*" in installer
+
+
+def test_installer_defaults_to_the_rust_agent():
+    installer = (
+        Path(__file__).resolve().parents[1]
+        / "tethergate"
+        / "templates"
+        / "install.sh"
+    ).read_text()
+    assert 'RUNTIME=${TETHER_INSTALL_RUNTIME:-@@AGENT_RUNTIME@@}' in installer
+    assert "agent-$RUST_ARCH.sha256" in installer
+    assert "tethergate-agent.prev" in installer
+    assert "update.pub" in installer
+    assert 'ExecStart=$AGENT_HOME/bin/tethergate-agent run --config $CONFIG' in installer
+    assert '"$AGENT_HOME/bin/tethergate-agent"' in installer or \
+        "$AGENT_HOME/bin/tethergate-agent" in installer
+    assert "TETHER_INSTALL_RUNTIME=python" in installer
+    assert "RUNTIME=python" in installer or "TETHER_INSTALL_RUNTIME" in installer

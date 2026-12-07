@@ -117,3 +117,52 @@ def test_rust_update_reports_missing_artifacts_and_config(tmp_path):
         TethergateServer._send_rust_update(
             server, SimpleNamespace(send=lambda _: None), "req", {"facts": {}}
         )
+
+
+def test_installer_download_serves_arch_binary_and_digest(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    payload = b"\x7fELF" + b"\0" * 4096
+    _write_artifact(artifacts, payload, arch="x86_64")
+    key = tmp_path / "update.pub"
+    key.write_text("pub\n")
+    fake = SimpleNamespace(
+        store=SimpleNamespace(
+            peek_enrollment_token=lambda token: {"name": "node-a"},
+            peek_fleet_token=lambda token: None,
+        ),
+        config=SimpleNamespace(agent_artifacts=artifacts, update_public_key=key),
+        bundle=b"",
+        ca_bytes=b"",
+    )
+    token = "a" * 32
+
+    binary = TethergateServer.download(fake, token, "agent-x86_64")
+    assert binary == payload
+
+    digest = TethergateServer.download(fake, token, "agent-x86_64.sha256")
+    assert digest == (hashlib.sha256(payload).hexdigest() + "\n").encode("ascii")
+
+    assert TethergateServer.download(fake, token, "update.pub") == b"pub\n"
+
+    assert TethergateServer.download(fake, token, "agent-mips") is None
+    fake.config = SimpleNamespace(agent_artifacts=None, update_public_key=None)
+    assert TethergateServer.download(fake, token, "agent-x86_64") is None
+    assert TethergateServer.download(fake, token, "update.pub") is None
+
+
+def test_installer_script_selects_the_rust_runtime_from_artifacts(tmp_path):
+    fake = SimpleNamespace(
+        store=SimpleNamespace(peek_enrollment_token=lambda token: {"name": "node-a"}),
+        config=SimpleNamespace(public_host="127.0.0.1", agent_artifacts=tmp_path),
+        http_port=8787,
+        control_port=8788,
+        pin="pin",
+        bundle_sha="b" * 64,
+        ca_sha="c" * 64,
+    )
+    script = TethergateServer.installer_script(fake, "a" * 32)
+    assert "RUNTIME=${TETHER_INSTALL_RUNTIME:-rust}" in script
+
+    fake.config = SimpleNamespace(public_host="127.0.0.1", agent_artifacts=None)
+    script = TethergateServer.installer_script(fake, "a" * 32)
+    assert "RUNTIME=${TETHER_INSTALL_RUNTIME:-python}" in script

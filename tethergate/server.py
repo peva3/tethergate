@@ -103,6 +103,17 @@ class ServerError(RuntimeError):
     pass
 
 
+def _optional_path(name: str) -> Path | None:
+    """Read an optional filesystem setting and fail early when it is missing."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.exists():
+        raise ServerError(f"{name} does not exist: {path}")
+    return path
+
+
 @dataclass(frozen=True)
 class ServerConfig:
     data_dir: Path
@@ -129,6 +140,7 @@ class ServerConfig:
     audit_sink_token: str | None = None
     metrics_token: str | None = None
     agent_artifacts: Path | None = None
+    update_public_key: Path | None = None
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -278,11 +290,8 @@ class ServerConfig:
             metrics_token=(
                 os.environ.get("TETHER_METRICS_TOKEN", "").strip() or None
             ),
-            agent_artifacts=(
-                Path(os.environ["TETHER_AGENT_ARTIFACTS"]).expanduser()
-                if os.environ.get("TETHER_AGENT_ARTIFACTS", "").strip()
-                else None
-            ),
+            agent_artifacts=_optional_path("TETHER_AGENT_ARTIFACTS"),
+            update_public_key=_optional_path("TETHER_UPDATE_PUBLIC_KEY"),
         )
 
 
@@ -2824,6 +2833,9 @@ class TethergateServer:
             "@@NODE_NAME@@": shlex.quote("" if fleet else token_info["name"]),
             "@@ENROLL_PATH@@": shlex.quote(enroll_path),
             "@@AGENT_VERSION@@": shlex.quote(__version__),
+            "@@AGENT_RUNTIME@@": shlex.quote(
+                "rust" if self.config.agent_artifacts is not None else "python"
+            ),
         }
         for key, value in replacements.items():
             template = template.replace(key, value)
@@ -2843,6 +2855,27 @@ class TethergateServer:
             return self.bundle
         if name == "ca.crt":
             return self.ca_bytes
+        if name == "update.pub":
+            path = self.config.update_public_key
+            if path is None or not path.is_file():
+                return None
+            return path.read_bytes()
+        if name.startswith("agent-"):
+            from .agent_artifacts import ArtifactError, artifact_for
+
+            directory = self.config.agent_artifacts
+            if directory is None:
+                return None
+            want_sha = name.endswith(".sha256")
+            arch = name[len("agent-") : -len(".sha256")] if want_sha else name[6:]
+            try:
+                path = artifact_for(directory, __version__, arch)
+            except ArtifactError:
+                return None
+            data = path.read_bytes()
+            if want_sha:
+                return (hashlib.sha256(data).hexdigest() + "\n").encode("ascii")
+            return data
         return None
 
     def enroll(self, token: str, payload: dict[str, Any]) -> dict[str, Any]:

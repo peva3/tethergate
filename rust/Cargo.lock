@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "tethergate-agent"
-version = "0.6.5"
+version = "0.7.0"
 dependencies = [
  "base64",
  "flate2",
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "tethergate-policy"
-version = "0.6.5"
+version = "0.7.0"
 dependencies = [
  "regex",
  "shell-words",
@@ -644,14 +644,14 @@ dependencies = [
 
 [[package]]
 name = "tethergate-proto"
-version = "0.6.5"
+version = "0.7.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "tethergate-tripwire"
-version = "0.6.5"
+version = "0.7.0"
 dependencies = [
  "regex",
  "serde_json",
