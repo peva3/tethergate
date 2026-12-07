@@ -1107,7 +1107,7 @@ Lifecycle and packaging evidence (2026-12-07):
 | --- | --- | --- |
 | R32 | ⬜ | Flint 3: procd integration, `sysupgrade` persistence, reboot and firmware-upgrade tests |
 | R33 | ✅ | RM1 experimental armv7 install using the `/userdata` + `/etc/kvmd/user/scripts` layout, supervisor loop, reboot and server update verified 2026-12-07 |
-| R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal |
+| R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal (rm1 started 2026-12-07T02:11Z; aptai2 pending) |
 | R35 | ⬜ | Parity sign-off: switch the Debian default only after corpus and soak pass |
 
 ### Exit criteria
