@@ -845,6 +845,10 @@ Second probe (2026-12-07):
 - Strong inference, still unproven: an OTA preserves `/userdata` because kvmd
   credentials and Tailscale state live in the overlay there; wiping it would log
   every user out. `update_rst.txt` living on `/userdata` supports this.
+- **Reboot persistence confirmed:** an `/etc/tethergate-persist-test` marker
+  written at 00:34 UTC survived a power cycle and read back intact, so the
+  `/userdata` overlay is restored at boot. OTA persistence is still the open
+  question (R1c).
 
 ### Phase R1 — Core runtime
 
