@@ -774,9 +774,10 @@ Locked decisions:
   kvmd user-script hook) and never through `/etc/rc.local` or `/etc/crontabs/root`:
   the vendor overlay-cleanup script deletes those paths when its IOC is present.
 - On RM1, keep the binary, config, and certs under `/userdata/tethergate` and
-  autostart through a symlink in `/etc/kvmd/user/scripts` (the only user path
-  `updateEngine` backs up and restores). `/opt`, `/etc/tethergate-agent`, and
-  `/usr/bin` are wiped by a normal OTA.
+  autostart through a symlink in `/etc/kvmd/user/scripts` (the only user path the
+  `updateEngine` strings back up; restore is unverified, so install must be
+  re-creatable). `/opt`, `/etc/tethergate-agent`, and `/usr/bin` are wiped by a
+  normal OTA.
 
 ### Phase R0 — Evidence and contracts
 
@@ -784,7 +785,7 @@ Locked decisions:
 | --- | --- | --- |
 | R1a | ✅ | Capture the RM1 probe: firmware, arch, init, mounts, clock, tooling |
 | R1b | ⬜ | Capture the same probe on a Flint 3 (or confirm the equivalents from firmware docs) |
-| R1c | ✅ | Confirmed a normal OTA wipes `/userdata/overlay` but preserves `/userdata` and restores `/etc/kvmd/user`; `wipe_userdata` is a full reset |
+| R1c | ✅ | OTA wipes `/userdata/overlay` and preserves `/userdata`; the backup exists only in `updateEngine` strings, no backup dir or restore was observed, so autostart is best-effort |
 | R1d | ⬜ | Optional RM1 pilot: run the Python agent under an `S99` script to validate exec, files, and renewal before the Rust port |
 | R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
 | R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
@@ -878,6 +879,22 @@ Third probe (2026-12-07):
   script must daemonize because `rcS` waits for `S99` scripts to exit, and it
   should supervise and retry until the network is up.
 
+Fourth probe (2026-12-07):
+
+- `/userdata/backup_config` does not exist, and `last_log` contains only
+  `LOG_DEBUG :name = backup`; there is no evidence the whitelist backup or a
+  restore has run on this unit. Treat automatic post-OTA autostart as
+  **unverified**.
+- `/userdata` is **ext2** (`rw,relatime`), not ext4, and holds the overlay upper
+  directory. It is exec-capable (`noexec` absent) but unjournaled: use atomic
+  writes plus fsync, keep logs off it (tmpfs or syslog), and accept corruption
+  risk on power loss.
+- `overlay:/overlay` uses `lowerdir=/`, `upperdir=/userdata/overlay/upper`;
+  `/userdata/media` is exfat and must stay outside file-transfer roots.
+- Consequence: the supported RM1 promise is "binary and config survive, autostart
+  may not"; ship `doctor`/`install` re-run over SSH and document a reinstall after
+  firmware updates.
+
 ### Phase R1 — Core runtime
 
 | ID | Status | Task |
@@ -929,7 +946,7 @@ Third probe (2026-12-07):
 | ID | Status | Task |
 | --- | --- | --- |
 | R32 | ⬜ | Flint 3: procd integration, `sysupgrade` persistence, reboot and firmware-upgrade tests |
-| R33 | ⬜ | RM1: experimental armv7 install using the `/userdata` + `/etc/kvmd/user/scripts` layout, supervisor loop, reinstall after `wipe_userdata` |
+| R33 | ⬜ | RM1: experimental armv7 install using the `/userdata` + `/etc/kvmd/user/scripts` layout, supervisor loop, reinstall after `wipe_userdata` or an OTA that drops the hook |
 | R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal |
 | R35 | ⬜ | Parity sign-off: switch the Debian default only after corpus and soak pass |
 
