@@ -770,6 +770,9 @@ Locked decisions:
   proven by a shared conformance corpus.
 - Flint 3 is the tier-1 router target. RM1 is runtime-capable today (Python 3.12,
   writable overlay) but firmware-update persistence is unconfirmed.
+- On BusyBox/Buildroot images, install through an `/etc/init.d/S99` script (or the
+  kvmd user-script hook) and never through `/etc/rc.local` or `/etc/crontabs/root`:
+  the vendor overlay-cleanup script deletes those paths when its IOC is present.
 
 ### Phase R0 — Evidence and contracts
 
@@ -777,7 +780,7 @@ Locked decisions:
 | --- | --- | --- |
 | R1a | ✅ | Capture the RM1 probe: firmware, arch, init, mounts, clock, tooling |
 | R1b | ⬜ | Capture the same probe on a Flint 3 (or confirm the equivalents from firmware docs) |
-| R1c | ⬜ | Confirm whether a firmware update preserves `/userdata` (overlay upper) or wipes it |
+| R1c | ⬜ | Confirm whether a firmware update preserves `/userdata` (inspect `updateEngine`, `update_rst.txt`, then verify on a real OTA) |
 | R1d | ⬜ | Optional RM1 pilot: run the Python agent under an `S99` script to validate exec, files, and renewal before the Rust port |
 | R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
 | R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
@@ -819,6 +822,29 @@ Implications:
   or a wrapper loop for crash restart.
 - Rust target must be `armv7-unknown-linux-musleabihf`; glibc 2.28 is irrelevant
   to a static build but confirms hard-float.
+
+Second probe (2026-12-07):
+
+- Python runtime is confirmed: **3.12.5** with **OpenSSL 1.1.1u**, and
+  `platform.freedesktop_os_release()` returns the Buildroot dict. The stock
+  Python agent has no missing runtime dependency.
+- `/etc/init.d/rcS` starts `S[0-8][0-9]*` and `S9[0-8]*` sequentially, then starts
+  every `S99*` in parallel and waits. An `S99tethergate` script must retry until
+  the network and Tailscale are actually up; ordering against `S99tailscale` is not
+  guaranteed.
+- The vendor exposes `/etc/kvmd/user/scripts/S??*` through `S99custom`, with
+  `start`/`stop`/`restart` dispatch. That directory is overlay-backed and is the
+  cleanest supported hook if it runs as root.
+- `S22overlayfs` explicitly removes `etc/rc.local`, `etc/crontabs/root`, and
+  `usr/bin/netstat` from the overlay upper layer when a gl-helper IOC is present.
+  Those three paths are therefore unsuitable for persistence.
+- Update tooling is present: `/usr/bin/updateEngine` and `/usr/bin/update`;
+  `S99_bootcontrol` runs `updateEngine --misc=now` on every boot. `/userdata`
+  contains `bin`, `cfg`, `recovery`, and `update_rst.txt`, and `/oem/RkLunch.sh`
+  is a vendor hook sourced by `S98_lunch_init`.
+- Strong inference, still unproven: an OTA preserves `/userdata` because kvmd
+  credentials and Tailscale state live in the overlay there; wiping it would log
+  every user out. `update_rst.txt` living on `/userdata` supports this.
 
 ### Phase R1 — Core runtime
 
