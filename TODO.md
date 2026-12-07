@@ -1047,6 +1047,14 @@ Per-architecture Rust update delivery (2026-12-07):
   chunk reassembly, wire size, and server dispatch; three new Rust receiver tests
   cover install, ordering/short transfers, and tamper rejection.
 
+### QEMU smoke (2026-12-07)
+
+- `packaging/qemu-smoke.sh` runs the x86_64 binary natively and the aarch64 and
+  armv7 binaries under `qemu-user`, checking `version` and that `sysupgrade -n`
+  is denied while `uname -m` is allowed. All three pass. Full OpenWrt/Buildroot
+  rootfs boot rigs were not built; the real Buildroot RM1 covers lifecycle
+  behavior, and the OpenWrt profile is covered by unit and parity tests.
+
 ### Signed artifacts and SBOM (2026-12-07)
 
 - `packaging/build-release.sh` signs each binary with Ed25519 when
