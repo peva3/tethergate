@@ -62,11 +62,20 @@ the bundle SHA-256, stages the binary, keeps the previous one as
 `tethergate-agent.prev`, and exits so the supervisor restarts it. Rollback
 restores `.prev`.
 
-Rust artifact delivery is not wired into the server yet: `tethergate node update`
-still sends the Python bundle, which the Rust agent refuses because it contains no
-`tethergate-agent` member. Update Rust nodes with the installer
-(`TETHER_INSTALL_UPGRADE=1 bash`) until the server can publish per-architecture
-artifacts (the release binaries exceed the control-channel message limit).
+`tethergate node update <node>` now delivers Rust binaries. The server reads
+`TETHER_AGENT_ARTIFACTS` (default: unset) and expects
+`tethergate-agent-<version>-<arch>` files produced by
+`packaging/build-release.sh`, where `<arch>` is `x86_64`, `aarch64`, or `armv7`.
+It sends `update_begin`, 512 KiB `update_chunk` messages, and `update_end`; the
+Rust agent checks the declared size and SHA-256, then installs atomically.
+
+Rust nodes identify themselves with `"runtime": "rust"` in `hello`, so the server
+keeps sending the Python bundle to Python nodes. The first move from a Python
+agent to Rust still uses the installer; later updates use the control channel.
+Set `TETHER_AGENT_ARTIFACTS` in the container to a directory holding the release
+binaries. The compose file mounts the `tethergate-artifacts` volume at `/artifacts`;
+populate it with `packaging/sync-artifacts.sh` (a host bind mount can appear empty
+when the daemon cannot see the workspace path).
 
 ## Tests
 

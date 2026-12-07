@@ -4,6 +4,16 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.4] - 2026-12-07
+
+### Added
+
+- Server-driven updates for the Rust node agent. Rust nodes identify themselves in
+  `hello`, the server reads `TETHER_AGENT_ARTIFACTS`, and binaries are delivered in
+  512 KiB control-channel chunks with a declared size and SHA-256. The agent
+  rejects out-of-order, short, oversized, or mismatched transfers and installs
+  atomically with rollback retained.
+
 ## [0.6.3] - 2026-12-07
 
 ### Fixed

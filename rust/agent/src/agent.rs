@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::config::Config;
+use crate::update::UpdateReceiver;
 use crate::{exec, facts, files, logging, renewal, sys, tls, update};
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -74,6 +75,7 @@ fn run_session(config: &Config) -> Result<(), String> {
         "hostname": sys::hostname().unwrap_or_default(),
         "agent_version": env!("CARGO_PKG_VERSION"),
         "agent_bundle": "",
+        "runtime": "rust",
         "csr_renewal": true,
         "facts": facts::collect(),
     });
@@ -139,6 +141,7 @@ fn run_session(config: &Config) -> Result<(), String> {
     let heartbeat = Duration::from_secs(config.heartbeat_seconds);
     let mut next_heartbeat = Instant::now() + heartbeat;
     let mut renewal_state = RenewalState::new();
+    let mut update_state: Option<UpdateReceiver> = None;
 
     loop {
         if sys::stop_requested() {
@@ -151,7 +154,14 @@ fn run_session(config: &Config) -> Result<(), String> {
             guard.poll_message()?
         };
         if let Some(message) = message {
-            if handle_message(config, &connection, &busy, &mut renewal_state, message)? {
+            if handle_message(
+                config,
+                &connection,
+                &busy,
+                &mut renewal_state,
+                &mut update_state,
+                message,
+            )? {
                 return Err("certificate rotated; reconnecting".to_string());
             }
         }
@@ -176,6 +186,7 @@ fn handle_message(
     connection: &Arc<Mutex<tls::Connection>>,
     busy: &Arc<AtomicBool>,
     renewal_state: &mut RenewalState,
+    update_state: &mut Option<UpdateReceiver>,
     message: Value,
 ) -> Result<bool, String> {
     let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
@@ -185,6 +196,101 @@ fn handle_message(
         }
         "exec" => handle_exec(connection, busy, message)?,
         "file_get" | "file_put" => handle_file(connection, message)?,
+        "update_begin" => {
+            if let Some(receiver) = update_state.take() {
+                receiver.discard();
+            }
+            match UpdateReceiver::start(&message) {
+                Ok(receiver) => {
+                    logging::info(format!("receiving agent update {}", receiver.version()));
+                    *update_state = Some(receiver);
+                }
+                Err(error) => {
+                    logging::warn(format!("agent update refused: {error}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": string_field(&message, "request_id"),
+                            "update_ok": false,
+                            "error": error,
+                        }),
+                    )?;
+                }
+            }
+        }
+        "update_chunk" => {
+            let failure = match update_state.as_mut() {
+                Some(receiver) => receiver.chunk(&message).err(),
+                None => Some("update chunk arrived without a begin message".to_string()),
+            };
+            if let Some(error) = failure {
+                let request_id = string_field(&message, "request_id");
+                if let Some(receiver) = update_state.take() {
+                    receiver.discard();
+                }
+                logging::warn(format!("agent update failed: {error}"));
+                send(
+                    connection,
+                    &json!({
+                        "type": "update_result",
+                        "request_id": request_id,
+                        "update_ok": false,
+                        "error": error,
+                    }),
+                )?;
+            }
+        }
+        "update_end" => {
+            let Some(receiver) = update_state.take() else {
+                return Err("update end arrived without a begin message".to_string());
+            };
+            let request_id = string_field(&message, "request_id");
+            let version = receiver.version().to_string();
+            let staged = match receiver.finish() {
+                Ok(staged) => staged,
+                Err(error) => {
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": false,
+                            "error": error,
+                        }),
+                    )?;
+                    return Ok(false);
+                }
+            };
+            match update::install_staged(&staged) {
+                Ok(()) => {
+                    logging::info(format!("agent update installed: {version}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": true,
+                            "version": version,
+                        }),
+                    )?;
+                    sys::request_stop();
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(&staged);
+                    logging::warn(format!("agent update failed: {error}"));
+                    send(
+                        connection,
+                        &json!({
+                            "type": "update_result",
+                            "request_id": request_id,
+                            "update_ok": false,
+                            "error": error,
+                        }),
+                    )?;
+                }
+            }
+        }
         "update_agent" => {
             let request_id = string_field(&message, "request_id");
             let version = string_field(&message, "version");

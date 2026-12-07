@@ -1,0 +1,95 @@
+"""Per-architecture Rust agent artifacts and chunked control-channel delivery.
+
+The control channel caps a single JSON line at 2 MiB, so a static agent binary
+cannot travel in one message. Chunks stay well under that cap and the agent
+verifies the whole-file SHA-256 before it replaces anything.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from collections.abc import Iterator
+from pathlib import Path
+
+MAX_ARTIFACT_BYTES = 32 * 1024 * 1024
+CHUNK_BYTES = 512 * 1024
+
+_ARCH_ALIASES = {
+    "x86_64": "x86_64",
+    "amd64": "x86_64",
+    "aarch64": "aarch64",
+    "arm64": "aarch64",
+    "armv7l": "armv7",
+    "armv7": "armv7",
+    "armv6l": "armv7",
+}
+
+
+class ArtifactError(Exception):
+    """Raised when an artifact cannot be located or read safely."""
+
+
+def normalize_arch(value: str) -> str:
+    arch = _ARCH_ALIASES.get((value or "").strip().lower())
+    if arch is None:
+        raise ArtifactError(f"unsupported node architecture {value!r} for Rust updates")
+    return arch
+
+
+def artifact_for(directory: Path, version: str, arch: str) -> Path:
+    """Return the binary for ``version``/``arch`` or raise a clear error."""
+    if not version or "/" in version or version in (".", ".."):
+        raise ArtifactError("invalid agent version")
+    normalized = normalize_arch(arch)
+    path = Path(directory) / f"tethergate-agent-{version}-{normalized}"
+    if not path.is_file():
+        raise ArtifactError(
+            f"no Rust agent artifact for {normalized} version {version}; "
+            f"expected {path.name} in {directory}"
+        )
+    size = path.stat().st_size
+    if size <= 0 or size > MAX_ARTIFACT_BYTES:
+        raise ArtifactError(f"agent artifact size {size} is outside the allowed range")
+    return path
+
+
+def artifact_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(CHUNK_BYTES), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def iter_update_messages(
+    request_id: str,
+    version: str,
+    path: Path,
+    *,
+    chunk_bytes: int = CHUNK_BYTES,
+) -> Iterator[dict[str, object]]:
+    """Yield ``update_begin``, ``update_chunk``, and ``update_end`` messages."""
+    if chunk_bytes <= 0 or chunk_bytes * 4 // 3 + 1024 > 2 * 1024 * 1024:
+        raise ArtifactError("chunk size must leave room for a 2 MiB protocol line")
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    total = len(data)
+    if total <= 0 or total > MAX_ARTIFACT_BYTES:
+        raise ArtifactError(f"agent artifact size {total} is outside the allowed range")
+    yield {
+        "type": "update_begin",
+        "request_id": request_id,
+        "version": version,
+        "sha256": digest,
+        "size": total,
+        "chunks": (total + chunk_bytes - 1) // chunk_bytes,
+    }
+    for seq in range(0, total, chunk_bytes):
+        yield {
+            "type": "update_chunk",
+            "request_id": request_id,
+            "seq": seq // chunk_bytes,
+            "data": base64.b64encode(data[seq : seq + chunk_bytes]).decode("ascii"),
+        }
+    yield {"type": "update_end", "request_id": request_id}

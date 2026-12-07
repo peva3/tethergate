@@ -114,6 +114,7 @@ class ServerConfig:
     audit_sink_url: str | None = None
     audit_sink_token: str | None = None
     metrics_token: str | None = None
+    agent_artifacts: Path | None = None
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -250,6 +251,11 @@ class ServerConfig:
             metrics_token=(
                 os.environ.get("TETHER_METRICS_TOKEN", "").strip() or None
             ),
+            agent_artifacts=(
+                Path(os.environ["TETHER_AGENT_ARTIFACTS"]).expanduser()
+                if os.environ.get("TETHER_AGENT_ARTIFACTS", "").strip()
+                else None
+            ),
         )
 
 
@@ -269,6 +275,7 @@ class NodeConnection:
         self.closed = threading.Event()
         self.send_lock = threading.Lock()
         self.exec_lock = threading.Lock()
+        self.runtime = "python"
 
     def send(self, message: dict[str, Any]) -> None:
         if self.closed.is_set():
@@ -660,6 +667,7 @@ class _AgentHandler(socketserver.BaseRequestHandler):
             hostname = str(hello.get("hostname", ""))[:255]
             agent_version = str(hello.get("agent_version", ""))[:64]
             agent_bundle = str(hello.get("agent_bundle", ""))[:64]
+            runtime = "rust" if hello.get("runtime") == "rust" else "python"
             hello_facts = hello.get("facts")
             facts = hello_facts if isinstance(hello_facts, dict) else None
 
@@ -720,6 +728,7 @@ class _AgentHandler(socketserver.BaseRequestHandler):
                     renewed_certificate = None
 
             connection = NodeConnection(node, sock, self.client_address)  # type: ignore[arg-type]
+            connection.runtime = runtime
             app.register_node(connection)
             connection.send(
                 {
@@ -1666,6 +1675,25 @@ class TethergateServer:
             except (OSError, ConnectionClosed):
                 pass
 
+    def _send_rust_update(
+        self, connection: NodeConnection, request_id: str, node: dict[str, Any]
+    ) -> None:
+        from .agent_artifacts import ArtifactError, artifact_for, iter_update_messages
+
+        directory = self.config.agent_artifacts
+        if directory is None:
+            raise ServerError(
+                "TETHER_AGENT_ARTIFACTS is not set; Rust nodes cannot be updated"
+            )
+        facts = node.get("facts") or {}
+        arch = str(facts.get("arch", "")) if isinstance(facts, dict) else ""
+        try:
+            path = artifact_for(directory, __version__, arch)
+            for message in iter_update_messages(request_id, __version__, path):
+                connection.send(message)
+        except ArtifactError as exc:
+            raise ServerError(str(exc)) from exc
+
     def update_agent(self, identifier: str, *, rollback: bool = False) -> dict[str, Any]:
         node = self.store.get_node(identifier)
         if node is None:
@@ -1698,6 +1726,8 @@ class TethergateServer:
                 connection.send(
                     {"type": "rollback_agent", "request_id": request_id}
                 )
+            elif connection.runtime == "rust":
+                self._send_rust_update(connection, request_id, node)
             else:
                 if len(self.bundle) > 1_400_000:
                     raise ServerError("agent bundle is too large to push")

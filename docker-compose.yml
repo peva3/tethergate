@@ -1,7 +1,7 @@
 services:
   tethergate:
     build: .
-    image: tethergate:0.6.3
+    image: tethergate:0.6.4
     container_name: tethergate
     restart: unless-stopped
     # Host networking is required so the server can bind the host's Tailscale
@@ -13,6 +13,10 @@ services:
     volumes:
       - tethergate-data:/data
       - tethergate-run:/run/tethergate
+      # Rust agent binaries for server-driven updates. Seed it with
+      #   docker cp rust/dist/. tethergate:/artifacts/
+      # because a host bind mount can point at a path the daemon cannot see.
+      - tethergate-artifacts:/artifacts
     environment:
       TETHER_BIND: ${TETHER_BIND:?set TETHER_BIND to a LAN/Tailscale IP}
       TETHER_PUBLIC_HOST: ${TETHER_PUBLIC_HOST:-}
@@ -25,6 +29,7 @@ services:
       TETHER_AUDIT_SINK_URL: ${TETHER_AUDIT_SINK_URL:-}
       TETHER_AUDIT_SINK_TOKEN: ${TETHER_AUDIT_SINK_TOKEN:-}
       TETHER_METRICS_TOKEN: ${TETHER_METRICS_TOKEN:-}
+      TETHER_AGENT_ARTIFACTS: ${TETHER_AGENT_ARTIFACTS:-/artifacts}
       TETHER_LOG_LEVEL: ${TETHER_LOG_LEVEL:-INFO}
       TETHER_CONTROL_CAPABILITY: ${TETHER_CONTROL_CAPABILITY:?set TETHER_CONTROL_CAPABILITY in .env}
       TETHER_WEB_BIND: ${TETHER_WEB_BIND:-127.0.0.1}
@@ -51,3 +56,4 @@ services:
 volumes:
   tethergate-data:
   tethergate-run:
+  tethergate-artifacts:

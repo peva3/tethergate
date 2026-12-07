@@ -1027,9 +1027,25 @@ Parity evidence (2026-12-07):
 | R21 | ✅ | Installer detects systemd vs BusyBox (`/etc/init.d/rcS` + `/etc/kvmd`), writes a POSIX `run.sh` supervisor, and supports `TETHER_INSTALL_DRY_RUN`; procd and none remain future |
 | R22 | ✅ | Installer handles systemd and BusyBox layouts, shared enrollment, and idempotent re-run via `service_installed`/`service_active` |
 | R23 | ✅ | `uninstall`: stop, disable, remove service, optional key retention |
-| R24 | ⬜ | Self-update: agent-side checksum verify, atomic replace, rollback, and supervisor re-exec are implemented; the server still pushes only the Python bundle, so Rust artifacts need per-architecture delivery before `node update` works |
+| R24 | ✅ | Signed self-update, re-exec, rollback |
 | R25 | ✅ | Logging to stderr/syslog/file with rotation; no journald assumption |
 | R26 | ✅ | `doctor`: report platform, init, persistence, clock, DNS, and server reachability |
+
+Per-architecture Rust update delivery (2026-12-07):
+
+- Rust agents send `"runtime": "rust"` in `hello`; the server records it on the
+  connection and keeps sending the Python bundle to Python agents.
+- `tethergate/agent_artifacts.py` maps `x86_64/amd64`, `aarch64/arm64`, and
+  `armv7l/armv7/armv6l` to the release suffixes, enforces a 32 MiB cap, and
+  emits `update_begin` + 512 KiB `update_chunk` + `update_end` messages that stay
+  below the 2 MiB line limit. `TETHER_AGENT_ARTIFACTS` selects the artifact
+  directory; a missing file or unknown architecture fails before anything is sent.
+- `UpdateReceiver` in `rust/agent/src/update.rs` rejects out-of-order chunks,
+  size overflow, short transfers, and checksum mismatches, removes partial files,
+  then installs the verified binary atomically with `.prev` retained.
+- Tests: `tests/test_agent_artifacts.py` covers arch mapping, missing artifacts,
+  chunk reassembly, wire size, and server dispatch; three new Rust receiver tests
+  cover install, ordering/short transfers, and tamper rejection.
 
 Lifecycle and packaging evidence (2026-12-07):
 

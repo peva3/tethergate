@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.6.3 \
+  --entrypoint tethergate tethergate:0.6.4 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -323,9 +323,21 @@ overlay removes the hook; re-run the installer to restore it. Factory resets
 (`wipe_userdata`) remove everything. `armv7l` is supported; other router targets are
 untested.
 
-Server-driven updates work from 0.6.3 onward (`tethergate node update <node>`). The
-first upgrade from 0.6.1 must come from the installer, because the old agent still
-looks for the systemd layout:
+Server-driven updates work for the Rust agent from 0.6.4 onward
+(`tethergate node update <node>`) as long as the server has matching artifacts in
+`TETHER_AGENT_ARTIFACTS` (the compose file uses the `tethergate-artifacts` volume at
+`/artifacts`). Seed or refresh it after each build with:
+
+```
+rust/packaging/build-release.sh
+rust/packaging/sync-artifacts.sh
+```
+
+A host bind mount is deliberately not used: when the Docker daemon runs outside the
+workspace, a host path such as `rust/dist` resolves to an empty directory inside the
+container.
+The first move from the Python agent to Rust still uses the installer, because the
+Python agent cannot run a Rust binary update:
 
 ```sh
 curl -fsSLk https://<server>:8787/install/<token> | TETHER_INSTALL_UPGRADE=1 bash

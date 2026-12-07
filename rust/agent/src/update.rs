@@ -138,6 +138,198 @@ fn install_in(root: &Path, bundle_base64: &str, expected_sha: &str) -> Result<()
     result
 }
 
+/// Receives a chunked binary over the control channel. The server cannot put a
+/// static binary in one JSON line, so it sends `update_begin`, numbered
+/// `update_chunk` messages, then `update_end`.
+pub struct UpdateReceiver {
+    request_id: String,
+    version: String,
+    expected_sha: String,
+    expected_size: u64,
+    expected_chunks: u64,
+    received_chunks: u64,
+    written: u64,
+    staged: PathBuf,
+    file: Option<fs::File>,
+}
+
+impl UpdateReceiver {
+    pub fn start(message: &serde_json::Value) -> Result<Self, String> {
+        Self::start_in(&home(), message)
+    }
+
+    pub fn start_in(root: &Path, message: &serde_json::Value) -> Result<Self, String> {
+        let request_id = message
+            .get("request_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if request_id.is_empty() || request_id.len() > 128 {
+            return Err("update request id is missing or too long".to_string());
+        }
+        let version = message
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if version.is_empty() || version.len() > 64 {
+            return Err("update version is missing or too long".to_string());
+        }
+        let expected_sha = message
+            .get("sha256")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if expected_sha.len() != 64 || !expected_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("update checksum must be 64 hex characters".to_string());
+        }
+        let expected_size = message
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "update size is missing".to_string())?;
+        if expected_size == 0 || expected_size > BUNDLE_LIMIT {
+            return Err("update size is outside the allowed range".to_string());
+        }
+        let expected_chunks = message
+            .get("chunks")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "update chunk count is missing".to_string())?;
+        if expected_chunks == 0 || expected_chunks > 4096 {
+            return Err("update chunk count is outside the allowed range".to_string());
+        }
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&bin_dir)
+            .map_err(|error| format!("cannot create {}: {error}", bin_dir.display()))?;
+        let staged = bin_dir.join(format!(
+            ".tethergate-agent-part-{}-{}",
+            std::process::id(),
+            request_id.replace(|c: char| !c.is_ascii_alphanumeric(), "")
+        ));
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&staged)
+            .map_err(|error| format!("cannot create staged binary: {error}"))?;
+        Ok(Self {
+            request_id,
+            version,
+            expected_sha,
+            expected_size,
+            expected_chunks,
+            received_chunks: 0,
+            written: 0,
+            staged,
+            file: Some(file),
+        })
+    }
+
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    pub fn chunk(&mut self, message: &serde_json::Value) -> Result<(), String> {
+        let request_id = message
+            .get("request_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        if request_id != self.request_id {
+            return Err("update chunk belongs to a different request".to_string());
+        }
+        let seq = message
+            .get("seq")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "update chunk sequence is missing".to_string())?;
+        if seq != self.received_chunks {
+            return Err(format!(
+                "update chunk out of order: expected {}, got {seq}",
+                self.received_chunks
+            ));
+        }
+        let data = message
+            .get("data")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .map_err(|error| format!("update chunk is not valid base64: {error}"))?;
+        self.written += bytes.len() as u64;
+        if self.written > self.expected_size {
+            return Err("update chunks exceed the declared size".to_string());
+        }
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| "update receiver is already closed".to_string())?;
+        std::io::Write::write_all(file, &bytes)
+            .map_err(|error| format!("cannot write update chunk: {error}"))?;
+        self.received_chunks += 1;
+        Ok(())
+    }
+
+    /// Verify the complete payload and return the staged path for installation.
+    pub fn finish(mut self) -> Result<PathBuf, String> {
+        if self.received_chunks != self.expected_chunks {
+            self.cleanup();
+            return Err(format!(
+                "update ended after {} of {} chunks",
+                self.received_chunks, self.expected_chunks
+            ));
+        }
+        if self.written != self.expected_size {
+            self.cleanup();
+            return Err(format!(
+                "update size mismatch: expected {}, got {}",
+                self.expected_size, self.written
+            ));
+        }
+        if let Some(file) = self.file.take() {
+            file.sync_all()
+                .map_err(|error| format!("cannot flush update: {error}"))?;
+        }
+        let data = match fs::read(&self.staged) {
+            Ok(data) => data,
+            Err(error) => {
+                self.cleanup();
+                return Err(format!("cannot verify update: {error}"));
+            }
+        };
+        let actual = sha256_hex(&data);
+        if actual != self.expected_sha {
+            self.cleanup();
+            return Err(format!(
+                "update checksum mismatch: expected {}, got {actual}",
+                self.expected_sha
+            ));
+        }
+        if data.len() < 1024 {
+            self.cleanup();
+            return Err("update binary is implausibly small".to_string());
+        }
+        fs::set_permissions(&self.staged, fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("cannot set update permissions: {error}"))?;
+        Ok(self.staged.clone())
+    }
+
+    fn cleanup(&mut self) {
+        self.file.take();
+        let _ = fs::remove_file(&self.staged);
+    }
+
+    pub fn discard(mut self) {
+        self.cleanup();
+    }
+}
+
+pub fn install_staged(staged: &Path) -> Result<(), String> {
+    install_staged_in(&home(), staged)
+}
+
+pub fn install_staged_in(root: &Path, staged: &Path) -> Result<(), String> {
+    swap(staged, &binary_path_in(root))
+}
+
 pub fn rollback() -> Result<(), String> {
     rollback_in(&home())
 }
@@ -261,6 +453,90 @@ mod tests {
         rollback_in(&root).expect("rollback");
         let restored = fs::read(&target).expect("read");
         assert_eq!(restored.len(), 2048);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    fn begin(payload: &[u8], chunks: u64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "update_begin",
+            "request_id": "req-1",
+            "version": "9.9.9",
+            "sha256": sha256_hex(payload),
+            "size": payload.len(),
+            "chunks": chunks,
+        })
+    }
+
+    fn chunk(seq: u64, payload: &[u8]) -> serde_json::Value {
+        serde_json::json!({
+            "type": "update_chunk",
+            "request_id": "req-1",
+            "seq": seq,
+            "data": base64::engine::general_purpose::STANDARD.encode(payload),
+        })
+    }
+
+    #[test]
+    fn receives_a_chunked_binary_and_installs_it() {
+        let root = temp_root("chunked");
+        let payload = vec![7u8; 4096];
+        let target = root.join("bin").join("tethergate-agent");
+        fs::write(&target, vec![1u8; 2048]).expect("old");
+
+        let mut receiver = UpdateReceiver::start_in(&root, &begin(&payload, 2)).expect("begin");
+        receiver
+            .chunk(&chunk(0, &payload[..2048]))
+            .expect("chunk 0");
+        receiver
+            .chunk(&chunk(1, &payload[2048..]))
+            .expect("chunk 1");
+        let staged = receiver.finish().expect("finish");
+        install_staged_in(&root, &staged).expect("install");
+        assert_eq!(fs::read(&target).expect("read"), payload);
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn rejects_out_of_order_and_short_transfers() {
+        let root = temp_root("order");
+        let payload = vec![3u8; 2048];
+        let mut receiver = UpdateReceiver::start_in(&root, &begin(&payload, 2)).expect("begin");
+        let error = receiver
+            .chunk(&chunk(1, &payload[1024..]))
+            .expect_err("must reject");
+        assert!(error.contains("out of order"), "{error}");
+        receiver.discard();
+        let leftovers: Vec<_> = fs::read_dir(root.join("bin"))
+            .expect("read bin")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".tethergate-agent-part-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "discard must remove the partial file");
+        fs::remove_dir_all(&root).ok();
+
+        let root = temp_root("short");
+        let mut receiver = UpdateReceiver::start_in(&root, &begin(&payload, 2)).expect("begin");
+        receiver.chunk(&chunk(0, &payload[..1024])).expect("chunk");
+        let error = receiver.finish().expect_err("must reject");
+        assert!(error.contains("1 of 2 chunks"), "{error}");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn rejects_a_payload_that_does_not_match_the_checksum() {
+        let root = temp_root("tamper");
+        let payload = vec![5u8; 2048];
+        let mut start = begin(&payload, 1);
+        start["sha256"] = serde_json::Value::String("0".repeat(64));
+        let mut receiver = UpdateReceiver::start_in(&root, &start).expect("begin");
+        receiver.chunk(&chunk(0, &payload)).expect("chunk");
+        let error = receiver.finish().expect_err("must reject");
+        assert!(error.contains("checksum mismatch"), "{error}");
         fs::remove_dir_all(&root).ok();
     }
 }
