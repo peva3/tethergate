@@ -51,5 +51,5 @@ python3 "$ROOT/../scripts/gen_sbom.py" \
   --cargo "$CARGO" \
   --output "$DIST/sbom-$VERSION.cdx.json"
 
-(cd "$DIST" && sha256sum tethergate-agent-* > "SHA256SUMS-$VERSION")
+(cd "$DIST" && sha256sum tethergate-agent-"$VERSION"-* "sbom-$VERSION.cdx.json" > "SHA256SUMS-$VERSION")
 echo "[done] $DIST/SHA256SUMS-$VERSION"
