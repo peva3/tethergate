@@ -1210,3 +1210,22 @@ and covered by tests.
   `kubectl` / `bash -c 'docker ps'` examples, the protected-tree list, audit-failure
   wording, `/artifacts` volume, SESSION-GATING grants table, and stale TODO scope.
 - Freeze wording now says it blocks new commands and that in-flight commands finish.
+
+### Release verification — 0.6.5
+
+- Docker `tethergate:0.6.5` healthy; `/healthz` reports 0.6.5, `frozen: false`,
+  8 active / 8 online; the live audit chain verified 813+ entries after migration.
+- `rust/packaging/build-release.sh` produced signed 0.6.5 binaries for x86_64,
+  aarch64, and armv7 plus `SHA256SUMS-0.6.5` and `sbom-0.6.5.cdx.json`; every
+  checksum and Ed25519 signature verified.
+- `tethergate node update` delivered the signed chunked update live: rm1 and aptai2
+  both moved to 0.6.5 with a single supervised process each.
+- Exec and file transfer re-verified on the hardened dispatch path (`uname -m` on
+  rm1; put/get/delete of `/tmp/tg-065.txt` on aptai2).
+- npm `opencode-tethergate@0.6.5` published and reported as `latest`; a clean
+  install in an empty project resolved 0.6.5.
+- GitHub release v0.6.5 published with 9 assets (three binaries, three signatures,
+  checksums, SBOM, and the update public key).
+- Gates: 365 Python tests, 62 Node tests, `cargo test --workspace`, clippy with
+  `-D warnings`, `cargo fmt --check`, ruff, compileall, shell and JS syntax, and
+  `git diff --check` clean.
