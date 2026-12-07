@@ -768,18 +768,57 @@ Locked decisions:
   is fail-closed: no exec until an operator sets a profile.
 - The Python agent stays the default on Debian/Ubuntu until policy parity is
   proven by a shared conformance corpus.
-- Flint 3 is the tier-1 router target. RM1/RM10 is best-effort and documented as
-  wiped by firmware updates.
+- Flint 3 is the tier-1 router target. RM1 is runtime-capable today (Python 3.12,
+  writable overlay) but firmware-update persistence is unconfirmed.
 
 ### Phase R0 — Evidence and contracts
 
 | ID | Status | Task |
 | --- | --- | --- |
-| R1 | ⬜ | Capture RM1/Flint 3 probe output; record firmware, arch, init, mounts, update mechanism, clock behaviour |
+| R1a | ✅ | Capture the RM1 probe: firmware, arch, init, mounts, clock, tooling |
+| R1b | ⬜ | Capture the same probe on a Flint 3 (or confirm the equivalents from firmware docs) |
+| R1c | ⬜ | Confirm whether a firmware update preserves `/userdata` (overlay upper) or wipes it |
+| R1d | ⬜ | Optional RM1 pilot: run the Python agent under an `S99` script to validate exec, files, and renewal before the Rust port |
 | R2 | ⬜ | Freeze protocol v1 fixtures: golden JSON lines for hello, heartbeat, exec, file get/put, facts, update from the Python agent |
 | R3 | ⬜ | Define crate layout, MSRV, license, binary name (`tethergate-agent`), and version alignment with the server |
 | R4 | ⬜ | Write the ADR: Rust, static musl, platform profiles, fail-closed unknown, dual-run migration |
 | R5 | ⬜ | Decide cert/key storage per profile, including excluding keys from `sysupgrade` backups |
+
+#### RM1 probe findings — 2026-12-07
+
+- `RK_MODEL=RM1`, `RK_VERSION=V1.10.3 release1`; Buildroot **2018.02-rc3**,
+  kernel **4.19.111**, **armv7l** (4x Cortex-A7, `CPU part 0xc07`, NEON/VFPv4),
+  ~973 MB RAM. glibc **2.28** armhf (`ld-linux-armhf.so.3`).
+- BusyBox init (`/sbin/init -> busybox`, `/etc/inittab`) with
+  `/etc/init.d/rcS` running `S*` scripts. No systemd, no procd.
+- Rich userland: `bash 4.4.12`, `python3 3.12.5`, `curl`, `wget`, `openssl`,
+  `sha256sum`, `tar`, `install`, `jq`, `ubus`, `uci`, `tailscale 1.98.8`.
+  The previous "no package manager, no Python" assumption was wrong.
+- Read-only squashfs `/rom` (141 MB) with a writable overlay:
+  `upperdir=/userdata/overlay/upper`, `workdir=/userdata/overlay/work`, on
+  `/dev/mmcblk0p8` (1 GB, 956 MB free). `/etc`, `/usr`, `/opt`, `/root` are all
+  writable through the overlay.
+- `/oem` is a 187 MB ext4 config partition; `/userdata/media` is 5.8 GB exfat.
+- Clock is correct and NTP runs (`S49ntp`); there is a fake-hwclock script and a
+  watchdog (`/dev/watchdog0`) but no visible RTC device.
+- Tailscale is up with MagicDNS resolving through connman; kvmd, dropbear, ttyd,
+  nginx, and the vendor `S*` services share the box.
+
+Implications:
+
+- The stock installer is blocked by exactly two policy checks: `uname -m` is
+  `armv7l` (not in `x86_64|aarch64|arm64`) and `/run/systemd/system` is absent.
+  Every other dependency it checks is present.
+- The Python agent should run unmodified on this device; `python3` is 3.12.5 and
+  `ssl`, `resource`, and `platform.freedesktop_os_release()` are available.
+- "Drop a binary in the bin folder" works and persists through reboot because
+  `/usr` writes land in the `/userdata` overlay; `/userdata` is on a separate
+  partition from the squashfs rootfs.
+- BusyBox init has no service supervision for `S*` scripts. Persistence needs an
+  `/etc/init.d/S99` start/stop pair plus either an `/etc/inittab` `respawn` entry
+  or a wrapper loop for crash restart.
+- Rust target must be `armv7-unknown-linux-musleabihf`; glibc 2.28 is irrelevant
+  to a static build but confirms hard-float.
 
 ### Phase R1 — Core runtime
 
@@ -810,7 +849,7 @@ Locked decisions:
 
 | ID | Status | Task |
 | --- | --- | --- |
-| R21 | ⬜ | Init detection: systemd unit, procd script, BusyBox `S99`, none; print a dry-run plan |
+| R21 | ⬜ | Init detection: systemd unit, procd script, BusyBox `S99`, none; choose respawn supervision (inittab or wrapper) and print a dry-run plan |
 | R22 | ⬜ | `install`: directories, permissions, service, enrollment; idempotent re-run |
 | R23 | ⬜ | `uninstall`: stop, disable, remove service, optional key retention |
 | R24 | ⬜ | Self-update: signature check, atomic replace, re-exec, rollback to previous |
@@ -832,7 +871,7 @@ Locked decisions:
 | ID | Status | Task |
 | --- | --- | --- |
 | R32 | ⬜ | Flint 3: procd integration, `sysupgrade` persistence, reboot and firmware-upgrade tests |
-| R33 | ⬜ | RM1: experimental install, document wipe-on-firmware-update, ship a reinstall one-liner |
+| R33 | ⬜ | RM1: experimental armv7 install, confirm firmware-update persistence, ship a reinstall one-liner |
 | R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal |
 | R35 | ⬜ | Parity sign-off: switch the Debian default only after corpus and soak pass |
 
