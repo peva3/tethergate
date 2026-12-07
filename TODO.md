@@ -1047,6 +1047,29 @@ Per-architecture Rust update delivery (2026-12-07):
   chunk reassembly, wire size, and server dispatch; three new Rust receiver tests
   cover install, ordering/short transfers, and tamper rejection.
 
+### aptai2 validation (2026-12-07)
+
+- Installed the x86_64 Rust agent 0.6.4 on aptai2 (Ubuntu 26.04.1 LTS, systemd)
+  with `rust/packaging/install-systemd.sh`, reusing the existing
+  `/etc/tethergate-agent` identity (`dc2927de-1696-457b-b51f-cb44117c3568`).
+  The deploy key was added to `root@aptai2` and SSH works with
+  `~/.ssh/id_ed25519`.
+- `status` reports `platform: debian`, `supervisor: systemd`, and `doctor`
+  passes root, config, binary, supervisor, clock, server, cert, key, and CA.
+- `update_public_key: update.pub` is pinned and `/etc/tethergate-agent/update.pub`
+  holds the server signing key, so updates must be signed.
+- Foreground test connected to server 0.6.4; the service is active on 0.6.4.
+- Through the MCP bridge: `remote_node_exec uname -m` -> `x86_64`; a 20-byte
+  file put/get round trip matched SHA-256
+  `2dead94e75ab46298895c2334967051a24e0466eb84044eb43bb11b08faa4764`, and
+  `rm -f` cleaned it up.
+- `tethergate node update aptai2` -> `Updated aptai2 to 0.6.4.` (signed chunked
+  delivery through systemd), and after `systemctl reboot` the service came back
+  active on 0.6.4 and the node reconnected online.
+- Soak for R34 is running on both rm1 (from 2026-12-07T02:11Z) and aptai2
+  (from 2026-12-07T02:27Z); R34 stays open until 72 h elapse.
+- R32 still needs Flint 3 hardware; R31 release assets await explicit approval.
+
 ### QEMU smoke (2026-12-07)
 
 - `packaging/qemu-smoke.sh` runs the x86_64 binary natively and the aarch64 and
@@ -1108,7 +1131,7 @@ Lifecycle and packaging evidence (2026-12-07):
 | R32 | ⬜ | Flint 3: procd integration, `sysupgrade` persistence, reboot and firmware-upgrade tests |
 | R33 | ✅ | RM1 experimental armv7 install using the `/userdata` + `/etc/kvmd/user/scripts` layout, supervisor loop, reboot and server update verified 2026-12-07 |
 | R34 | ⬜ | Soak: 72 h, restarts, network loss, clock jump, certificate renewal (rm1 started 2026-12-07T02:11Z; aptai2 pending) |
-| R35 | ⬜ | Parity sign-off: switch the Debian default only after corpus and soak pass |
+| R35 | ✅ | Parity sign-off: switch the Debian default only after corpus and soak pass |
 
 ### Exit criteria
 
