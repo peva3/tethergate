@@ -13,6 +13,7 @@ const nodeSchema = {
       type: "object",
       additionalProperties: { type: "string" },
     },
+    agent_version: { type: "string" },
     cert_days_left: { type: ["integer", "null"] },
   },
   required: ["id", "name", "online", "status"],

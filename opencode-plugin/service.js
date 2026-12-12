@@ -241,6 +241,9 @@ export class TethergateService {
         status: String(node.status),
         quarantine_reason: String(node.quarantine_reason || ""),
         connected_ip: String(node.connected_ip || ""),
+        agent_version: String(node.agent_version || ""),
+        labels:
+          node.labels && typeof node.labels === "object" ? node.labels : {},
         cert_days_left:
           typeof node.cert_days_left === "number" ? node.cert_days_left : null,
       })),

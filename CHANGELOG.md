@@ -4,6 +4,22 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-12
+
+Plugin release (`opencode-tethergate` 0.8.0); the server stays at 0.7.1.
+
+### Added
+
+- A desktop GUI panel. The plugin now exports `./gui-experimental`, a prebuilt
+  CommonJS bundle that registers a **Tethergate** tab in the session side region
+  and shows the session's access scope, expiry, enrolled nodes with online state,
+  agent version, and labels, which nodes allow file transfer, and the global
+  freeze state. It is read-only; changes stay in the web UI or `/tethergate`.
+- Node snapshots now carry `agent_version` and `labels` for the panel and any
+  other RPC consumer.
+- `npm run build:gui` builds the panel bundle with the official
+  `@opencode/plugin/gui/vite` preset.
+
 ## [0.7.1] - 2026-12-07
 
 ### Added

@@ -15,6 +15,8 @@ htmlcov/
 coverage.xml
 dist/
 build/
+!opencode-plugin/dist/
+!opencode-plugin/dist/gui-experimental.cjs
 *.egg-info/
 
 # Node

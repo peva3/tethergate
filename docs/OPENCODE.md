@@ -46,6 +46,30 @@ Important:
 
 Restart OpenCode after changing MCP configuration.
 
+## Desktop panel (experimental)
+
+`opencode-tethergate` also ships a GUI part (`./gui-experimental`) that adds a
+**Tethergate** tab to the session side region in OpenCode Desktop and the web app.
+It shows:
+
+- the session's access scope and expiry,
+- every enrolled node with online state, agent version, and labels,
+- which nodes allow file transfer for this session,
+- the global freeze state.
+
+The panel is read-only and refreshes on demand. Change access, file-transfer
+permissions, or freeze state in the Tethergate web UI or with `/tethergate`.
+
+Requirements and caveats:
+
+- The host must provide the GUI API (`@opencode/plugin` 2.4.3 or newer). A current
+  install already does; no OpenCode upgrade is required.
+- GUI parts load in Desktop and the web app only. The terminal UI stays text-only.
+- The GUI API is marked experimental upstream, so the panel may need updates when
+  OpenCode changes it.
+- The bundle is prebuilt into `dist/gui-experimental.cjs` at publish time; a source
+  install needs `npm run build:gui` before the panel appears.
+
 ## Tools
 
 ## Per-session access (deny by default)

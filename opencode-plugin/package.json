@@ -1,6 +1,6 @@
 {
   "name": "opencode-tethergate",
-  "version": "0.6.5",
+  "version": "0.8.0",
   "type": "module",
   "description": "OpenCode plugin for Tethergate: secure remote node access over mutual TLS",
   "license": "MIT",
@@ -28,7 +28,8 @@
   "exports": {
     ".": "./index.js",
     "./tui": "./tui.js",
-    "./rpc": "./rpc.js"
+    "./rpc": "./rpc.js",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "files": [
     "index.js",
@@ -36,18 +37,25 @@
     "service.js",
     "rpc.js",
     "tui.js",
+    "dist/",
     "menu.js",
     "approval.js",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "build:gui": "vite build"
   },
   "publishConfig": {
     "access": "public"
   },
   "dependencies": {
     "@opencode/plugin": "^2.4.3"
+  },
+  "devDependencies": {
+    "solid-js": "^1.9.9",
+    "vite": "^7.1.9",
+    "vite-plugin-solid": "^2.11.9"
   }
 }
