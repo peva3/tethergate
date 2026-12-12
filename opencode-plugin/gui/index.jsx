@@ -151,6 +151,9 @@ export default Plugin.define({
       id: "overview",
       region: "side",
       title: "Tethergate",
+      // Narrow screens (the mobile web UI) only offer a side panel through a
+      // mobile view: a tab or a More-menu entry in the view switcher.
+      mobile: { title: "Tethergate", order: 50, kind: "menu" },
       list: ({ session }) => [
         {
           id: "overview",

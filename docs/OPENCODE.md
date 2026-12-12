@@ -59,6 +59,8 @@ It shows:
 
 The panel is read-only and refreshes on demand. Change access, file-transfer
 permissions, or freeze state in the Tethergate web UI or with `/tethergate`.
+On narrow screens (the mobile web app) it appears in the view switcher's **More**
+menu; desktop shows it as a pinned side tab.
 
 Requirements and caveats:
 

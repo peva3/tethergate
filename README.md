@@ -159,13 +159,14 @@ Or add it manually to `opencode.json`:
 
 `@latest` follows new releases. A bare `opencode-tethergate` installs the
 current release once and does not auto-update. To pin the admin surface, use an
-exact version such as `opencode-tethergate@0.8.0` and update it deliberately
+exact version such as `opencode-tethergate@0.8.1` and update it deliberately
 after reviewing `CHANGELOG.md`.
 
 On OpenCode Desktop (and the web app) the plugin also adds a **Tethergate** side
 panel: the session's access scope, every enrolled node with its online state and
 agent version, which nodes allow file transfer, and the global freeze state. It is
-read-only; change access in the web UI or with `/tethergate`. The panel ships
+read-only, appears in the view switcher's More menu on narrow screens, and is
+changed from the web UI or `/tethergate`. The panel ships
 inside the plugin package (`./gui-experimental`) and needs an OpenCode build whose
 `@opencode/plugin` provides the GUI API (2.4.3 or newer). The terminal UI does not
 render panels.

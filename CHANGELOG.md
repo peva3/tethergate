@@ -4,6 +4,14 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-12
+
+### Fixed
+
+- The Tethergate panel now declares a mobile view, so it appears on narrow screens
+  (the mobile web app) in the view switcher's More menu instead of being omitted.
+  Desktop keeps the pinned side tab.
+
 ## [0.8.0] - 2026-12-12
 
 Plugin release (`opencode-tethergate` 0.8.0); the server stays at 0.7.1.
