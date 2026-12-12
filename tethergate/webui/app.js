@@ -512,7 +512,19 @@ async function run(action, payload, confirmation, target = "command-output") {
       method: "POST",
       body: JSON.stringify({ action, ...payload }),
     });
-    if (result.data && result.data.command) showCommand(result.data.command, target);
+    const data = result.data || {};
+    if (data.command) showCommand(data.command, target);
+    const windows = $(`#${target}-windows`);
+    if (windows) {
+      if (data.windows_command) {
+        showCommand(
+          `# Windows: run in an elevated PowerShell\n${data.windows_command}`,
+          `${target}-windows`,
+        );
+      } else {
+        windows.hidden = true;
+      }
+    }
     if (result.data && result.data.ok === false) {
       throw new Error(result.data.error || "operation failed");
     }
