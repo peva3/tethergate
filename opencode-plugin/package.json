@@ -1,6 +1,6 @@
 {
   "name": "opencode-tethergate",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "type": "module",
   "description": "OpenCode plugin for Tethergate: secure remote node access over mutual TLS",
   "license": "MIT",
@@ -37,7 +37,7 @@
     "service.js",
     "rpc.js",
     "tui.js",
-    "dist/",
+    "dist/gui-experimental.cjs",
     "menu.js",
     "approval.js",
     "README.md",

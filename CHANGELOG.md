@@ -4,6 +4,17 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.2] - 2026-12-12
+
+### Fixed
+
+- The GUI bundle now uses `Rpc.define` (the host exposes `@opencode/plugin/rpc`
+  as `{ Rpc: { define } }`), so the panel registers on load instead of throwing
+  during client-side evaluation.
+- The bundle is served from `dist/gui-experimental.cjs`, the path the app caches
+  at plugin load from `package.json` exports. `dist/` is shipped in `files` and
+  tracked by `.gitignore`; no duplicate root bundle is shipped.
+
 ## [0.8.1] - 2026-12-12
 
 ### Fixed
