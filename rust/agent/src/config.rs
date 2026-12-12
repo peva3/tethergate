@@ -6,6 +6,22 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/tethergate-agent/agent.json";
+
+/// Platform default config location. Windows installs under ProgramData so the
+/// service account can read it without a per-user profile.
+pub fn default_config_path() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("ProgramData")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+        base.join("Tethergate").join("agent.json")
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::PathBuf::from(DEFAULT_CONFIG_PATH)
+    }
+}
 pub const DEFAULT_HEARTBEAT_SECONDS: u64 = 15;
 pub const MIN_HEARTBEAT_SECONDS: u64 = 5;
 pub const MAX_HEARTBEAT_SECONDS: u64 = 60;
@@ -159,7 +175,7 @@ fn check_private_permissions(_path: &Path, _label: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Write;

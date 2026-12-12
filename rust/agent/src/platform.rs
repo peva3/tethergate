@@ -10,6 +10,7 @@ pub enum Platform {
     Debian,
     OpenWrt,
     BuildrootKvm,
+    Windows,
     Unknown,
 }
 
@@ -19,6 +20,7 @@ impl Platform {
             Platform::Debian => "debian",
             Platform::OpenWrt => "openwrt",
             Platform::BuildrootKvm => "buildroot-kvm",
+            Platform::Windows => "windows",
             Platform::Unknown => "unknown",
         }
     }
@@ -33,10 +35,16 @@ pub fn detect() -> Platform {
                 "debian" => return Platform::Debian,
                 "openwrt" => return Platform::OpenWrt,
                 "buildroot-kvm" => return Platform::BuildrootKvm,
+                "windows" => return Platform::Windows,
                 "unknown" => return Platform::Unknown,
                 _ => {}
             }
         }
+    }
+    // A Windows binary always runs on Windows; the Unix markers below cannot
+    // exist there, and the Windows safety floor lives in `denied_on`.
+    if cfg!(windows) {
+        return Platform::Windows;
     }
     // BusyBox/Buildroot and OpenWrt carry their own markers. A host with an
     // `rcS` script but neither marker is not automatically unknown: some Debian
@@ -99,8 +107,92 @@ pub fn denied_on(platform: Platform, command: &str) -> Option<&'static str> {
                 }
             }
         }
+        Platform::Windows => {
+            if let Some(reason) = windows_denied(command) {
+                return Some(reason);
+            }
+        }
         Platform::Debian | Platform::Unknown => {}
     }
+    None
+}
+
+/// Windows has no systemd/uci equivalent, but it does have its own management
+/// plane and destructive system tools. Keep the same fail-closed posture: the
+/// agent's own service and the disk/partition/boot configuration stay out of
+/// reach of model commands.
+fn windows_denied(command: &str) -> Option<&'static str> {
+    let lower = command.to_ascii_lowercase();
+    let compact = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    if ["tethergate-agent", "tethergateagent", "tethergate"]
+        .iter()
+        .any(|name| compact.contains(name))
+    {
+        for prefix in [
+            "sc ",
+            "sc.exe ",
+            "net stop",
+            "net start",
+            "taskkill",
+            "reg delete",
+            "set-service",
+            "stop-service",
+            "remove-service",
+            "wmic service",
+        ] {
+            if compact.contains(prefix) {
+                return Some("the Tethergate service is protected on this node");
+            }
+        }
+    }
+
+    let first = compact.split_whitespace().next().unwrap_or("");
+    let stem = first
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(first)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".com");
+    if [
+        "format",
+        "diskpart",
+        "bcdedit",
+        "bootrec",
+        "shutdown",
+        "restart-computer",
+        "stop-computer",
+        "clear-disk",
+        "initialize-disk",
+        "new-partition",
+        "remove-partition",
+        "resize-partition",
+        "vssadmin",
+        "wbadmin",
+    ]
+    .contains(&stem)
+    {
+        return Some("disk, boot, and shutdown commands are not permitted on Windows nodes");
+    }
+
+    if (compact.contains("del ")
+        || compact.contains("rd ")
+        || compact.contains("rmdir ")
+        || compact.contains("remove-item"))
+        && (compact.contains(" /s") || compact.contains(" /q") || compact.contains("-recurse"))
+        && (compact.contains("c:\\") || compact.contains("%systemdrive%"))
+    {
+        return Some("recursive deletion of a system drive is not permitted");
+    }
+
+    if compact.contains("reg delete")
+        && (compact.contains("hklm\\system")
+            || compact.contains("hklm\\sam")
+            || compact.contains("hklm\\security"))
+    {
+        return Some("the Windows registry system hives are protected on this node");
+    }
+
     None
 }
 

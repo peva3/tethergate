@@ -6,8 +6,9 @@
 //! The supervisor (systemd or the BusyBox loop) restarts the agent afterwards.
 
 use std::fs;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -34,7 +35,15 @@ pub fn home() -> PathBuf {
             }
         }
     }
-    PathBuf::from("/opt/tethergate-agent")
+    #[cfg(unix)]
+    {
+        PathBuf::from("/opt/tethergate-agent")
+    }
+    #[cfg(windows)]
+    {
+        let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+        PathBuf::from(base).join("Tethergate")
+    }
 }
 
 pub fn binary_path() -> PathBuf {
@@ -45,13 +54,21 @@ fn staging_dir(root: &Path) -> Result<PathBuf, String> {
     let path = root.join("staging");
     fs::create_dir_all(&path)
         .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+    #[cfg(unix)]
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("cannot set staging permissions: {error}"))?;
     Ok(path)
 }
 
 fn binary_path_in(root: &Path) -> PathBuf {
-    root.join("bin").join("tethergate-agent")
+    #[cfg(unix)]
+    {
+        root.join("bin").join("tethergate-agent")
+    }
+    #[cfg(windows)]
+    {
+        root.join("bin").join("tethergate-agent.exe")
+    }
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -65,7 +82,7 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 /// Legacy gzip bundle staging, retained for the compatibility tests only.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn stage_in(root: &Path, bundle_base64: &str, expected_sha: &str) -> Result<PathBuf, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bundle_base64)
@@ -140,11 +157,71 @@ fn swap(staged: &Path, target: &Path) -> Result<(), String> {
         fs::copy(target, &previous)
             .map_err(|error| format!("cannot keep previous binary: {error}"))?;
     }
+    #[cfg(unix)]
     fs::rename(staged, target).map_err(|error| format!("cannot install new binary: {error}"))?;
+    #[cfg(windows)]
+    {
+        // A running .exe cannot be replaced. Park the verified binary next to
+        // the target and let a detached script stop the service, move it into
+        // place, and start the service again.
+        let next = target.with_extension("new");
+        fs::copy(staged, &next)
+            .map_err(|error| format!("cannot stage new binary: {error}"))?;
+        schedule_replace(target, &next)?;
+    }
     Ok(())
 }
 
-#[cfg(test)]
+/// Replace a file that may belong to the running process. Used by rollback.
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let next = to.with_extension("new");
+    fs::copy(from, &next).map_err(|error| format!("cannot stage replacement: {error}"))?;
+    schedule_replace(to, &next)
+}
+
+/// Spawn a detached cmd script that stops the service, swaps the executable,
+/// and starts the service. The agent calls `request_stop()` right after an
+/// update, so the script must own the restart.
+#[cfg(windows)]
+fn schedule_replace(target: &Path, next: &Path) -> Result<(), String> {
+    let script = std::env::temp_dir().join(format!(
+        "tethergate-update-{}-{}.cmd",
+        std::process::id(),
+        crate::sys::entropy()
+    ));
+    let body = format!(
+        "@echo off\r\n\
+         set TASK=TethergateAgent\r\n\
+         schtasks /Query /TN %TASK% >nul 2>&1\r\n\
+         if errorlevel 1 goto move\r\n\
+         schtasks /End /TN %TASK% >nul 2>&1\r\n\
+         taskkill /F /IM tethergate-agent.exe >nul 2>&1\r\n\
+         timeout /t 2 /nobreak >nul\r\n\
+         :move\r\n\
+         move /y \"{}\" \"{}\" >nul 2>&1\r\n\
+         if errorlevel 1 ( timeout /t 1 /nobreak >nul & goto move )\r\n\
+         schtasks /Run /TN %TASK% >nul 2>&1\r\n\
+         del \"%~f0\"\r\n",
+        next.display(),
+        target.display()
+    );
+    fs::write(&script, body).map_err(|error| format!("cannot write update script: {error}"))?;
+    let path = script.to_string_lossy().to_string();
+    Command::new("cmd")
+        .args(["/C", "start", "", "/B", &path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot schedule update script: {error}"))?;
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
 fn install_in(root: &Path, bundle_base64: &str, expected_sha: &str) -> Result<(), String> {
     let staged = stage_in(root, bundle_base64, expected_sha)?;
     let result = swap(&staged, &binary_path_in(root));
@@ -234,11 +311,13 @@ impl UpdateReceiver {
             std::process::id(),
             request_id.replace(|c: char| !c.is_ascii_alphanumeric(), "")
         ));
-        let file = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
+        let mut builder = fs::OpenOptions::new();
+        builder.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            builder.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = builder
             .open(&staged)
             .map_err(|error| format!("cannot create staged binary: {error}"))?;
         Ok(Self {
@@ -342,6 +421,7 @@ impl UpdateReceiver {
             self.cleanup();
             return Err("update binary is implausibly small".to_string());
         }
+        #[cfg(unix)]
         fs::set_permissions(&self.staged, fs::Permissions::from_mode(0o755))
             .map_err(|error| format!("cannot set update permissions: {error}"))?;
         self.keep = true;
@@ -427,9 +507,14 @@ fn rollback_in(root: &Path) -> Result<String, String> {
     }
     let staged = target.with_extension(format!("rollback-{}", std::process::id()));
     fs::copy(&previous, &staged).map_err(|error| format!("cannot stage rollback: {error}"))?;
+    #[cfg(unix)]
     fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
         .map_err(|error| format!("cannot set rollback permissions: {error}"))?;
+    #[cfg(unix)]
     fs::rename(&staged, &target).map_err(|error| format!("cannot install rollback: {error}"))?;
+    #[cfg(windows)]
+    replace_file(&staged, &target)
+        .map_err(|error| format!("cannot install rollback: {error}"))?;
     Ok(binary_version(&target).unwrap_or_else(|| "unknown".to_string()))
 }
 
@@ -449,11 +534,13 @@ fn binary_version(path: &Path) -> Option<String> {
     }
 }
 
+#[cfg(unix)]
 fn systemd_running() -> bool {
     Path::new("/run/systemd/system").is_dir()
 }
 
-/// Build the shell command that removes the agent after this process exits.
+/// Build the command that removes the agent after this process exits.
+#[cfg(unix)]
 pub fn uninstall_script(pid: u32) -> String {
     let home = home();
     if systemd_running() {
@@ -481,6 +568,30 @@ pub fn uninstall_script(pid: u32) -> String {
     }
 }
 
+/// Build the command that removes the agent and its ProgramData directory.
+/// Runs after the service has stopped, so it can delete the running binary's
+/// directory once the process image is released.
+#[cfg(windows)]
+pub fn uninstall_script(pid: u32) -> String {
+    let home = home();
+    format!(
+        "@echo off\r\n\
+         set TASK=TethergateAgent\r\n\
+         schtasks /End /TN %TASK% >nul 2>&1\r\n\
+         taskkill /F /IM tethergate-agent.exe >nul 2>&1\r\n\
+         :wait\r\n\
+         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
+         if not errorlevel 1 (\r\n\
+           timeout /t 1 /nobreak >nul\r\n\
+           goto wait\r\n\
+         )\r\n\
+         schtasks /Delete /TN %TASK% /F >nul 2>&1\r\n\
+         rmdir /s /q \"{}\"\r\n",
+        home.display()
+    )
+}
+
+#[cfg(unix)]
 fn systemd_run_args(pid: u32, script: &str) -> Vec<String> {
     vec![
         "--quiet".to_string(),
@@ -495,42 +606,68 @@ fn systemd_run_args(pid: u32, script: &str) -> Vec<String> {
 }
 
 pub fn schedule_uninstall(pid: u32) -> Result<(), String> {
-    let script = uninstall_script(pid);
-    // A plain child runs inside the agent's cgroup, so `systemctl disable --now`
-    // would kill it before it can remove the unit and key directory. A transient
-    // unit outlives the agent; BusyBox has no cgroups and uses the plain child.
-    if systemd_running() {
-        match Command::new("systemd-run")
-            .args(systemd_run_args(pid, &script))
+    #[cfg(windows)]
+    {
+        let script = uninstall_script(pid);
+        let path = std::env::temp_dir().join(format!(
+            "tethergate-uninstall-{pid}-{}.cmd",
+            crate::sys::entropy()
+        ));
+        std::fs::write(&path, script)
+            .map_err(|error| format!("cannot write uninstall script: {error}"))?;
+        Command::new("cmd")
+            .args(["/C", "start", "", "/B"])
+            .arg(&path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-        {
-            Ok(_) => return Ok(()),
-            Err(error) => {
-                eprintln!("systemd-run failed ({error}); falling back to a detached shell");
+            .map(|_| ())
+            .map_err(|error| format!("cannot schedule uninstall: {error}"))
+    }
+
+    #[cfg(unix)]
+    {
+        let script = uninstall_script(pid);
+        // A plain child runs inside the agent's cgroup, so `systemctl disable --now`
+        // would kill it before it can remove the unit and key directory. A transient
+        // unit outlives the agent; BusyBox has no cgroups and uses the plain child.
+        if systemd_running() {
+            match Command::new("systemd-run")
+                .args(systemd_run_args(pid, &script))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(_) => return Ok(()),
+                Err(error) => {
+                    eprintln!("systemd-run failed ({error}); falling back to a detached shell");
+                }
             }
         }
+        Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("cannot schedule uninstall: {error}"))
     }
-    Command::new("/bin/sh")
-        .arg("-c")
-        .arg(script)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|error| format!("cannot schedule uninstall: {error}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use flate2::write::GzEncoder;
+    #[cfg(unix)]
     use flate2::Compression;
     use ring::signature::KeyPair;
 
+    #[cfg(unix)]
     #[test]
     fn uninstall_uses_a_transient_systemd_unit() {
         let args = systemd_run_args(4242, "rm -rf /opt/tethergate-agent");
@@ -555,6 +692,7 @@ mod tests {
         root
     }
 
+    #[cfg(unix)]
     fn bundle(payload: &[u8]) -> (String, String) {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         {
@@ -575,6 +713,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn verifies_checksum_before_extracting() {
         let root = temp_root("checksum");
@@ -584,6 +723,7 @@ mod tests {
         fs::remove_dir_all(&root).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn installs_and_rolls_back_a_binary() {
         let root = temp_root("install");

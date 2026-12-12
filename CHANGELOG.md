@@ -4,6 +4,35 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [server 0.8.0] - 2026-12-13
+
+Server and Rust agent release. Linux artifacts, the wire protocol, and the
+enrollment flow are unchanged.
+
+### Added
+
+- Windows node support. The Rust agent now builds for
+  `x86_64-pc-windows-gnu` as one dependency-free `.exe` (static CRT; imports only
+  OS DLLs). It runs as the `TethergateAgent` scheduled task under SYSTEM and
+  supports the same command, file, facts, certificate-renewal, and self-update
+  paths as Linux.
+- A Windows bootstrap at `/install/<token>.ps1`, plus a `windows_command` field
+  when a node or fleet token is created. The installer verifies the pinned TLS
+  key and artifact SHA-256, generates the key and CSR with
+  `tethergate-agent enroll-csr`, enrolls, installs the task, and supports
+  `-Upgrade` and `-Uninstall`.
+- OS-aware artifacts: nodes reporting `os = "Windows"` receive
+  `tethergate-agent-<version>-<arch>.exe`; Linux artifact names are unchanged.
+
+### Security
+
+- Windows command safety floor: disk/partition/boot tools, drive-root recursive
+  deletion, registry system hives, and control of the Tethergate task are
+  refused even when a grant allows the command.
+- The Windows installer restricts `%ProgramData%\Tethergate` to SYSTEM and
+  Administrators and pins the server's SPKI key instead of trusting the system
+  certificate store.
+
 ## [0.8.2] - 2026-12-12
 
 ### Fixed
@@ -25,7 +54,8 @@ All notable changes to Tethergate are documented here. The format follows
 
 ## [0.8.0] - 2026-12-12
 
-Plugin release (`opencode-tethergate` 0.8.0); the server stays at 0.7.1.
+Plugin release (`opencode-tethergate` 0.8.0); the server stayed at 0.7.1 at the
+time of this plugin release.
 
 ### Added
 

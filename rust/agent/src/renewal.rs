@@ -6,6 +6,7 @@
 //! Python agent's recovery behaviour.
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -195,6 +196,8 @@ fn backup(path: &Path) -> Result<(), String> {
 }
 
 fn atomic_write(path: &Path, contents: &[u8], mode: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    let _ = mode;
     let parent = path
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", path.display()))?;
@@ -204,10 +207,27 @@ fn atomic_write(path: &Path, contents: &[u8], mode: u32) -> Result<(), String> {
     let result = (|| {
         fs::write(&temp, contents)
             .map_err(|error| format!("cannot write {}: {error}", temp.display()))?;
+        #[cfg(unix)]
         fs::set_permissions(&temp, fs::Permissions::from_mode(mode))
             .map_err(|error| format!("cannot chmod {}: {error}", temp.display()))?;
-        fs::rename(&temp, path)
-            .map_err(|error| format!("cannot install {}: {error}", path.display()))
+        #[cfg(unix)]
+        return fs::rename(&temp, path)
+            .map_err(|error| format!("cannot install {}: {error}", path.display()));
+        #[cfg(windows)]
+        {
+            // Windows will not rename over an existing file. Replace the
+            // destination by copying, then drop the temporary.
+            match fs::rename(&temp, path) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    fs::copy(&temp, path).map_err(|error| {
+                        format!("cannot install {}: {error}", path.display())
+                    })?;
+                    let _ = fs::remove_file(&temp);
+                    Ok(())
+                }
+            }
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);

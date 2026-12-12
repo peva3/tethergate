@@ -12,6 +12,9 @@ mod sys;
 mod tls;
 mod update;
 
+use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -26,16 +29,78 @@ fn main() -> ExitCode {
         Some("run") => run_agent(&args[1..]),
         Some("status") => run_status(&args[1..]),
         Some("doctor") => run_doctor(&args[1..]),
+        Some("enroll-csr") => run_enroll_csr(&args[1..]),
         _ => {
             eprintln!(
-                "usage: tethergate-agent <run|status|doctor [--config PATH] | version | policy-check COMMAND>"
+                "usage: tethergate-agent <run|status|doctor [--config PATH] | enroll-csr --dir DIR --node-id UUID | version | policy-check COMMAND>"
             );
             ExitCode::from(2)
         }
     }
 }
 
+/// Generate the key and CSR used by the Windows installer. The installer posts
+/// the CSR to the enrollment endpoint and lets the server issue the certificate;
+/// keeping key generation inside the agent avoids requiring OpenSSL on Windows.
+fn run_enroll_csr(args: &[String]) -> ExitCode {
+    let mut directory = None;
+    let mut node_id = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--dir" => {
+                index += 1;
+                directory = args.get(index).cloned();
+            }
+            "--node-id" => {
+                index += 1;
+                node_id = args.get(index).cloned();
+            }
+            other => {
+                eprintln!("enroll-csr: unknown argument {other:?}");
+                return ExitCode::from(2);
+            }
+        }
+        index += 1;
+    }
+    let (Some(directory), Some(node_id)) = (directory, node_id) else {
+        eprintln!("usage: tethergate-agent enroll-csr --dir DIR --node-id UUID");
+        return ExitCode::from(2);
+    };
+    let request = match renewal::create_request(&node_id) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("enroll-csr: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let directory = PathBuf::from(directory);
+    if let Err(error) = fs::create_dir_all(&directory) {
+        eprintln!("enroll-csr: cannot create {}: {error}", directory.display());
+        return ExitCode::FAILURE;
+    }
+    let key_path = directory.join("key.pem");
+    let csr_path = directory.join("csr.pem");
+    if let Err(error) = fs::write(&key_path, request.key_pem.as_bytes()) {
+        eprintln!("enroll-csr: cannot write {}: {error}", key_path.display());
+        return ExitCode::FAILURE;
+    }
+    #[cfg(unix)]
+    {
+        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+    }
+    if let Err(error) = fs::write(&csr_path, request.csr_pem.as_bytes()) {
+        eprintln!("enroll-csr: cannot write {}: {error}", csr_path.display());
+        return ExitCode::FAILURE;
+    }
+    println!("{}", csr_path.display());
+    ExitCode::SUCCESS
+}
+
 fn default_config_path() -> PathBuf {
+    if cfg!(windows) {
+        return config::default_config_path();
+    }
     let system = PathBuf::from(config::DEFAULT_CONFIG_PATH);
     if system.exists() {
         return system;
@@ -70,11 +135,31 @@ fn config_path_from(args: &[String]) -> Result<PathBuf, String> {
 }
 
 fn supervisor_name() -> &'static str {
+    if cfg!(windows) {
+        return "windows-task";
+    }
     if std::path::Path::new("/run/systemd/system").is_dir() {
         "systemd"
     } else {
         "busybox"
     }
+}
+
+#[cfg(windows)]
+fn windows_task_installed() -> bool {
+    std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "TethergateAgent"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn windows_task_installed() -> bool {
+    false
 }
 
 fn run_status(args: &[String]) -> ExitCode {
@@ -142,7 +227,11 @@ fn run_doctor(args: &[String]) -> ExitCode {
     check(
         "root",
         sys::running_as_root(),
-        "agent must run as root to execute commands".to_string(),
+        if cfg!(windows) {
+            "agent must run with administrator rights to execute commands".to_string()
+        } else {
+            "agent must run as root to execute commands".to_string()
+        },
     );
     let loaded = config::load(&path);
     check(
@@ -155,9 +244,14 @@ fn run_doctor(args: &[String]) -> ExitCode {
     );
     let binary = update::binary_path();
     check("binary", binary.is_file(), format!("{}", binary.display()));
+    let supervisor_ok = if cfg!(windows) {
+        windows_task_installed()
+    } else {
+        supervisor_name() == "systemd" || std::path::Path::new("/etc/init.d/rcS").exists()
+    };
     check(
         "supervisor",
-        supervisor_name() == "systemd" || std::path::Path::new("/etc/init.d/rcS").exists(),
+        supervisor_ok,
         format!("detected {}", supervisor_name()),
     );
     check(
@@ -225,7 +319,7 @@ fn run_policy_check(args: &[String]) -> ExitCode {
 
 fn run_agent(args: &[String]) -> ExitCode {
     sys::apply_resource_limits();
-    let mut config_path = PathBuf::from(config::DEFAULT_CONFIG_PATH);
+    let mut config_path = default_config_path();
     let mut verbose = false;
     let mut index = 0;
     while index < args.len() {

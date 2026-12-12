@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.7.1 \
+  --entrypoint tethergate tethergate:0.8.0 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a
@@ -309,7 +309,8 @@ scaling.
 
 ## 14. BusyBox nodes (GL.iNet RM1, experimental)
 
-New nodes install the static Rust agent by default (0.7.1 onward). The installer
+New nodes install the static Rust agent by default (0.7.1 onward; Windows from
+0.8.0). The installer
 reads `uname -m`, fetches the matching binary from the server, verifies its
 SHA-256, pins `update.pub`, and installs a systemd unit that runs the binary. The
 previous Python install is converted in place when the installer is re-run with
@@ -364,3 +365,39 @@ curl -fsSLk https://<server>:8787/install/<token> | TETHER_INSTALL_UPGRADE=1 bas
 
 `TETHER_INSTALL_UPGRADE=1` stages the new bundle and swaps `current` while keeping the
 node identity; run it with `bash`, since the installer uses bash arrays.
+
+## 15. Windows nodes
+
+The Rust agent also builds for 64-bit Windows (`x86_64-pc-windows-gnu`) as one
+`.exe` with a static C runtime; it needs no Visual C++ redistributable and no
+Python. The server picks that artifact automatically when a node reports
+`os = "Windows"`.
+
+Create a node or fleet token in the web UI (or with `tethergate node add`). The
+response includes `windows_command`, a PowerShell one-liner that downloads the
+installer from `/install/<token>.ps1` and runs it elevated:
+
+```powershell
+curl.exe -fsSL -k --proto "=https" --tlsv1.2 --pinnedpubkey "<pin>" `
+  "https://<server>:8787/install/<token>.ps1" -o "$env:TEMP\tethergate-install.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\tethergate-install.ps1"
+```
+
+The installer:
+
+- verifies the pinned server key and the agent's SHA-256
+- generates the node key and CSR locally with `tethergate-agent enroll-csr`
+  (no OpenSSL or Python required)
+- enrolls the node and writes `%ProgramData%\Tethergate`
+- restricts that directory to SYSTEM and Administrators
+- installs the `TethergateAgent` scheduled task, running as SYSTEM at boot, with
+  a small supervisor loop that restarts the agent and caps its log
+
+Re-run the same installer with `-Upgrade` to replace the binary, or `-Uninstall`
+to remove the task, the service process, and `%ProgramData%\Tethergate`.
+
+Windows commands go through the same policy and tripwire path as Linux. The
+Windows floor refuses disk and partition tools, boot configuration changes,
+shutdown, recursive deletion of a system drive, deletion of the registry system
+hives, and any attempt to stop or delete the Tethergate task. Everything else is
+still subject to the grant and the per-command policy rules.

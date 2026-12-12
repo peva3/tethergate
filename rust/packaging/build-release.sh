@@ -7,6 +7,7 @@ ROOT=$(cd "$HERE/.." && pwd)
 DIST=${DIST:-$ROOT/dist}
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
 CARGO=${CARGO:-$HOME/.cargo/bin/cargo}
+cd "$ROOT"
 
 mkdir -p "$DIST"
 
@@ -15,8 +16,12 @@ build() {
   shift
   echo "[build] $target"
   env "$@" "$CARGO" build -p tethergate-agent --release --target "$target"
-  local source="$ROOT/target/$target/release/tethergate-agent"
-  local output="$DIST/tethergate-agent-$VERSION-${target%%-*}"
+  local suffix=""
+  if [[ "$target" == *windows* ]]; then
+    suffix=".exe"
+  fi
+  local source="$ROOT/target/$target/release/tethergate-agent$suffix"
+  local output="$DIST/tethergate-agent-$VERSION-${target%%-*}$suffix"
   install -m 0755 "$source" "$output"
   echo "        $output ($(wc -c < "$output") bytes)"
 }
@@ -30,6 +35,10 @@ build armv7-unknown-linux-musleabihf \
   CC_armv7_unknown_linux_musleabihf=/opt/musl-cross/bin/armv7l-linux-musleabihf-gcc \
   CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER=/opt/musl-cross/bin/armv7l-linux-musleabihf-gcc \
   AR_armv7_unknown_linux_musleabihf=/opt/musl-cross/bin/armv7l-linux-musleabihf-ar
+# Windows builds use the GNU ABI so mingw-w64 can cross-compile them from
+# Linux. `+crt-static` links the C runtime into the executable, which keeps the
+# "single executable, no dependencies" promise (no libgcc/msvcrt DLL imports).
+build x86_64-pc-windows-gnu RUSTFLAGS="-C target-feature=+crt-static"
 
 SIGN_KEY=${TETHER_ARTIFACT_SIGNING_KEY:-}
 if [ -n "$SIGN_KEY" ]; then

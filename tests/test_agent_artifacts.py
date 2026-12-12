@@ -11,16 +11,25 @@ from tethergate import __version__
 from tethergate.agent_artifacts import (
     ArtifactError,
     artifact_for,
+    artifact_name,
     iter_update_messages,
     normalize_arch,
+    normalize_os,
     signature_for,
 )
 from tethergate.server import ServerError, TethergateServer
 
 
-def _write_artifact(directory: Path, payload: bytes, version=__version__, arch="armv7") -> Path:
+def _write_artifact(
+    directory: Path,
+    payload: bytes,
+    version=__version__,
+    arch="armv7",
+    os_name="linux",
+) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"tethergate-agent-{version}-{arch}"
+    suffix = ".exe" if os_name == "windows" else ""
+    path = directory / f"tethergate-agent-{version}-{arch}{suffix}"
     path.write_bytes(payload)
     return path
 
@@ -166,3 +175,98 @@ def test_installer_script_selects_the_rust_runtime_from_artifacts(tmp_path):
     fake.config = SimpleNamespace(public_host="127.0.0.1", agent_artifacts=None)
     script = TethergateServer.installer_script(fake, "a" * 32)
     assert "RUNTIME=${TETHER_INSTALL_RUNTIME:-python}" in script
+
+
+def test_normalize_os_recognises_windows_aliases():
+    for value in ("windows", "Windows", "WIN32", "win64", "windows_nt"):
+        assert normalize_os(value) == "windows"
+    for value in ("linux", "Linux", "darwin", "", None):
+        assert normalize_os(value) == "linux"
+
+
+def test_artifact_name_appends_exe_only_for_windows():
+    assert artifact_name("0.8.0", "x86_64") == "tethergate-agent-0.8.0-x86_64"
+    assert (
+        artifact_name("0.8.0", "AMD64", os_name="windows")
+        == "tethergate-agent-0.8.0-x86_64.exe"
+    )
+
+
+def test_windows_artifact_for_requires_the_exe(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    payload = b"MZ" + b"\0" * 2048
+    _write_artifact(artifacts, payload, arch="x86_64", os_name="windows")
+    path = artifact_for(artifacts, __version__, "x86_64", os_name="windows")
+    assert path.name.endswith(".exe")
+    assert path.read_bytes() == payload
+    with pytest.raises(ArtifactError):
+        artifact_for(artifacts, __version__, "x86_64", os_name="linux")
+
+
+def test_rust_update_selects_the_windows_artifact(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    payload = b"MZ" + b"\0" * 4096
+    _write_artifact(artifacts, payload, arch="x86_64", os_name="windows")
+    messages = []
+    server = SimpleNamespace(config=SimpleNamespace(agent_artifacts=artifacts))
+    TethergateServer._send_rust_update(
+        server,
+        SimpleNamespace(send=messages.append),
+        "req-windows",
+        {"facts": {"arch": "x86_64", "os": "Windows"}},
+    )
+    assert messages[0]["type"] == "update_begin"
+    assert messages[0]["size"] == len(payload)
+    assert messages[-1]["type"] == "update_end"
+
+
+def test_installer_download_serves_windows_exe_and_digest(tmp_path):
+    artifacts = tmp_path / "artifacts"
+    payload = b"MZ" + b"\0" * 4096
+    _write_artifact(artifacts, payload, arch="x86_64", os_name="windows")
+    fake = SimpleNamespace(
+        store=SimpleNamespace(
+            peek_enrollment_token=lambda token: {"name": "node-a"},
+            peek_fleet_token=lambda token: None,
+        ),
+        config=SimpleNamespace(agent_artifacts=artifacts, update_public_key=None),
+    )
+    token = "a" * 32
+    assert TethergateServer.download(fake, token, "agent-x86_64.exe") == payload
+    assert TethergateServer.download(fake, token, "agent-x86_64.exe.sha256") == (
+        hashlib.sha256(payload).hexdigest() + "\n"
+    ).encode("ascii")
+
+
+def test_windows_installer_script_has_no_unresolved_placeholders(tmp_path):
+    fake = SimpleNamespace(
+        store=SimpleNamespace(peek_enrollment_token=lambda token: {"name": "node-a"}),
+        config=SimpleNamespace(public_host="127.0.0.1", agent_artifacts=tmp_path),
+        http_port=8787,
+        control_port=8788,
+        pin="sha256//AAAA",
+        ca_sha="c" * 64,
+    )
+    script = TethergateServer.installer_script(fake, "a" * 32, os_name="windows")
+    assert "@@" not in script
+    assert "TethergateAgent" in script
+    assert "schtasks" in script
+    assert "127.0.0.1" in script
+
+    fake.config.agent_artifacts = None
+    with pytest.raises(ServerError, match="TETHER_AGENT_ARTIFACTS"):
+        TethergateServer.installer_script(fake, "a" * 32, os_name="windows")
+
+
+def test_windows_install_command_uses_the_ps1_route():
+    command = TethergateServer.windows_install_command(
+        SimpleNamespace(
+            config=SimpleNamespace(public_host="node.example"),
+            http_port=8787,
+            pin="sha256//AAAA",
+        ),
+        "b" * 32,
+    )
+    assert "/install/" in command and ".ps1" in command
+    assert "--pinnedpubkey" in command and "sha256//AAAA" in command
+    assert "ExecutionPolicy Bypass" in command

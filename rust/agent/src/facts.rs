@@ -4,19 +4,45 @@ use serde_json::{json, Value};
 
 use crate::sys;
 
+#[cfg(not(windows))]
 pub const OS_RELEASE_PATH: &str = "/etc/os-release";
+#[cfg(not(windows))]
 pub const KERNEL_RELEASE_PATH: &str = "/proc/sys/kernel/osrelease";
+#[cfg(not(windows))]
 pub const UPTIME_PATH: &str = "/proc/uptime";
+#[cfg(not(windows))]
 pub const MEMINFO_PATH: &str = "/proc/meminfo";
 pub const HOSTNAME_MAX: usize = 120;
 
 pub fn collect() -> Value {
-    let (os, os_version) = read_os_release();
-    let kernel = read_first_line(KERNEL_RELEASE_PATH).unwrap_or_default();
+    let (os, os_version, kernel, uptime, memory, disk);
+
+    #[cfg(windows)]
+    {
+        let version = windows_version();
+        os = "Windows".to_string();
+        kernel = version.clone();
+        os_version = version;
+        uptime = sys::uptime_seconds().unwrap_or(0);
+        memory = sys::memory().unwrap_or((0, 0));
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        disk = sys::statvfs(&format!("{drive}\\")).unwrap_or((0, 0));
+    }
+
+    #[cfg(not(windows))]
+    {
+        let (name, version) = read_os_release();
+        os = name;
+        os_version = version;
+        kernel = read_first_line(KERNEL_RELEASE_PATH).unwrap_or_default();
+        uptime = read_uptime().unwrap_or(0);
+        memory = read_memory();
+        disk = sys::statvfs("/").unwrap_or((0, 0));
+    }
+
     let hostname = sys::hostname().unwrap_or_else(|| "unknown".to_string());
-    let uptime = read_uptime().unwrap_or(0);
-    let (memory_total, memory_available) = read_memory();
-    let (disk_total, disk_free) = sys::statvfs("/").unwrap_or((0, 0));
+    let (memory_total, memory_available) = memory;
+    let (disk_total, disk_free) = disk;
 
     json!({
         "os": truncate(&os, 120),
@@ -39,6 +65,35 @@ pub fn cpu_count() -> u64 {
         .unwrap_or(1)
 }
 
+/// Windows build number from `cmd /C ver`. Cached: facts are collected on every
+/// heartbeat and the version cannot change under a running process.
+#[cfg(windows)]
+fn windows_version() -> String {
+    use std::sync::OnceLock;
+
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let output = std::process::Command::new("cmd")
+                .args(["/C", "ver"])
+                .output();
+            let Ok(output) = output else {
+                return String::new();
+            };
+            let text = String::from_utf8_lossy(&output.stdout);
+            let Some(start) = text.find("[Version ") else {
+                return text.trim().to_string();
+            };
+            let rest = &text[start + "[Version ".len()..];
+            let Some(end) = rest.find(']') else {
+                return rest.trim().to_string();
+            };
+            rest[..end].trim().to_string()
+        })
+        .clone()
+}
+
+#[cfg(not(windows))]
 fn read_os_release() -> (String, String) {
     let Ok(contents) = std::fs::read_to_string(OS_RELEASE_PATH) else {
         return (std::env::consts::OS.to_string(), String::new());
@@ -68,6 +123,7 @@ fn read_os_release() -> (String, String) {
     (os, version)
 }
 
+#[cfg(not(windows))]
 fn unquote(value: &str) -> String {
     let bytes = value.as_bytes();
     if bytes.len() >= 2
@@ -80,6 +136,7 @@ fn unquote(value: &str) -> String {
     }
 }
 
+#[cfg(not(windows))]
 fn read_first_line(path: &str) -> Option<String> {
     let contents = std::fs::read_to_string(path).ok()?;
     let first = contents.lines().next()?.trim();
@@ -90,6 +147,7 @@ fn read_first_line(path: &str) -> Option<String> {
     }
 }
 
+#[cfg(not(windows))]
 fn read_uptime() -> Option<u64> {
     let contents = std::fs::read_to_string(UPTIME_PATH).ok()?;
     let seconds = contents.split_whitespace().next()?.parse::<f64>().ok()?;
@@ -99,6 +157,7 @@ fn read_uptime() -> Option<u64> {
     Some(seconds as u64)
 }
 
+#[cfg(not(windows))]
 fn read_memory() -> (u64, u64) {
     let Ok(contents) = std::fs::read_to_string(MEMINFO_PATH) else {
         return (0, 0);
@@ -169,6 +228,7 @@ mod tests {
         assert!(facts["disk_total_bytes"].is_u64());
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn unquotes_os_release_values() {
         assert_eq!(unquote("\"Debian GNU/Linux 12\""), "Debian GNU/Linux 12");

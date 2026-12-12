@@ -6,6 +6,7 @@
 //! corpus under `rust/fixtures/policy.jsonl` is the parity gate.
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -14,8 +15,14 @@ use regex::Regex;
 
 pub const MAX_COMMAND_LENGTH: usize = 16_384;
 
+#[cfg(unix)]
 pub const SAFE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
+#[cfg(windows)]
+pub const SAFE_PATH: &str =
+    r"C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0";
+
+#[cfg(unix)]
 pub const TRUSTED_BIN_DIRS: &[&str] = &[
     "/bin",
     "/sbin",
@@ -29,6 +36,18 @@ pub const TRUSTED_BIN_DIRS: &[&str] = &[
     "/lib64",
 ];
 
+/// On Windows the equivalent of root-owned system directories is the
+/// administrator-protected Windows directory. Executables are only trusted when
+/// they resolve under one of these trees.
+#[cfg(windows)]
+pub const TRUSTED_BIN_DIRS: &[&str] = &[
+    r"C:\Windows\System32",
+    r"C:\Windows",
+    r"C:\Windows\System32\WindowsPowerShell\v1.0",
+    r"C:\Windows\System32\Wbem",
+];
+
+#[cfg(unix)]
 pub const PROTECTED_TREES: &[&str] = &[
     "/bin",
     "/boot",
@@ -52,6 +71,14 @@ pub const PROTECTED_TREES: &[&str] = &[
     "/var/spool",
     "/run",
     "/userdata",
+];
+
+#[cfg(windows)]
+pub const PROTECTED_TREES: &[&str] = &[
+    r"C:\Windows",
+    r"C:\Program Files",
+    r"C:\Program Files (x86)",
+    r"C:\ProgramData\Tethergate",
 ];
 
 /// Destructive, platform-level, privilege-escalation, and container executables.
@@ -487,10 +514,12 @@ fn basename(value: &str) -> String {
     base.to_lowercase()
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn has_glob(value: &str) -> bool {
     value.chars().any(|c| matches!(c, '*' | '?' | '['))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn static_prefix(value: &str) -> String {
     let mut cut = value.len();
     for ch in ['*', '?', '['] {
@@ -509,19 +538,52 @@ fn static_prefix(value: &str) -> String {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn is_protected_static(path: &str) -> bool {
+    let path = normalize_path_text(path);
     if path.is_empty() || path == "/" {
         return true;
     }
-    for root in PROTECTED_TREES {
-        if path == *root || path.starts_with(&format!("{root}/")) {
+    #[cfg(windows)]
+    {
+        // A bare drive root (`C:` / `C:/`) or UNC share root is protected.
+        if path.len() <= 3 && path.contains(':') {
             return true;
         }
-        if root.starts_with(&format!("{}/", path.trim_end_matches('/'))) {
+    }
+    for root in PROTECTED_TREES {
+        if path_is_under(&path, root) {
+            return true;
+        }
+        if path_is_under(root, path.trim_end_matches('/')) {
             return true;
         }
     }
     false
+}
+
+/// Normalize separators and, on Windows, case and the `\\?\` canonical prefix.
+#[allow(unused_mut)]
+fn normalize_path_text(value: &str) -> String {
+    let mut text = value.replace('\\', "/");
+    #[cfg(windows)]
+    {
+        if let Some(stripped) = text.strip_prefix("//?/") {
+            text = stripped.to_string();
+        }
+        text = text.to_ascii_lowercase();
+    }
+    text
+}
+
+fn path_is_under(path: &str, root: &str) -> bool {
+    let path = normalize_path_text(path);
+    let root = normalize_path_text(root);
+    let root = root.trim_end_matches('/');
+    if root.is_empty() {
+        return path.starts_with('/');
+    }
+    path == root || path.starts_with(&format!("{root}/"))
 }
 
 /// Lexical POSIX path normalization (`posixpath.normpath`).
@@ -564,6 +626,18 @@ fn normalize_posix(value: &str) -> String {
 
 /// Return True if a path refers to, or contains, a protected system tree.
 pub fn is_protected_path(raw: &str, resolve_paths: bool) -> bool {
+    #[cfg(windows)]
+    {
+        is_protected_path_windows(raw, resolve_paths)
+    }
+    #[cfg(not(windows))]
+    {
+        is_protected_path_unix(raw, resolve_paths)
+    }
+}
+
+#[cfg(not(windows))]
+fn is_protected_path_unix(raw: &str, resolve_paths: bool) -> bool {
     let mut value = raw.trim();
     if value.is_empty() || value == "-" || value == "--" {
         return false;
@@ -591,11 +665,44 @@ pub fn is_protected_path(raw: &str, resolve_paths: bool) -> bool {
     is_protected_static(&normalized)
 }
 
+/// Windows counterpart: canonicalize the deepest existing ancestor, then
+/// re-append the missing suffix, using native path semantics.
+#[cfg(windows)]
+fn is_protected_path_windows(raw: &str, resolve_paths: bool) -> bool {
+    let value = raw.trim();
+    if value.is_empty() || value == "-" || value == "--" {
+        return false;
+    }
+    let value = value.strip_prefix("file://").unwrap_or(value);
+    if resolve_paths {
+        let mut candidate = std::path::PathBuf::from(value);
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        loop {
+            if let Ok(real) = std::fs::canonicalize(&candidate) {
+                let mut resolved = real;
+                for part in suffix.iter().rev() {
+                    resolved.push(part);
+                }
+                return is_protected_static(&resolved.to_string_lossy());
+            }
+            match candidate.file_name() {
+                Some(name) => {
+                    suffix.push(name.to_os_string());
+                    candidate.pop();
+                }
+                None => break,
+            }
+        }
+    }
+    is_protected_static(value)
+}
+
 /// Resolve the deepest existing ancestor, then re-append the missing suffix.
 ///
 /// A missing leaf makes `canonicalize` fail with `ENOENT`; falling back to the
 /// lexical path would let `ln -s / /tmp/x` turn `/tmp/x/etc/cron.d/pwn` into a
 /// protected write while the check still sees an unprotected `/tmp` path.
+#[cfg_attr(windows, allow(dead_code))]
 fn resolve_existing_prefix(path: &str) -> Option<String> {
     let mut candidate = path.trim_end_matches('/').to_string();
     if candidate.is_empty() {
@@ -704,7 +811,7 @@ fn pathish(values: &[String]) -> Vec<String> {
         .filter(|value| {
             !value.is_empty()
                 && value.as_str() != "-"
-                && (value.contains('/') || value.starts_with('.'))
+                && (value.contains('/') || value.contains('\\') || value.starts_with('.'))
         })
         .cloned()
         .collect()
@@ -729,12 +836,13 @@ fn check_paths(
 
 /// Return the absolute trusted path for `name`, or a denial reason.
 pub fn resolve_trusted_executable(name: &str) -> Result<String, String> {
-    let candidate = if name.contains('/') {
+    let candidate = if name.contains('/') || name.contains('\\') {
         name.to_string()
     } else {
         let mut found = None;
         for root in TRUSTED_BIN_DIRS {
-            let proposed = format!("{root}/{name}");
+            let proposed = Path::new(root).join(name);
+            let proposed = proposed.to_string_lossy().into_owned();
             if is_executable_file(&proposed) {
                 found = Some(proposed);
                 break;
@@ -773,17 +881,32 @@ pub fn resolve_trusted_executable(name: &str) -> Result<String, String> {
     }
     if !TRUSTED_BIN_DIRS
         .iter()
-        .any(|root| real_string == *root || real_string.starts_with(&format!("{root}/")))
+        .any(|root| path_is_under(&real_string, root))
     {
         return Err(format!(
             "blocked: executable {real_string} is outside trusted system directories"
         ));
     }
-    if info.uid() != 0 {
-        return Err(format!("blocked: {real_string} is not root-owned"));
+    #[cfg(unix)]
+    {
+        if info.uid() != 0 {
+            return Err(format!("blocked: {real_string} is not root-owned"));
+        }
+        if info.mode() & 0o022 != 0 {
+            return Err(format!("blocked: {real_string} is group/world writable"));
+        }
     }
-    if info.mode() & 0o022 != 0 {
-        return Err(format!("blocked: {real_string} is group/world writable"));
+    #[cfg(windows)]
+    {
+        let lower = real_string.to_ascii_lowercase();
+        if ![".exe", ".com", ".bat", ".cmd"]
+            .iter()
+            .any(|extension| lower.ends_with(extension))
+        {
+            return Err(format!(
+                "blocked: {real_string} is not a Windows executable"
+            ));
+        }
     }
     Ok(real_string)
 }
@@ -812,7 +935,22 @@ fn py_os_error(error: &std::io::Error, path: &str) -> String {
 
 fn is_executable_file(path: &str) -> bool {
     match std::fs::metadata(Path::new(path)) {
-        Ok(info) => info.is_file() && info.mode() & 0o111 != 0,
+        Ok(info) => {
+            if !info.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                info.mode() & 0o111 != 0
+            }
+            #[cfg(windows)]
+            {
+                let lower = path.to_ascii_lowercase();
+                [".exe", ".com", ".bat", ".cmd"]
+                    .iter()
+                    .any(|extension| lower.ends_with(extension))
+            }
+        }
         Err(_) => false,
     }
 }

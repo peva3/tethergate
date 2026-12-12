@@ -81,6 +81,12 @@ from .web import WebUiError, WebUiServer
 LOG = logging.getLogger("tethergate.server")
 
 
+def _ps_quote(value: str) -> str:
+    """Single-quote a value for a PowerShell string literal."""
+
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _serialized(method):
     """Run an access-control mutation under the dispatch lock."""
 
@@ -591,18 +597,38 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
             return
         parts = [part for part in path.split("/") if part]
         if len(parts) == 2 and parts[0] == "install":
-            script = self.app.installer_script(parts[1])
+            raw = parts[1]
+            windows = raw.endswith(".ps1")
+            token = raw[: -len(".ps1")] if windows else raw
+            script = self.app.installer_script(
+                token, os_name="windows" if windows else "linux"
+            )
             if script is None:
                 self._send(404, b"not found\n")
                 return
-            self._send(200, script.encode("utf-8"), "text/x-shellscript; charset=utf-8")
+            content_type = (
+                "text/plain; charset=utf-8"
+                if windows
+                else "text/x-shellscript; charset=utf-8"
+            )
+            self._send(200, script.encode("utf-8"), content_type)
             return
         if len(parts) == 3 and parts[0] == "fleet" and parts[1] == "install":
-            script = self.app.installer_script(parts[2], fleet=True)
+            raw = parts[2]
+            windows = raw.endswith(".ps1")
+            token = raw[: -len(".ps1")] if windows else raw
+            script = self.app.installer_script(
+                token, fleet=True, os_name="windows" if windows else "linux"
+            )
             if script is None:
                 self._send(404, b"not found\n")
                 return
-            self._send(200, script.encode("utf-8"), "text/x-shellscript; charset=utf-8")
+            content_type = (
+                "text/plain; charset=utf-8"
+                if windows
+                else "text/x-shellscript; charset=utf-8"
+            )
+            self._send(200, script.encode("utf-8"), content_type)
             return
         if len(parts) == 3 and parts[0] == "download":
             token, name = parts[1], parts[2]
@@ -1525,6 +1551,7 @@ class TethergateServer:
         return {
             **token_info,
             "command": command,
+            "windows_command": self.windows_install_command(token_info["token"]),
             "https_url": f"https://{host_port(self.config.public_host, self.http_port)}",
         }
 
@@ -1555,7 +1582,7 @@ class TethergateServer:
                 "max_uses": info["max_uses"],
             },
         )
-        return {**info, "command": command}
+        return {**info, "command": command, "windows_command": self.windows_install_command(info["token"])}
 
     def revoke_fleet(self, fleet_id: str) -> dict[str, Any]:
         self.audit(
@@ -1625,6 +1652,19 @@ class TethergateServer:
         return (
             "curl -fsSL -k --proto '=https' --tlsv1.2 "
             f"--pinnedpubkey {shlex.quote(self.pin)} {shlex.quote(url)} | sudo bash"
+        )
+
+    def windows_install_command(self, token: str) -> str:
+        url = (
+            f"https://{host_port(self.config.public_host, self.http_port)}"
+            f"/install/{token}.ps1"
+        )
+        return (
+            "curl.exe -fsSL -k --proto \"=https\" --tlsv1.2 "
+            f"--pinnedpubkey \"{self.pin}\" \"{url}\" "
+            "-o \"$env:TEMP\\tethergate-install.ps1\"; "
+            "powershell -NoProfile -ExecutionPolicy Bypass "
+            "-File \"$env:TEMP\\tethergate-install.ps1\""
         )
 
     def fleet_install_command(self, token: str) -> str:
@@ -1846,8 +1886,9 @@ class TethergateServer:
             )
         facts = node.get("facts") or {}
         arch = str(facts.get("arch", "")) if isinstance(facts, dict) else ""
+        os_name = str(facts.get("os", "")) if isinstance(facts, dict) else ""
         try:
-            path = artifact_for(directory, __version__, arch)
+            path = artifact_for(directory, __version__, arch, os_name)
             signature = signature_for(path)
             for message in iter_update_messages(
                 request_id, __version__, path, signature=signature
@@ -2813,7 +2854,9 @@ class TethergateServer:
 
     # --------------------------------------------------------------- bootstrap
 
-    def installer_script(self, token: str, fleet: bool = False) -> str | None:
+    def installer_script(
+        self, token: str, fleet: bool = False, os_name: str = "linux"
+    ) -> str | None:
         if not valid_token_format(token):
             return None
         token_info = (
@@ -2824,25 +2867,49 @@ class TethergateServer:
         if token_info is None:
             return None
         enroll_path = f"/fleet/enroll/{token}" if fleet else f"/enroll/{token}"
-        template_path = Path(__file__).resolve().parent / "templates" / "install.sh"
-        template = template_path.read_text(encoding="utf-8")
-        replacements = {
-            "@@BASE_URL@@": shlex.quote(
-                f"https://{host_port(self.config.public_host, self.http_port)}"
-            ),
-            "@@SERVER_HOST@@": shlex.quote(self.config.public_host),
-            "@@CONTROL_PORT@@": str(self.control_port),
-            "@@TOKEN@@": shlex.quote(token),
-            "@@PIN@@": shlex.quote(self.pin),
-            "@@BUNDLE_SHA@@": shlex.quote(self.bundle_sha),
-            "@@CA_SHA@@": shlex.quote(self.ca_sha),
-            "@@NODE_NAME@@": shlex.quote("" if fleet else token_info["name"]),
-            "@@ENROLL_PATH@@": shlex.quote(enroll_path),
-            "@@AGENT_VERSION@@": shlex.quote(__version__),
-            "@@AGENT_RUNTIME@@": shlex.quote(
-                "rust" if self.config.agent_artifacts is not None else "python"
-            ),
-        }
+        if os_name == "windows":
+            if self.config.agent_artifacts is None:
+                raise ServerError(
+                    "Windows installers require TETHER_AGENT_ARTIFACTS with a "
+                    "cross-compiled .exe"
+                )
+            template_path = (
+                Path(__file__).resolve().parent / "templates" / "install.ps1"
+            )
+            template = template_path.read_text(encoding="utf-8")
+            replacements = {
+                "@@BASE_URL@@": _ps_quote(
+                    f"https://{host_port(self.config.public_host, self.http_port)}"
+                ),
+                "@@SERVER_HOST@@": _ps_quote(self.config.public_host),
+                "@@CONTROL_PORT@@": str(self.control_port),
+                "@@TOKEN@@": _ps_quote(token),
+                "@@PIN@@": _ps_quote(self.pin),
+                "@@CA_SHA@@": _ps_quote(self.ca_sha),
+                "@@NODE_NAME@@": _ps_quote("" if fleet else token_info["name"]),
+                "@@ENROLL_PATH@@": _ps_quote(enroll_path),
+                "@@AGENT_VERSION@@": _ps_quote(__version__),
+            }
+        else:
+            template_path = Path(__file__).resolve().parent / "templates" / "install.sh"
+            template = template_path.read_text(encoding="utf-8")
+            replacements = {
+                "@@BASE_URL@@": shlex.quote(
+                    f"https://{host_port(self.config.public_host, self.http_port)}"
+                ),
+                "@@SERVER_HOST@@": shlex.quote(self.config.public_host),
+                "@@CONTROL_PORT@@": str(self.control_port),
+                "@@TOKEN@@": shlex.quote(token),
+                "@@PIN@@": shlex.quote(self.pin),
+                "@@BUNDLE_SHA@@": shlex.quote(self.bundle_sha),
+                "@@CA_SHA@@": shlex.quote(self.ca_sha),
+                "@@NODE_NAME@@": shlex.quote("" if fleet else token_info["name"]),
+                "@@ENROLL_PATH@@": shlex.quote(enroll_path),
+                "@@AGENT_VERSION@@": shlex.quote(__version__),
+                "@@AGENT_RUNTIME@@": shlex.quote(
+                    "rust" if self.config.agent_artifacts is not None else "python"
+                ),
+            }
         for key, value in replacements.items():
             template = template.replace(key, value)
         if "@@" in template:
@@ -2873,9 +2940,11 @@ class TethergateServer:
             if directory is None:
                 return None
             want_sha = name.endswith(".sha256")
-            arch = name[len("agent-") : -len(".sha256")] if want_sha else name[6:]
+            stem = name[len("agent-") : -len(".sha256")] if want_sha else name[6:]
+            os_name = "windows" if stem.endswith(".exe") else "linux"
+            arch = stem[: -len(".exe")] if os_name == "windows" else stem
             try:
-                path = artifact_for(directory, __version__, arch)
+                path = artifact_for(directory, __version__, arch, os_name)
             except ArtifactError:
                 return None
             data = path.read_bytes()

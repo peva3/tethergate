@@ -670,6 +670,18 @@ fn install_certificate(path: &std::path::Path, pem: &str) -> Result<(), String> 
     let temp = parent.join(format!(".cert-{}-{}", std::process::id(), sys::entropy()));
     fs::write(&temp, format!("{body}\n"))
         .map_err(|error| format!("cannot write temporary certificate: {error}"))?;
+    #[cfg(windows)]
+    let result = {
+        // Windows rename refuses to overwrite, including a certificate that is
+        // being renewed. Remove the old file first; the new one is already
+        // written and fsync'd in the same directory.
+        if path.exists() {
+            fs::remove_file(path)
+                .map_err(|error| format!("cannot replace certificate: {error}"))?;
+        }
+        fs::rename(&temp, path).map_err(|error| format!("cannot install certificate: {error}"))
+    };
+    #[cfg(unix)]
     let result =
         fs::rename(&temp, path).map_err(|error| format!("cannot install certificate: {error}"));
     if result.is_err() {

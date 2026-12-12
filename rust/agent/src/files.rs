@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
@@ -12,11 +13,19 @@ use sha2::{Digest, Sha256};
 
 pub const TRANSFER_MAX_BYTES: usize = 512 * 1024;
 
+#[cfg(unix)]
 pub const FILE_ROOTS: &[&str] = &["/tmp", "/var/log", "/home", "/root", "/srv", "/opt", "/etc"];
+
+#[cfg(windows)]
+pub const FILE_ROOTS: &[&str] = &[r"C:\Users", r"C:\Temp", r"C:\Windows\Temp"];
 
 /// Writes are narrower than reads: no system configuration, binaries, logs,
 /// root dotfiles, or platform management paths.
+#[cfg(unix)]
 pub const FILE_WRITE_ROOTS: &[&str] = &["/tmp", "/var/tmp", "/home", "/srv"];
+
+#[cfg(windows)]
+pub const FILE_WRITE_ROOTS: &[&str] = &[r"C:\Users", r"C:\Temp", r"C:\Windows\Temp"];
 
 const SHELL_STARTUP_FILES: &[&str] = &[
     ".bashrc",
@@ -31,6 +40,7 @@ const SHELL_STARTUP_FILES: &[&str] = &[
     ".tcshrc",
 ];
 
+#[cfg(unix)]
 pub const FILE_DENY_PREFIXES: &[&str] = &[
     "/etc/tethergate-agent",
     "/etc/kvmd",
@@ -84,6 +94,17 @@ pub const FILE_DENY_PREFIXES: &[&str] = &[
     "/root/.gnupg",
 ];
 
+#[cfg(windows)]
+pub const FILE_DENY_PREFIXES: &[&str] = &[
+    r"C:\Windows\System32",
+    r"C:\Windows\SysWOW64",
+    r"C:\Windows\boot",
+    r"C:\Program Files",
+    r"C:\Program Files (x86)",
+    r"C:\ProgramData\Tethergate",
+    r"C:\ProgramData\Microsoft\Crypto",
+];
+
 const SECRET_COMPONENTS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -97,6 +118,21 @@ const SECRET_COMPONENTS: &[&str] = &[
     ".npmrc",
     ".pypirc",
 ];
+
+fn normalized_text(value: &str) -> String {
+    let mut text = value.replace('\\', "/");
+    if cfg!(windows) {
+        text = text.to_ascii_lowercase();
+    }
+    text
+}
+
+fn under(path: &str, root: &str) -> bool {
+    let path = normalized_text(path);
+    let root = normalized_text(root);
+    let root = root.trim_end_matches('/');
+    path == root || path.starts_with(&format!("{root}/"))
+}
 
 pub fn safe_path(raw: &str) -> Result<PathBuf, String> {
     safe_path_for(raw, false)
@@ -114,15 +150,12 @@ pub fn safe_path_for(raw: &str, write: bool) -> Result<PathBuf, String> {
     let text = normalized.to_string_lossy();
 
     let roots = if write { FILE_WRITE_ROOTS } else { FILE_ROOTS };
-    if !roots
-        .iter()
-        .any(|root| text == *root || text.starts_with(&format!("{root}/")))
-    {
+    if !roots.iter().any(|root| under(&text, root)) {
         return Err("path is outside the file-transfer allowlist".to_string());
     }
     if FILE_DENY_PREFIXES
         .iter()
-        .any(|prefix| text == *prefix || text.starts_with(&format!("{prefix}/")))
+        .any(|prefix| under(&text, prefix))
     {
         return Err("path is protected".to_string());
     }
@@ -134,7 +167,7 @@ pub fn safe_path_for(raw: &str, write: bool) -> Result<PathBuf, String> {
             }
         }
     }
-    if text.contains("/.config/gcloud") {
+    if normalized_text(&text).contains("/.config/gcloud") {
         return Err("path contains credential material".to_string());
     }
     let name = normalized
@@ -159,6 +192,7 @@ pub fn safe_path_for(raw: &str, write: bool) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
+#[cfg(unix)]
 fn normalize(path: &Path) -> Result<PathBuf, String> {
     let mut out = PathBuf::from("/");
     for component in path.components() {
@@ -177,9 +211,29 @@ fn normalize(path: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+#[cfg(windows)]
+fn normalize(path: &Path) -> Result<PathBuf, String> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+            Component::RootDir => out.push("\\"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return Err("path escapes the filesystem root".to_string());
+                }
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    Ok(out)
+}
+
 /// Reject a symlink in any component that already exists. For a write target
 /// that does not exist yet, the deepest existing prefix is checked and the
 /// atomic rename never follows a symlink at the final name.
+#[cfg(unix)]
 fn reject_symlink_components(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::from("/");
     for component in path.components() {
@@ -188,6 +242,34 @@ fn reject_symlink_components(path: &Path) -> Result<(), String> {
             Component::ParentDir => return Err("invalid path component".to_string()),
             Component::Normal(part) => current.push(part),
             Component::Prefix(_) => return Err("unsupported path prefix".to_string()),
+        }
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err("refusing to follow a symlink".to_string());
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(format!("cannot inspect {}: {error}", current.display())),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn reject_symlink_components(path: &Path) -> Result<(), String> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                current.push(prefix.as_os_str());
+            }
+            Component::RootDir => {
+                current.push("\\");
+            }
+            Component::CurDir => continue,
+            Component::ParentDir => return Err("invalid path component".to_string()),
+            Component::Normal(part) => current.push(part),
         }
         match fs::symlink_metadata(&current) {
             Ok(metadata) => {
@@ -212,9 +294,13 @@ pub fn read_file(raw: &str) -> Result<Value, String> {
     if metadata.len() > TRANSFER_MAX_BYTES as u64 {
         return Err("file is larger than the transfer limit".to_string());
     }
-    let handle = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+    let mut builder = OpenOptions::new();
+    builder.read(true);
+    #[cfg(unix)]
+    {
+        builder.custom_flags(libc::O_NOFOLLOW);
+    }
+    let handle = builder
         .open(&path)
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
     let mut data = Vec::with_capacity(metadata.len() as usize);
@@ -293,11 +379,15 @@ fn write_and_replace(
     data: &[u8],
     mode: u32,
 ) -> Result<(), String> {
-    let mut handle = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
+    #[cfg(windows)]
+    let _ = mode;
+    let mut builder = OpenOptions::new();
+    builder.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        builder.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut handle = builder
         .open(temp)
         .map_err(|error| format!("cannot create temporary file: {error}"))?;
     handle
@@ -309,11 +399,30 @@ fn write_and_replace(
     handle
         .sync_all()
         .map_err(|error| format!("cannot fsync temporary file: {error}"))?;
+    #[cfg(unix)]
     fs::set_permissions(temp, fs::Permissions::from_mode(mode))
         .map_err(|error| format!("cannot set file mode: {error}"))?;
     drop(handle);
-    fs::rename(temp, destination)
-        .map_err(|error| format!("cannot install {}: {error}", destination.display()))
+    #[cfg(unix)]
+    return fs::rename(temp, destination)
+        .map_err(|error| format!("cannot install {}: {error}", destination.display()));
+    #[cfg(windows)]
+    {
+        // Windows cannot atomically rename over an existing file. Try the
+        // rename first for new files; for an existing destination copy over it
+        // and drop the temporary. The destination is still replaced as a whole
+        // because CopyFile truncates it only when the copy starts.
+        match fs::rename(temp, destination) {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                fs::copy(temp, destination).map_err(|error| {
+                    format!("cannot install {}: {error}", destination.display())
+                })?;
+                let _ = fs::remove_file(temp);
+                Ok(())
+            }
+        }
+    }
 }
 
 fn temp_peer(parent: &Path) -> PathBuf {
@@ -343,7 +452,7 @@ pub fn hex_digest(data: &[u8]) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

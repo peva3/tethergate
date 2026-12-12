@@ -1,10 +1,14 @@
 //! Command execution: policy first, then tripwire, then an argv-only spawn.
 
+#[cfg(unix)]
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -20,6 +24,7 @@ use tethergate_tripwire::detect_with;
 pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 pub const MIN_TIMEOUT_SECONDS: u64 = 1;
 pub const MAX_TIMEOUT_SECONDS: u64 = 300;
+#[cfg(unix)]
 pub const TRUSTED_BIN_DIRS: &[&str] = &[
     "/bin",
     "/sbin",
@@ -32,9 +37,20 @@ pub const TRUSTED_BIN_DIRS: &[&str] = &[
     "/lib32",
     "/lib64",
 ];
+#[cfg(unix)]
 const EXEC_ENV: &[(&str, &str)] = &[
     ("PATH", SAFE_PATH),
     ("HOME", "/root"),
+    ("LANG", "C.UTF-8"),
+    ("LC_ALL", "C.UTF-8"),
+    ("TERM", "dumb"),
+];
+#[cfg(windows)]
+const EXEC_ENV: &[(&str, &str)] = &[
+    ("PATH", SAFE_PATH),
+    ("SystemRoot", r"C:\Windows"),
+    ("TEMP", r"C:\Windows\Temp"),
+    ("TMP", r"C:\Windows\Temp"),
     ("LANG", "C.UTF-8"),
     ("LC_ALL", "C.UTF-8"),
     ("TERM", "dumb"),
@@ -218,6 +234,7 @@ fn cleanup_temp_cwd(cwd: &Path) {
     }
 }
 
+#[cfg(unix)]
 fn run_child(
     executable: &Path,
     argv: &[String],
@@ -347,6 +364,119 @@ fn run_child(
     })
 }
 
+#[cfg(windows)]
+fn run_child(
+    executable: &Path,
+    argv: &[String],
+    cwd: &Path,
+    timeout_seconds: u64,
+    started: Instant,
+) -> Value {
+    use std::os::windows::process::CommandExt;
+    // A new process group lets `taskkill /T` reach descendants without
+    // signalling the agent's own console group.
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+    let mut command = Command::new(executable);
+    if argv.len() > 1 {
+        command.args(&argv[1..]);
+    }
+    command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .creation_flags(CREATE_NEW_PROCESS_GROUP);
+    for (key, value) in EXEC_ENV {
+        command.env(key, value);
+    }
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let code = if error.kind() == ErrorKind::NotFound {
+                127
+            } else {
+                126
+            };
+            return json!({
+                "allowed": true,
+                "exit_code": code,
+                "stdout": "",
+                "stderr": format!("could not execute command: {error}"),
+                "duration_ms": elapsed_ms(started),
+                "timed_out": false,
+                "truncated": false,
+            });
+        }
+    };
+    let pid = child.id();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    // Blocking reader threads are the simplest correct Windows implementation:
+    // the agent's event loop keeps polling the child and can kill the tree on
+    // timeout, which closes the pipes and lets the readers finish.
+    let out_thread = std::thread::spawn(move || read_limited(stdout));
+    let err_thread = std::thread::spawn(move || read_limited(stderr));
+
+    let deadline = started + Duration::from_secs(timeout_seconds);
+    let mut status: Option<ExitStatus> = None;
+    let mut timed_out = false;
+    loop {
+        if let Ok(Some(exit)) = child.try_wait() {
+            status = Some(exit);
+            break;
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            crate::sys::kill_process_group(pid);
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (out, out_total) = out_thread.join().unwrap_or_default();
+    let (err, err_total) = err_thread.join().unwrap_or_default();
+    let truncated = out_total > MAX_OUTPUT_BYTES || err_total > MAX_OUTPUT_BYTES;
+    json!({
+        "allowed": true,
+        "exit_code": status.and_then(exit_code),
+        "stdout": String::from_utf8_lossy(&out),
+        "stderr": String::from_utf8_lossy(&err),
+        "duration_ms": elapsed_ms(started),
+        "timed_out": timed_out,
+        "truncated": truncated,
+    })
+}
+
+/// Read a child pipe into a bounded buffer, returning (captured, total_seen).
+#[cfg(windows)]
+fn read_limited(pipe: Option<impl Read>) -> (Vec<u8>, usize) {
+    let Some(mut pipe) = pipe else {
+        return (Vec::new(), 0);
+    };
+    let mut chunk = [0u8; 65_536];
+    let mut sink = Vec::new();
+    let mut total = 0usize;
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                total = total.saturating_add(count);
+                let room = MAX_OUTPUT_BYTES.saturating_sub(sink.len());
+                if room > 0 {
+                    sink.extend_from_slice(&chunk[..room.min(count)]);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (sink, total)
+}
+
+#[cfg(unix)]
 fn drain(pipe: Option<&mut impl Read>, sink: &mut Vec<u8>, total: &mut usize, eof: &mut bool) {
     let Some(pipe) = pipe else {
         *eof = true;
@@ -380,12 +510,19 @@ fn drain(pipe: Option<&mut impl Read>, sink: &mut Vec<u8>, total: &mut usize, eo
     }
 }
 
+#[cfg(unix)]
 fn exit_code(status: ExitStatus) -> Option<i32> {
     status
         .code()
         .or_else(|| status.signal().map(|signal| -signal))
 }
 
+#[cfg(windows)]
+fn exit_code(status: ExitStatus) -> Option<i32> {
+    status.code()
+}
+
+#[cfg(unix)]
 fn resolve_executable(name: &str) -> Resolved {
     let candidate = if name.contains('/') {
         let path = PathBuf::from(name);
@@ -445,6 +582,18 @@ fn resolve_executable(name: &str) -> Resolved {
     Resolved::Found(real)
 }
 
+#[cfg(windows)]
+fn resolve_executable(name: &str) -> Resolved {
+    // The policy crate owns the Windows trusted-directory list and extension
+    // rules; reuse it rather than keeping a second copy in the agent.
+    match tethergate_policy::resolve_trusted_executable(name) {
+        Ok(path) => Resolved::Found(PathBuf::from(path)),
+        Err(error) if error.contains("not found") => Resolved::NotFound,
+        Err(error) => Resolved::Untrusted(error),
+    }
+}
+
+#[cfg(unix)]
 fn create_temp_cwd() -> Result<PathBuf, String> {
     for attempt in 0..64u64 {
         let path = PathBuf::from(format!(
@@ -467,7 +616,30 @@ fn create_temp_cwd() -> Result<PathBuf, String> {
     Err("cannot create a unique temporary command directory".to_string())
 }
 
+#[cfg(windows)]
+fn create_temp_cwd() -> Result<PathBuf, String> {
+    let base = std::env::temp_dir();
+    for attempt in 0..64u64 {
+        let path = base.join(format!(
+            "tethergate-exec-{}-{}-{attempt}",
+            std::process::id(),
+            crate::sys::entropy()
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!(
+                    "cannot create temporary command directory: {error}"
+                ))
+            }
+        }
+    }
+    Err("cannot create a unique temporary command directory".to_string())
+}
+
 /// Read `/proc/*/stat` and return every descendant of `root`, children last.
+#[cfg(unix)]
 fn descendants(root: u32) -> Vec<u32> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     let Ok(entries) = fs::read_dir("/proc") else {

@@ -196,6 +196,12 @@ signing key when the server publishes one. Set `TETHER_INSTALL_RUNTIME=python` t
 keep the Python agent instead. An existing Python node can be converted later
 without SSH: `tethergate node update <node> --runtime rust`.
 
+Windows nodes use a separate PowerShell bootstrap, available as
+`windows_command` when a node or fleet token is created. It installs the same
+static agent as a single `.exe` under `%ProgramData%\Tethergate` and runs it as
+the `TethergateAgent` scheduled task. See [docs/FLEET.md](docs/FLEET.md#15-windows-nodes)
+for the elevated one-liner, `-Upgrade`, and `-Uninstall`.
+
 On a BusyBox/Buildroot device (for example the GL.iNet RM1, `armv7l`) the same
 one-liner detects `/etc/init.d/rcS` and installs under `/userdata/tethergate` with an
 `/etc/kvmd/user/scripts/S99tethergate` hook instead of a systemd unit. `/userdata` is

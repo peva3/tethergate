@@ -23,7 +23,7 @@ test("the GUI bundle is built and exported", () => {
 })
 
 test("the bundle keeps app-provided modules external", () => {
-  const source = read("gui-experimental.cjs")
+  const source = read("dist/gui-experimental.cjs")
   assert.match(source, /require\("@opencode\/plugin\/gui"\)/)
   assert.match(source, /require\("solid-js"\)/)
   assert.match(source, /require\("@opencode\/plugin\/rpc"\)/)
@@ -50,7 +50,7 @@ test("the bundle registers a read-only side panel", () => {
     return originalLoad.call(this, request, parent, isMain)
   }
   try {
-    const definition = requireBundle("../gui-experimental.cjs").default
+    const definition = requireBundle("../dist/gui-experimental.cjs").default
     assert.equal(typeof definition.setup, "function")
 
     const registered = []

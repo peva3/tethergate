@@ -37,16 +37,38 @@ def normalize_arch(value: str) -> str:
     return arch
 
 
-def artifact_for(directory: Path, version: str, arch: str) -> Path:
-    """Return the binary for ``version``/``arch`` or raise a clear error."""
+def normalize_os(value: str) -> str:
+    """Map a node's reported OS to the artifact naming family.
+
+    Older agents report no OS at all; they are Linux. Only an explicitly
+    Windows-looking value selects the Windows binary, so a missing or unusual
+    Linux distribution name can never accidentally pull a `.exe`.
+    """
+
+    name = (value or "").strip().lower()
+    if name in ("windows", "win", "win32", "win64", "windows_nt"):
+        return "windows"
+    return "linux"
+
+
+def artifact_name(version: str, arch: str, os_name: str = "linux") -> str:
+    normalized = normalize_arch(arch)
+    suffix = ".exe" if normalize_os(os_name) == "windows" else ""
+    return f"tethergate-agent-{version}-{normalized}{suffix}"
+
+
+def artifact_for(
+    directory: Path, version: str, arch: str, os_name: str = "linux"
+) -> Path:
+    """Return the binary for ``version``/``arch``/``os`` or raise a clear error."""
     if not version or "/" in version or version in (".", ".."):
         raise ArtifactError("invalid agent version")
-    normalized = normalize_arch(arch)
-    path = Path(directory) / f"tethergate-agent-{version}-{normalized}"
+    name = artifact_name(version, arch, os_name)
+    path = Path(directory) / name
     if not path.is_file():
         raise ArtifactError(
-            f"no Rust agent artifact for {normalized} version {version}; "
-            f"expected {path.name} in {directory}"
+            f"no Rust agent artifact for {normalize_os(os_name)}/{normalize_arch(arch)} "
+            f"version {version}; expected {path.name} in {directory}"
         )
     size = path.stat().st_size
     if size <= 0 or size > MAX_ARTIFACT_BYTES:
