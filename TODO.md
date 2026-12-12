@@ -1290,3 +1290,31 @@ and covered by tests.
 - The deploy SSH key was removed from `rm1` and `aptai2` (`authorized_keys` now
   empty) and the local key pair deleted, so node management no longer depends on
   SSH. The six other hosts never accepted the key.
+
+## OpenCode GUI Panel — 0.8.0 (2026-12-12)
+
+The plugin now ships a desktop panel, not just tools and the `/tethergate` command.
+
+| ID | Status | Task |
+| --- | --- | --- |
+| G1 | ✅ | Export `./gui-experimental` as a single prebuilt CommonJS bundle built with `@opencode/plugin/gui/vite` (Solid JSX, app-provided modules external) |
+| G2 | ✅ | Register a read-only side panel showing grant scope, expiry, node online state, agent version, labels, file-transfer badges, and freeze state |
+| G3 | ✅ | Carry `agent_version` and `labels` through the snapshot RPC instead of dropping them in the service layer |
+| G4 | ✅ | Unit-test the pure formatting helpers and assert the bundle registers the panel with app modules stubbed |
+| G5 | ✅ | Document the panel in README and `docs/OPENCODE.md`, including the Desktop-only and experimental caveats |
+
+### Evidence
+
+- `opencode-plugin/gui/index.jsx` defines `Plugin.define({ setup })` with a `Panel`
+  (`region: "side"`, pinned tab) that reads `snapshot` and `freeze({state:"status"})`
+  through `ctx.client.rpc(Tethergate)` and refreshes on demand.
+- `opencode-plugin/gui/format.js` holds the testable logic; `gui/format.test.js`
+  covers sorting, grant and file labels, node metadata, status colours, expiry and
+  freeze wording, and RPC error unwrapping. `gui/bundle.test.js` builds/loads the
+  bundle with stubbed host modules and asserts the registered panel shape.
+- Gates: **72 Node tests**, full Python suite, ruff, compileall, shell/JS syntax,
+  and `git diff --check` clean.
+- Published `opencode-tethergate@0.8.0` (now `latest`); a clean install resolves
+  0.8.0 and includes `dist/gui-experimental.cjs` (13,654 bytes).
+- No server change: the panel reuses the existing RPC methods, so the server stays
+  on 0.7.1 and no rebuild or node update was required.
