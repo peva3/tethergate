@@ -11,12 +11,16 @@ into two layers:
    If one is detected, the agent does not run the command, quarantines the node, and
    closes the connection.
 
-Direct execution of container runtimes, build toolchains, package managers, and
-privilege or namespace wrappers (`docker`, `podman`, `make`, `gcc`, `go`,
-`npm`, `pip`, `sudo`, `env`, `xargs`, `systemd-run`, `unshare`, and similar) is denied
-by the hard floor. `kubectl` is not denied by name; it is only usable where a
-trusted copy is installed, and it is not a boundary on its own. Run those through an allowed shell or interpreter only when the
-tripwire accepts the full payload.
+Direct execution of build toolchains, package managers, and privilege or namespace
+wrappers (`make`, `gcc`, `go`, `npm`, `pip`, `sudo`, `env`, `xargs`, `systemd-run`,
+`unshare`, and similar) is denied by the hard floor. `kubectl` is not denied by name; it
+is only usable where a trusted copy is installed, and it is not a boundary on its own.
+`docker` is a temporary operator exception (see "Container runtime (temporary)" below);
+`podman` and `nerdctl` remain denied.
+
+Shells and interpreters are allowed, but the tripwire re-evaluates each shell segment
+against the hard floor. Wrapping a denied executable in a shell does not bypass the
+policy.
 
 The policy is enforced twice: a server precheck and an authoritative agent check. If
 they disagree, the node wins.
@@ -78,11 +82,12 @@ These are allowed and expected to be used:
 - `ssh`, `scp`, `rsync`, `curl`, `wget`
 - process wrappers such as `timeout`, `nice`, `find -exec`
 
-Direct `docker`/`podman`/`nerdctl`, build toolchains (`make`, `gcc`, `go`,
-`cargo`, ...), package managers (`npm`, `pip`, ...), and privilege/namespace wrappers
-(`sudo`, `doas`, `env`, `xargs`, `chroot`, `unshare`, `systemd-run`, ...) are denied as
-executables. They may appear inside a permitted shell or interpreter command, where
-the tripwire inspects the payload.
+Direct `podman`/`nerdctl`, build toolchains (`make`, `gcc`, `go`, `cargo`, ...),
+package managers (`npm`, `pip`, ...), and privilege/namespace wrappers (`sudo`, `doas`,
+`env`, `xargs`, `chroot`, `unshare`, `systemd-run`, ...) are denied as executables.
+`docker` is temporarily allowed; see "Container runtime (temporary)" below. Shells and
+interpreters are allowed, but the tripwire re-evaluates each segment, so wrapping a
+denied executable in a shell does not bypass the hard floor.
 
 The tripwire looks for:
 
@@ -96,6 +101,15 @@ The tripwire looks for:
 - shell redirection to a protected path or raw device;
 - `curl … | sh`, `wget … | bash`;
 - destructive `sed -i`/`awk system()` when aimed at protected paths.
+
+## Container runtime (temporary)
+
+As of 0.8.1, `docker` is allowed by the hard floor as a deliberate operator exception,
+so container inspection and management work from sessions. This is root-equivalent on
+the node. The tripwire still denies host-access forms: `--privileged`, `--pid=host`,
+host bind mounts (`-v /:/host`, `-v /etc:/host`, ...), `/var/run/docker.sock`,
+`--device`, `--cap-add`, and similar. `podman` and `nerdctl` remain hard-denied. A
+dedicated read-only gate is planned to replace this exception.
 
 If the tripwire fires:
 
@@ -172,7 +186,6 @@ Tripwire (not executed, node quarantined):
 ```text
 bash -c 'rm -rf /'
 python3 -c 'import shutil; shutil.rmtree("/")'
-bash -c 'docker ps'
 docker run -v /:/host alpine sh
 sudo rm -rf /etc
 find / -exec rm -rf {} +
@@ -185,7 +198,6 @@ Hard-denied direct:
 rm -rf /
 dd if=/dev/zero of=/dev/sda
 mkfs.ext4 /dev/sda1
-docker ps
 make install
 sudo id
 wipefs -a /dev/sda

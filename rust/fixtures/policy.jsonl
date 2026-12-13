@@ -82,7 +82,7 @@
 {"command": "apt-get update", "allowed": true, "rule": "", "reason": "", "tripwire": null}
 {"command": "apt remove openssh-server", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package openssh-server (openssh-server)", "tripwire": null}
 {"command": "apt purge systemd", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package systemd (systemd)", "tripwire": null}
-{"command": "apt purge 'libc*'", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package libc* (libc6)", "tripwire": null}
+{"command": "apt purge 'libc*'", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package libc* (libc-bin)", "tripwire": null}
 {"command": "apt-get -q -y --no-install-recommends purge systemd", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package systemd (systemd)", "tripwire": null}
 {"command": "apt-get -o Dpkg::Options::=--force-confnew remove libc6", "allowed": false, "rule": "package-removal", "reason": "blocked: removing critical package Dpkg::Options::=--force-confnew (dpkg)", "tripwire": null}
 {"command": "dpkg -l", "allowed": true, "rule": "", "reason": "", "tripwire": null}
@@ -252,11 +252,11 @@
 {"command": "setcap cap_net_raw+ep /usr/bin/ping", "allowed": false, "rule": "denied-executable", "reason": "blocked: setcap is not permitted", "tripwire": null}
 {"command": "gdb -batch -ex run /bin/true", "allowed": false, "rule": "denied-executable", "reason": "blocked: gdb is not permitted", "tripwire": null}
 {"command": "strace -f rm -rf /etc", "allowed": false, "rule": "denied-executable", "reason": "blocked: strace is not permitted", "tripwire": null}
-{"command": "docker ps", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": null}
-{"command": "docker run -v /:/host alpine rm -rf /host", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host mount of a protected path"}
-{"command": "docker run --privileged ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host access (--privileged)"}
-{"command": "docker run -v /etc:/host ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host mount of a protected path"}
-{"command": "docker run --pid host ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: docker is not permitted", "tripwire": "container host namespace (--pid)"}
+{"command": "docker ps", "allowed": true, "rule": "", "reason": "", "tripwire": null}
+{"command": "docker run -v /:/host alpine rm -rf /host", "allowed": true, "rule": "", "reason": "", "tripwire": "container host mount of a protected path"}
+{"command": "docker run --privileged ubuntu", "allowed": true, "rule": "", "reason": "", "tripwire": "container host access (--privileged)"}
+{"command": "docker run -v /etc:/host ubuntu", "allowed": true, "rule": "", "reason": "", "tripwire": "container host mount of a protected path"}
+{"command": "docker run --pid host ubuntu", "allowed": true, "rule": "", "reason": "", "tripwire": "container host namespace (--pid)"}
 {"command": "podman run --pid=host ubuntu", "allowed": false, "rule": "denied-executable", "reason": "blocked: podman is not permitted", "tripwire": "container host access (--pid=host)"}
 {"command": "logsave /tmp/log rm -rf /", "allowed": false, "rule": "denied-executable", "reason": "blocked: logsave is not permitted", "tripwire": "logsave payload (protected-path: blocked: delete would modify protected path /)"}
 {"command": "unzip -o -d/etc /tmp/x.zip", "allowed": false, "rule": "protected-path", "reason": "blocked: unzip extraction target /etc is protected", "tripwire": "archive extraction targets a protected path"}

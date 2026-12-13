@@ -77,7 +77,7 @@ Restore:
 ```bash
 docker compose stop tethergate
 docker run --rm -v tethergate-data:/data -v "$PWD/backups:/backups" \
-  --entrypoint tethergate tethergate:0.8.0 \
+  --entrypoint tethergate tethergate:0.8.1 \
   backup restore /backups/tethergate-backup-2026-12-01.tar.gz --force
 docker compose up -d tethergate
 set -a; . ./.env; set +a

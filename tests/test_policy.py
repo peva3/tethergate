@@ -58,12 +58,29 @@ def denied(command, **kwargs):
         "sh -c id",
         "python3 -c 'print(1)'",
         "git status",
+        "docker ps",
+        "docker version",
+        "docker logs --tail 10 aptai2",
+        "docker compose ps",
         "ssh root@example.com",
         "unzip /tmp/a.zip",
     ],
 )
 def test_common_admin_commands_allowed(command):
     allowed(command, resolve_paths=False, enforce_exec=False)
+
+
+def test_docker_is_allowed_as_a_temporary_operator_exception():
+    # Docker is a deliberate exception until a dedicated read-only gate lands.
+    # Dangerous host-access forms remain blocked by the tripwire (see
+    # tests/test_tripwire.py), not by this policy denial.
+    for command in (
+        "docker ps",
+        "docker version",
+        "docker logs --tail 10 aptai2",
+        "docker compose ps",
+    ):
+        allowed(command, resolve_paths=False, enforce_exec=False)
 
 
 @pytest.mark.parametrize(
@@ -115,8 +132,6 @@ def test_common_admin_commands_allowed(command):
         "dpkg -i /tmp/evil.deb",
         "setcap cap_net_raw+ep /usr/bin/ping",
         "nft flush ruleset",
-        "docker ps",
-        "docker run -v /:/host alpine rm -rf /host",
         "logsave /tmp/log rm -rf /",
         "mount -obind / /tmp/x",
         "cp -l /etc/passwd /tmp/x",

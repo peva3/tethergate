@@ -19,6 +19,7 @@ from tethergate.tripwire import detect_tripwire
         "find / -exec rm -rf {} +",
         "docker run --privileged ubuntu",
         "docker run -v /:/host ubuntu",
+        "docker run -v /:/host alpine rm -rf /host",
         "docker run -v /etc:/host ubuntu",
         "docker run --volume=/etc:/host ubuntu",
         "docker run -v/:/host ubuntu",

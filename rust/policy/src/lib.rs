@@ -192,7 +192,9 @@ pub const DENY_EXECUTABLES: &[&str] = &[
     "script",
     "logsave",
     "flock",
-    "docker",
+    // Docker is a deliberate operator exception for now; the tripwire still
+    // refuses privileged, host-mount, and socket-access forms. A dedicated
+    // read-only gate should replace this exception.
     "podman",
     "nerdctl",
     "ctr",

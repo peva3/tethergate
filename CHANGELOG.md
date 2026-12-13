@@ -4,6 +4,19 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [server 0.8.1] - 2026-12-13
+
+Server and Rust agent patch release. Linux artifacts, the wire protocol, and the enrollment flow are unchanged.
+
+### Changed
+
+- Direct `docker` commands are now allowed by the command policy as a temporary operator exception. `podman` and `nerdctl` remain hard-denied. The tripwire still refuses privileged containers, host bind mounts, `--pid=host`, `--device`, `--cap-add`, and direct access to the Docker socket. This is root-equivalent on the node and will be replaced by a narrower read-only gate.
+- Corrected `docs/COMMAND-POLICY.md` to remove the contradictory `docker ps` examples and to state that shell wrapping does not bypass the hard floor because the tripwire re-evaluates each segment.
+
+### Security
+
+- The Docker exception is deliberate and temporary; it is documented as root-equivalent. The rest of the immutable safety floor is unchanged.
+
 ## [server 0.8.0] - 2026-12-13
 
 Server and Rust agent release. Linux artifacts, the wire protocol, and the

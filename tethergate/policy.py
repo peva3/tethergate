@@ -198,8 +198,10 @@ DENY_EXECUTABLES = frozenset(
         "script",
         "logsave",
         "flock",
-        # container runtimes reach the host or run untrusted images
-        "docker",
+        # Container runtimes can reach the host or run untrusted images. Docker
+        # is a deliberate operator exception for now; the tripwire still refuses
+        # privileged, host-mount, and socket-access forms. A dedicated read-only
+        # gate should replace this exception.
         "podman",
         "nerdctl",
         "ctr",
