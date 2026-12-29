@@ -4,6 +4,18 @@ All notable changes to Tethergate are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [plugin 0.9.0] - 2026-12-29
+
+OpenCode 2.7.0 GUI migration.
+
+### Changed
+- Migrated the Tethergate panel from the legacy Electron CommonJS bundle to the Psychoscript `gui/plugin.toml` + TypeScript source format (contract 1.22, prebundled `gui/init.js`).
+- The panel now uses `plugin.defineWindow`, `ctx.AddPanel`, and `Server.RpcAsync` with the `server-rpc` capability; it works in OpenCode Web when the server enables `experimental.remote_gui_plugins`.
+- Updated `@opencode/plugin` to `^2.7.0`; removed the SolidJS/Vite GUI build and legacy `dist/gui-experimental.cjs`.
+
+### Removed
+- Legacy `./gui-experimental` CommonJS bundle export.
+
 ## [server 0.8.1] - 2026-12-13
 
 Server and Rust agent patch release. Linux artifacts, the wire protocol, and the enrollment flow are unchanged.
